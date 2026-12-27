@@ -14,7 +14,13 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { AdminOperationError, adminOperationIdSchema } from "./admin-operation-store.ts";
-import { OrderClockError, orderClockForDatabase, type OrderClock } from "./order-clock.ts";
+import {
+  advanceOrderTime,
+  OrderClockError,
+  orderClockForDatabase,
+  storedOrderTime,
+  type OrderClock,
+} from "./order-clock.ts";
 
 import {
   CREATE_ORDER_REQUEST_FINGERPRINT_VERSION,
@@ -1080,17 +1086,10 @@ export class OrderStore {
 
   #logicalNow(connection: DatabaseSync): number {
     const physicalNow = this.#readPhysicalTime(connection);
+    const now = advanceOrderTime(connection, physicalNow);
+    if (now !== undefined) return toSafeInteger(now, "logical order time");
     assertOrderClockIsUsable(readOrderClock(connection), physicalNow);
-    const row = connection
-      .prepare(
-        `UPDATE order_clock
-            SET last_now_ms = max(last_now_ms, ?)
-          WHERE singleton_key = 1
-          RETURNING last_now_ms`,
-      )
-      .get(physicalNow) as { last_now_ms: bigint | number } | undefined;
-    if (!row) throw new Error("order clock is not initialized");
-    return toSafeInteger(row.last_now_ms, "logical order time");
+    throw new Error("order clock is not initialized");
   }
 
   #readPhysicalTime(connection: DatabaseSync): number {
@@ -2161,11 +2160,9 @@ function linkCollectionProfileProvider(
 }
 
 function readOrderClock(connection: DatabaseSync): number {
-  const row = connection
-    .prepare("SELECT last_now_ms FROM order_clock WHERE singleton_key = 1")
-    .get() as { last_now_ms: bigint | number } | undefined;
-  if (!row) throw new Error("order clock is not initialized");
-  return toSafeInteger(row.last_now_ms, "logical order time");
+  const now = storedOrderTime(connection);
+  if (now === undefined) throw new Error("order clock is not initialized");
+  return toSafeInteger(now, "logical order time");
 }
 
 function assertChangedOnce(changes: bigint | number, action: string): void {

@@ -21,7 +21,14 @@ import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
 import { queueIndex } from "../database/queue-index.ts";
-import { CHECKOUT_DEADLINE_SQL, OrderClockError, orderClockForDatabase, type OrderClock } from "../database/order-clock.ts";
+import {
+  advanceOrderTime,
+  CHECKOUT_DEADLINE_SQL,
+  OrderClockError,
+  orderClockForDatabase,
+  storedOrderTime,
+  type OrderClock,
+} from "../database/order-clock.ts";
 import { SANDBOX_PROVIDER_ENDPOINT } from "../settings/model.ts";
 import {
   MAX_ORDER_CLOCK_AHEAD_MILLISECONDS,
@@ -2370,25 +2377,14 @@ function financialNow(connection: DatabaseSync, nowInput: number | undefined, ph
   if (!Number.isSafeInteger(physical) || physical < 0) {
     throw new RangeError("financial clock must be a non-negative safe integer");
   }
-  const clock = connection
-    .prepare("SELECT last_now_ms FROM order_clock WHERE singleton_key = 1")
-    .get() as { last_now_ms: bigint | number } | undefined;
-  if (!clock) throw new ReconciliationError("financial_clock_unavailable", "order clock is missing");
-  const previous = toSafeInteger(clock.last_now_ms, "financial clock");
-  if (previous - physical > MAX_ORDER_CLOCK_AHEAD_MILLISECONDS) {
+  const now = advanceOrderTime(connection, physical);
+  if (now !== undefined) return toSafeInteger(now, "financial clock");
+  const previous = storedOrderTime(connection);
+  if (previous === undefined) throw new ReconciliationError("financial_clock_unavailable", "order clock is missing");
+  if (toSafeInteger(previous, "financial clock") - physical > MAX_ORDER_CLOCK_AHEAD_MILLISECONDS) {
     throw new ReconciliationError("financial_clock_unavailable", "financial clock is too far ahead");
   }
-  const now = Math.max(previous, physical);
-  const row = connection
-    .prepare(
-      `UPDATE order_clock
-          SET last_now_ms = ?
-        WHERE singleton_key = 1
-        RETURNING last_now_ms`,
-    )
-    .get(now) as { last_now_ms: bigint | number } | undefined;
-  if (!row) throw new ReconciliationError("financial_clock_unavailable", "order clock cannot be advanced");
-  return toSafeInteger(row.last_now_ms, "financial clock");
+  throw new ReconciliationError("financial_clock_unavailable", "order clock cannot be advanced");
 }
 
 function validateBatchLimit(limit: number): void {

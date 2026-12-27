@@ -20,7 +20,7 @@ import {
 } from "../infrastructure/storage/fs.ts";
 export { sha256FileSync };
 import { basename, dirname, resolve } from "node:path";
-import { performance } from "node:perf_hooks";
+import { databaseTimeMilliseconds, OrderClock, storedOrderTime } from "./order-clock.ts";
 import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
 
 import {
@@ -176,8 +176,7 @@ export class AppDatabase {
   readonly #file: { dev: bigint; ino: bigint };
   #leaseRetry: NodeJS.Timeout | undefined;
   #leaseRetries = 0;
-  readonly #wallClockAnchorMs: number;
-  readonly #monotonicAnchorMs: number;
+  readonly #clock: OrderClock;
   readonly #probeSchema = new HealthProbeCache<boolean>();
   readonly #verifiedCatalog = { stamp: "" };
   #closed = false;
@@ -191,8 +190,7 @@ export class AppDatabase {
     this.#onLeaseLost = options.onLeaseLost;
     this.#file = statSync(databasePath, { bigint: true });
     this.#leaseConfirmedUntil = this.#ownedExpiry();
-    this.#wallClockAnchorMs = Date.now();
-    this.#monotonicAnchorMs = performance.now();
+    this.#clock = new OrderClock();
     this.#leaseHeartbeat = setInterval(() => this.#heartbeat(), LEASE_HEARTBEAT_MS);
     this.#leaseHeartbeat.unref();
   }
@@ -316,21 +314,12 @@ export class AppDatabase {
         return { ok: false, result: "database_schema_invalid" };
       }
       if (tableExists(this.#connection, "order_clock")) {
-        const row = this.#connection
-          .prepare("SELECT last_now_ms FROM order_clock WHERE singleton_key = 1")
-          .get() as { last_now_ms: bigint | number } | undefined;
-        const logicalNow = row ? Number(row.last_now_ms) : Number.NaN;
-        if (
-          !Number.isSafeInteger(logicalNow) ||
-          logicalNow - databaseTimeMilliseconds(this.#connection) >
-            MAX_ORDER_CLOCK_AHEAD_MILLISECONDS
-        ) {
+        const logicalNow = Number(storedOrderTime(this.#connection));
+        const physicalNow = databaseTimeMilliseconds(this.#connection);
+        if (!Number.isSafeInteger(logicalNow) || logicalNow - physicalNow > MAX_ORDER_CLOCK_AHEAD_MILLISECONDS) {
           return { ok: false, result: "order_clock_ahead" };
         }
-        const currentPhysical = databaseTimeMilliseconds(this.#connection);
-        const expectedPhysical =
-          this.#wallClockAnchorMs + (performance.now() - this.#monotonicAnchorMs);
-        if (Math.abs(currentPhysical - expectedPhysical) > MAX_ORDER_CLOCK_AHEAD_MILLISECONDS) {
+        if (this.#clock.hasDrifted(physicalNow)) {
           return { ok: false, result: "system_clock_changed" };
         }
       }
@@ -588,17 +577,6 @@ function assertPragmaNumber(connection: DatabaseSync, name: string, expected: nu
   if (value === undefined || Number(value) !== expected) {
     throw new Error(`SQLite ${name} assertion failed: expected ${expected}, got ${String(value)}`);
   }
-}
-
-function databaseTimeMilliseconds(connection: DatabaseSync): number {
-  const row = connection
-    .prepare("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now_ms")
-    .get() as { now_ms: bigint | number };
-  const value = Number(row.now_ms);
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new Error("database clock is outside the safe integer range");
-  }
-  return value;
 }
 
 function ensureLeaseTable(connection: DatabaseSync): void {
