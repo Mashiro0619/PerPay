@@ -37,7 +37,7 @@ import { useWorkspace } from "@/context/workspace";
 import { MobileOrderSummary } from "@/features/orders/mobile-order-summary";
 import { OrderAmount, orderAmount } from "@/features/orders/order-amount";
 import { OrderDetailView } from "@/features/orders/order-detail-view";
-import { useCursorPagination } from "@/hooks/use-cursor-pagination";
+import { usePagedList } from "@/hooks/use-cursor-pagination";
 import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import {
@@ -125,15 +125,28 @@ export function OrdersPage() {
 
   const sortBy = parseParam(searchParams.get("sort"), ORDER_SORT_KEYS, "created_at");
   const sortOrder: "asc" | "desc" = searchParams.get("dir") === "asc" ? "asc" : "desc";
-  const filterKey = `${siteId ?? "all"}|${tab}|${q}|${siteFilterParam ?? "ALL"}|${accountFilter}|${createdFrom ?? ""}|${createdTo ?? ""}|${sortBy}|${sortOrder}`;
-  const paging = useCursorPagination(filterKey);
+  const activeTabSpec = ORDER_TABS.find((t) => t.value === tab) ?? ORDER_TABS[0]!;
+  const orderFilters = {
+    ...(q.trim() ? { q: q.trim() } : {}),
+    ...(activeTabSpec.payment ? { payment_status: activeTabSpec.payment } : {}),
+    ...(activeTabSpec.checkout ? { checkout_status: activeTabSpec.checkout } : {}),
+  };
+  const paging = usePagedList(["orders", siteId], {
+    ...orderFilters,
+    ...(!siteId && siteFilterParam ? { api_client_id: siteFilterParam } : {}),
+    ...(accountFilter !== "ALL" ? { alipay_account_id: accountFilter } : {}),
+    ...(createdFrom && createdTo
+      ? { created_from: createdFrom, created_to: createdTo }
+      : {}),
+    sort_by: sortBy,
+    sort_order: sortOrder,
+    limit: 50,
+  });
   const tabScrollRef = useScrollFade<HTMLDivElement>(tab);
 
   const csv = useCsvExport();
   const { setOpen: setExportOpen } = csv;
 
-  const activeTabSpec = ORDER_TABS.find((t) => t.value === tab) ?? ORDER_TABS[0]!;
-  const currentCursor = paging.cursor;
   const globalPendingOrders = !siteId ? (sysStatus?.reconciliation.unpaid_orders ?? 0) : 0;
 
   const patchParams = (updates: Record<string, string | undefined>) => {
@@ -162,39 +175,9 @@ export function OrdersPage() {
   }, [siteId, setExportOpen]);
 
   const query = useQuery({
-    queryKey: [
-      "orders",
-      siteId ?? "all",
-      tab,
-      q,
-      siteFilterParam ?? "ALL",
-      accountFilter,
-      createdFrom ?? null,
-      createdTo ?? null,
-      sortBy,
-      sortOrder,
-      currentCursor ?? null,
-    ],
+    queryKey: paging.queryKey,
     placeholderData: keepPreviousData,
-    queryFn: ({ signal }) =>
-      fetchOrders(
-        siteId,
-        {
-          ...(q.trim() ? { q: q.trim() } : {}),
-          ...(activeTabSpec.payment ? { payment_status: activeTabSpec.payment } : {}),
-          ...(activeTabSpec.checkout ? { checkout_status: activeTabSpec.checkout } : {}),
-          ...(!siteId && siteFilterParam ? { api_client_id: siteFilterParam } : {}),
-          ...(accountFilter !== "ALL" ? { alipay_account_id: accountFilter } : {}),
-          ...(createdFrom && createdTo
-            ? { created_from: createdFrom, created_to: createdTo }
-            : {}),
-          sort_by: sortBy,
-          sort_order: sortOrder,
-          limit: 50,
-          ...(currentCursor ? { cursor: currentCursor } : {}),
-        },
-        signal,
-      ),
+    queryFn: ({ signal }) => fetchOrders(siteId, paging.params, signal),
   });
 
   const rows = query.data?.data ?? [];
@@ -488,9 +471,7 @@ export function OrdersPage() {
             created_to: range.to,
             ...(!siteId ? apiSiteBodyScope(siteFilters) : {}),
             ...(accountFilter !== "ALL" ? { alipay_account_id: accountFilter } : {}),
-            ...(q.trim() ? { q: q.trim() } : {}),
-            ...(activeTabSpec.payment ? { payment_status: activeTabSpec.payment } : {}),
-            ...(activeTabSpec.checkout ? { checkout_status: activeTabSpec.checkout } : {}),
+            ...orderFilters,
             sort_by: sortBy,
             sort_order: sortOrder,
           })

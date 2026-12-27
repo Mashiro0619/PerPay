@@ -345,23 +345,30 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const sortOrder: "asc" | "desc" = searchParams.get("order") === "asc" ? "asc" : "desc";
   const matchStatus = parseParam(searchParams.get("mstatus"), MATCH_STATUS_VALUES, "ALL");
 
-  const ownerKey = [
-    tab,
-    q,
-    direction,
-    state,
-    assoc,
-    accountFilter,
-    hasReversals ? "1" : "0",
-    minAmountCents ?? "",
-    maxAmountCents ?? "",
-    occurredFrom ?? "",
-    occurredTo ?? "",
-    sortBy,
-    sortOrder,
-    matchStatus,
-  ].join("|");
-  const paging = useCursorPagination(ownerKey);
+  const entryFilters = {
+    ...(q.trim() ? { q: q.trim() } : {}),
+    ...(direction !== "ALL" ? { direction } : {}),
+    ...(state !== "ALL" ? { state } : {}),
+    ...(assoc !== "ALL" ? { association_status: assoc } : {}),
+    ...(hasReversals ? { has_reversals: true } : {}),
+    ...(minAmountCents !== undefined ? { min_amount_cents: minAmountCents } : {}),
+    ...(maxAmountCents !== undefined ? { max_amount_cents: maxAmountCents } : {}),
+    ...(accountFilter !== "ALL" ? { alipay_account_id: accountFilter } : {}),
+    ...(occurredFrom && occurredTo
+      ? { occurred_from: occurredFrom, occurred_to: occurredTo }
+      : {}),
+    sort_by: sortBy,
+    sort_order: sortOrder,
+    limit: 30,
+  };
+  const matchFilters = {
+    ...(matchStatus !== "ALL" ? { status: matchStatus } : {}),
+    ...(q.trim() ? { q: q.trim() } : {}),
+    sort_by: "created_at",
+    sort_order: "desc",
+    limit: 50,
+  } as const;
+  const paging = useCursorPagination(JSON.stringify([tab, entryFilters, matchFilters]));
   const tabScrollRef = useScrollFade<HTMLDivElement>(tab);
 
   const [scanning, setScanning] = useState(false);
@@ -391,7 +398,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     }
   };
 
-  const currentCursor = paging.cursor;
+  const cursor = paging.cursor ? { cursor: paging.cursor } : {};
 
   const switchTab = (next: LedgerHubTab) => {
     if (next === tab) return;
@@ -423,62 +430,24 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   };
 
   const entriesQuery = useQuery({
-    queryKey: [
-      "ledger-entries",
-      q,
-      direction,
-      state,
-      assoc,
-      accountFilter,
-      hasReversals,
-      minAmountCents ?? null,
-      maxAmountCents ?? null,
-      occurredFrom ?? null,
-      occurredTo ?? null,
-      sortBy,
-      sortOrder,
-      currentCursor ?? null,
-    ],
+    queryKey: ["ledger-entries", entryFilters, paging.cursor ?? null],
     enabled: tab === "entries" && rawTabParam !== "exceptions" && rawTabParam !== "conflicts",
     queryFn: ({ signal }) =>
       result(
         api.listAdministratorLedgerEntries({
-          query: {
-            ...(q.trim() ? { q: q.trim() } : {}),
-            ...(direction !== "ALL" ? { direction } : {}),
-            ...(state !== "ALL" ? { state } : {}),
-            ...(assoc !== "ALL" ? { association_status: assoc } : {}),
-            ...(hasReversals ? { has_reversals: true } : {}),
-            ...(minAmountCents !== undefined ? { min_amount_cents: minAmountCents } : {}),
-            ...(maxAmountCents !== undefined ? { max_amount_cents: maxAmountCents } : {}),
-            ...(accountFilter !== "ALL" ? { alipay_account_id: accountFilter } : {}),
-            ...(occurredFrom && occurredTo
-              ? { occurred_from: occurredFrom, occurred_to: occurredTo }
-              : {}),
-            sort_by: sortBy,
-            sort_order: sortOrder,
-            limit: 30,
-            ...(currentCursor ? { cursor: currentCursor } : {}),
-          },
+          query: { ...entryFilters, ...cursor },
           signal,
         }),
       ),
   });
 
   const matchesQuery = useQuery({
-    queryKey: ["recon-matches", matchStatus, q, currentCursor ?? null],
+    queryKey: ["recon-matches", matchFilters, paging.cursor ?? null],
     enabled: tab === "matches" && rawTabParam !== "exceptions" && rawTabParam !== "conflicts",
     queryFn: ({ signal }) =>
       result(
         api.listPaymentMatches({
-          query: {
-            ...(matchStatus !== "ALL" ? { status: matchStatus } : {}),
-            ...(q.trim() ? { q: q.trim() } : {}),
-            sort_by: "created_at",
-            sort_order: "desc",
-            limit: 50,
-            ...(currentCursor ? { cursor: currentCursor } : {}),
-          },
+          query: { ...matchFilters, ...cursor },
           signal,
         }),
       ),

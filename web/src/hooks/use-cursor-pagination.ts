@@ -34,3 +34,16 @@ export function useCursorPagination(owner: string) {
     reset: () => move(() => undefined),
   };
 }
+
+// The cache and the pagination history must follow the same site and request filters.
+export function usePagedList<const T extends object>(scope: readonly unknown[], filters: T) {
+  const key = [...scope, filters];
+  const owner = JSON.stringify(key);
+  const paging = useCursorPagination(owner);
+  return {
+    ...paging,
+    owner,
+    queryKey: [...key, paging.cursor ?? null],
+    params: paging.cursor ? { ...filters, cursor: paging.cursor } : filters,
+  };
+}

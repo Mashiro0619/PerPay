@@ -13,7 +13,7 @@ import {
 import { cn } from "cn";
 import { api, ApiError, result } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
-import { DataTable, type ColumnDef } from "@/components/data-table";
+import { cursorPagination, DataTable, type ColumnDef } from "@/components/data-table";
 import { ErrorState } from "@/components/error-state";
 import { PageShell } from "@/components/page-header";
 import {
@@ -45,7 +45,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useAuth } from "@/context/auth";
-import { useCursorPagination } from "@/hooks/use-cursor-pagination";
+import { usePagedList } from "@/hooks/use-cursor-pagination";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { count, formatPercent, money } from "@/lib/format";
 import { siteBasePath } from "@/lib/scope";
@@ -127,34 +127,20 @@ export function SitesPage() {
       },
       { replace: true },
     );
-    if (!("view" in updates)) resetCursors();
+    if (!("view" in updates)) paging.reset();
   };
-  const {
-    cursor: currentCursor,
-    pageIndex: pageNumber,
-    hasPrev,
-    goNext: pushCursor,
-    goPrev: popCursor,
-    reset: resetCursors,
-  } = useCursorPagination(`${rangeNum}|${sortBy}|${statusTab}|${q}`);
-
+  const paging = usePagedList(["sites-overview-page"], {
+    range: rangeNum,
+    sort_by: sortBy,
+    limit: 50,
+    ...(statusTab !== "all" ? { accepting_orders: statusTab === "accepting" } : {}),
+    ...(q.trim() ? { q: q.trim() } : {}),
+  });
+  const { pageIndex: pageNumber, hasPrev } = paging;
   const query = useQuery({
-    queryKey: ["sites-overview-page", rangeNum, sortBy, statusTab, q, currentCursor ?? null],
+    queryKey: paging.queryKey,
     placeholderData: keepPreviousData,
-    queryFn: ({ signal }) =>
-      result(
-        api.listSiteOverview({
-          query: {
-            range: rangeNum,
-            sort_by: sortBy,
-            limit: 50,
-            ...(statusTab !== "all" ? { accepting_orders: statusTab === "accepting" } : {}),
-            ...(q.trim() ? { q: q.trim() } : {}),
-            ...(currentCursor ? { cursor: currentCursor } : {}),
-          },
-          signal,
-        }),
-      ),
+    queryFn: ({ signal }) => result(api.listSiteOverview({ query: paging.params, signal })),
   });
 
   const accessLost = isAccessLostError(query.error);
@@ -222,7 +208,7 @@ export function SitesPage() {
           variant="outline"
           size="sm"
           disabled={!hasPrev || query.isFetching}
-          onClick={popCursor}
+          onClick={paging.goPrev}
         >
           <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
           上一页
@@ -232,7 +218,7 @@ export function SitesPage() {
           variant="outline"
           size="sm"
           disabled={!nextCursor || query.isFetching}
-          onClick={() => nextCursor && pushCursor(nextCursor)}
+          onClick={() => paging.goNext(nextCursor)}
         >
           下一页
           <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
@@ -642,13 +628,7 @@ export function SitesPage() {
           pagination={
             hasPrev || Boolean(nextCursor)
               ? {
-                  hasPrev,
-                  hasNext: Boolean(nextCursor),
-                  pageNumber,
-                  onPrev: popCursor,
-                  onNext: () => nextCursor && pushCursor(nextCursor),
-                  onFirst: resetCursors,
-                  loading: query.isFetching,
+                  ...cursorPagination(paging, nextCursor, query.isFetching),
                   countLabel: `${rows.length} 个网站`,
                 }
               : undefined

@@ -63,7 +63,7 @@ import {
   ConflictDetailView,
   ExceptionDetailView,
 } from "@/features/reconciliation/reconciliation-views";
-import { useCursorPagination } from "@/hooks/use-cursor-pagination";
+import { usePagedList } from "@/hooks/use-cursor-pagination";
 import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { compactDateTime, count, money, preciseDateTime } from "@/lib/format";
@@ -273,8 +273,16 @@ export function WorkItemsPage() {
   const effectiveTypeFilter: AdminWorkItemTypeFilter =
     isSiteScoped && typeFilter === "LEDGER_CONFLICT" ? "ALL" : typeFilter;
 
-  const cursorOwner = `${siteId ?? "all"}|${visibility}|${effectiveTypeFilter}|${siteFilterParam ?? "ALL"}|${q}|${sortBy}`;
-  const paging = useCursorPagination(cursorOwner);
+  const paging = usePagedList(["work-items", siteId], {
+    visibility,
+    type: effectiveTypeFilter,
+    ...(q.trim() ? { q: q.trim() } : {}),
+    ...(!siteId && siteFilterParam ? { api_client_id: siteFilterParam } : {}),
+    sort_by: visibility === "IGNORED" && sortBy === "priority" ? "ignored_at" : sortBy,
+    sort_order: "desc",
+    limit: 50,
+  });
+  const cursorOwner = paging.owner;
   const tabScrollRef = useScrollFade<HTMLDivElement>(effectiveTypeFilter);
 
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -294,8 +302,6 @@ export function WorkItemsPage() {
   const inspectorBodyRef = useRef<HTMLDivElement | null>(null);
   const rowBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const shouldScrollActiveRef = useRef(false);
-
-  const currentCursor = paging.cursor;
 
   function clearSelection() {
     setSelected(new Set());
@@ -349,32 +355,9 @@ export function WorkItemsPage() {
   );
 
   const query = useQuery({
-    queryKey: [
-      "work-items",
-      siteId ?? "all",
-      visibility,
-      effectiveTypeFilter,
-      siteFilterParam ?? "ALL",
-      q,
-      sortBy,
-      currentCursor ?? null,
-    ],
+    queryKey: paging.queryKey,
     placeholderData: keepPreviousData,
-    queryFn: ({ signal }) =>
-      fetchWorkItems(
-        siteId,
-        {
-          visibility,
-          type: effectiveTypeFilter,
-          ...(q.trim() ? { q: q.trim() } : {}),
-          ...(!siteId && siteFilterParam ? { api_client_id: siteFilterParam } : {}),
-          sort_by: visibility === "IGNORED" && sortBy === "priority" ? "ignored_at" : sortBy,
-          sort_order: "desc",
-          limit: 50,
-          ...(currentCursor ? { cursor: currentCursor } : {}),
-        },
-        signal,
-      ),
+    queryFn: ({ signal }) => fetchWorkItems(siteId, paging.params, signal),
   });
 
   const rows = query.data?.data ?? [];

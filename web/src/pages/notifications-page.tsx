@@ -39,7 +39,7 @@ import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
 import { NotificationDetailView } from "@/features/notifications/notification-detail-view";
-import { useCursorPagination } from "@/hooks/use-cursor-pagination";
+import { usePagedList } from "@/hooks/use-cursor-pagination";
 import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { compactDateTime, count, preciseDateTime, shortId } from "@/lib/format";
@@ -159,8 +159,19 @@ export function NotificationsPage() {
   const sortBy = parseParam(searchParams.get("sort"), NOTIFY_SORT_KEYS, "created_at");
   const sortOrder: "asc" | "desc" = searchParams.get("dir") === "asc" ? "asc" : "desc";
 
-  const cursorOwner = `${siteId ?? "all"}|${q}|${status}|${latestOnly}|${siteFilterParam ?? "ALL"}|${createdFrom ?? ""}|${createdTo ?? ""}|${sortBy}|${sortOrder}`;
-  const paging = useCursorPagination(cursorOwner);
+  const paging = usePagedList(["notifications", siteId], {
+    ...(q.trim() ? { q: q.trim() } : {}),
+    ...(status !== "ALL" ? { status } : {}),
+    ...(latestOnly ? { latest_only: true } : {}),
+    ...(!siteId && siteFilterParam ? { api_client_id: siteFilterParam } : {}),
+    ...(createdFrom && createdTo
+      ? { created_from: createdFrom, created_to: createdTo }
+      : {}),
+    sort_by: sortBy,
+    sort_order: sortOrder,
+    limit: 50,
+  });
+  const cursorOwner = paging.owner;
   const tabScrollRef = useScrollFade<HTMLDivElement>(status);
 
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -169,7 +180,6 @@ export function NotificationsPage() {
   const [batchRedeliverOpen, setBatchRedeliverOpen] = useState(false);
   const settledStatusRef = useRef(status);
 
-  const currentCursor = paging.cursor;
   const globalQueue = !siteId && sysStatus?.webhook;
   const clearSelection = () => setSelected(new Set());
 
@@ -197,38 +207,9 @@ export function NotificationsPage() {
   }, [cursorOwner]);
 
   const query = useQuery({
-    queryKey: [
-      "notifications",
-      siteId ?? "all",
-      q,
-      status,
-      latestOnly,
-      siteFilterParam ?? "ALL",
-      createdFrom ?? null,
-      createdTo ?? null,
-      sortBy,
-      sortOrder,
-      currentCursor ?? null,
-    ],
+    queryKey: paging.queryKey,
     placeholderData: keepPreviousData,
-    queryFn: ({ signal }) =>
-      fetchWebhookDeliveries(
-        siteId,
-        {
-          ...(q.trim() ? { q: q.trim() } : {}),
-          ...(status !== "ALL" ? { status } : {}),
-          ...(latestOnly ? { latest_only: true } : {}),
-          ...(!siteId && siteFilterParam ? { api_client_id: siteFilterParam } : {}),
-          ...(createdFrom && createdTo
-            ? { created_from: createdFrom, created_to: createdTo }
-            : {}),
-          sort_by: sortBy,
-          sort_order: sortOrder,
-          limit: 50,
-          ...(currentCursor ? { cursor: currentCursor } : {}),
-        },
-        signal,
-      ),
+    queryFn: ({ signal }) => fetchWebhookDeliveries(siteId, paging.params, signal),
   });
 
   const rows = query.data?.data ?? [];
