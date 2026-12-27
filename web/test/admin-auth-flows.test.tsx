@@ -165,6 +165,7 @@ describe("admin auth & first-run setup flows", () => {
     await userEvent.clear(screen.getByLabelText("确认密码"));
     await userEvent.type(screen.getByLabelText("确认密码"), "strong-pass-123");
     expect(screen.getByText("两次输入一致")).toBeInTheDocument();
+    expect(screen.getByLabelText("确认密码")).not.toHaveAttribute("aria-invalid");
     await userEvent.click(screen.getByRole("button", { name: "完成初始化并进入" }));
 
     await waitFor(() => {
@@ -175,6 +176,32 @@ describe("admin auth & first-run setup flows", () => {
         body: { password: "strong-pass-123", remember_me: false },
       });
     });
+  });
+
+  it("clears the revealed setup password when automatic login fails", async () => {
+    setMeta("perpay-initialized", "false");
+    setMeta("perpay-setup-token-required", "false");
+    vi.spyOn(api, "setupAdministrator").mockResolvedValue({
+      response: new Response(null, { status: 204 }),
+    } as never);
+    vi.spyOn(api, "loginAdministrator").mockRejectedValue(new Error("login failed"));
+    window.history.replaceState({}, "", "/admin/setup");
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App basename="/admin" />
+      </QueryClientProvider>,
+    );
+
+    await userEvent.type(await screen.findByLabelText("设置密码"), "strong-pass-123");
+    await userEvent.type(screen.getByLabelText("确认密码"), "strong-pass-123");
+    await userEvent.click(screen.getByRole("button", { name: "显示密码" }));
+    expect(screen.getByLabelText("设置密码")).toHaveAttribute("type", "text");
+    await userEvent.click(screen.getByRole("button", { name: "完成初始化并进入" }));
+
+    const password = await screen.findByLabelText("管理员密码");
+    expect(password).toHaveValue("");
+    expect(password).toHaveAttribute("type", "password");
+    expect(screen.getByText("初始化完成，请使用刚才设置的密码登录。")).toBeInTheDocument();
   });
 
   it.each([
