@@ -9,7 +9,7 @@ import {
   RefreshCwIcon,
   ZapIcon,
 } from "lucide-react";
-import { api, refreshOperationalData, result, type AdminOrderDetail, type AdminTestPaymentOrder } from "@/api/client";
+import { refreshOperationalData, type AdminOrderDetail, type AdminTestPaymentOrder } from "@/api/client";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
 import {
@@ -32,7 +32,7 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { useAuth } from "@/context/auth";
-import { useWorkspace } from "@/context/workspace";
+import { useSiteQuery, useWorkspace } from "@/context/workspace";
 import { money, parseAmount, preciseDateTime, signedMoneyDelta } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
 import { scopedPath } from "@/lib/scope";
@@ -248,13 +248,10 @@ export function TestPaymentForm({
   const needsRequestedLookup = Boolean(
     requestedSiteId && !sites.some((s) => s.client_id === requestedSiteId),
   );
-  const requestedSiteQuery = useQuery({
-    queryKey: ["site", requestedSiteId],
+  const { query: requestedSiteQuery, site: requestedSite } = useSiteQuery(requestedSiteId, {
     enabled: needsRequestedLookup,
-    queryFn: ({ signal }) => result(api.getSite({ path: { clientId: requestedSiteId! }, signal })),
   });
-  const fetched = needsRequestedLookup && requestedSiteQuery.isSuccess ? requestedSiteQuery.data.data : null;
-  const extraSite = fetched?.client_id === requestedSiteId ? fetched : null;
+  const extraSite = needsRequestedLookup && requestedSiteQuery.isSuccess ? requestedSite : null;
   const missingRequested = needsRequestedLookup && !extraSite;
   const availableSites = useMemo(() => extraSite ? [extraSite, ...sites] : sites, [extraSite, sites]);
   const fallback = requestedSiteId || sites[0]?.client_id || "";

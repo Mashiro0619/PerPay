@@ -10,7 +10,7 @@ import {
   PencilIcon,
   RefreshCwIcon,
 } from "lucide-react";
-import { api, ApiError, queryClient, result, type Site } from "@/api/client";
+import { api, queryClient, result, type Site } from "@/api/client";
 import {
   exportSiteIntegration,
   getSiteEpay,
@@ -315,10 +315,7 @@ export function SiteIntegrationPanel({
     queryFn: ({ signal }) => getSiteEpay(site.client_id, signal),
   });
 
-  const epayAccessLost =
-    epayQuery.error instanceof ApiError &&
-    (epayQuery.error.status === 401 || epayQuery.error.status === 403);
-  const epay = epayAccessLost ? undefined : epayQuery.data;
+  const epay = epayQuery.data;
   const publicClientId = site.api_client_id ?? site.client_id;
   const gatewayOrigin = epay?.public_origin?.replace(/\/$/, "") || window.location.origin;
   const hasNotifyOrigin = Boolean(site.configuration.notification_origin?.trim());

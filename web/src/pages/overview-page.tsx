@@ -14,7 +14,6 @@ import {
 import { cn } from "cn";
 import {
   api,
-  ApiError,
   result,
   type AdminOrderSummary,
   type DashboardChartType,
@@ -127,13 +126,6 @@ function shortDateLabel(isoDate: string): string {
 
 function optionalPercent(part: number | undefined, total: number | undefined): string | null {
   return part !== undefined && total !== undefined && total > 0 ? formatPercent(part, total) : null;
-}
-
-function queryData<T>(query: { data?: T; error: unknown }): T | undefined {
-  const { error } = query;
-  return error instanceof ApiError && (error.status === 401 || error.status === 403)
-    ? undefined
-    : query.data;
 }
 
 function getServiceAlertMessage(siteId: string | null, status: SystemStatus | null): string | null {
@@ -317,9 +309,9 @@ export function OverviewPage() {
       ),
   });
 
-  const analytics = queryData(analyticsQuery)?.data;
-  const recentOrders = queryData(recentOrdersQuery)?.data ?? EMPTY_ORDERS;
-  const siteOverview = queryData(siteOverviewQuery);
+  const analytics = analyticsQuery.data?.data;
+  const recentOrders = recentOrdersQuery.data?.data ?? EMPTY_ORDERS;
+  const siteOverview = siteOverviewQuery.data;
 
   const { chartData, dailyDesc, stats: dailyStats } = useMemo(
     () => buildDailyView(analytics?.daily, todayIso),

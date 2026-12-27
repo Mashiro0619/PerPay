@@ -11,6 +11,7 @@ import { useLocation } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   api,
+  isAccessLostError,
   result,
   type AlipayAccount,
   type RuntimeSettings,
@@ -62,6 +63,17 @@ interface WorkspaceContextValue {
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
+
+export function useSiteQuery(clientId: string | null, options: { enabled?: boolean; staleTime?: number } = {}) {
+  const query = useQuery({
+    ...options,
+    queryKey: ["site", clientId],
+    enabled: !!clientId && options.enabled !== false,
+    queryFn: ({ signal }) => result(api.getSite({ path: { clientId: clientId! }, signal })),
+  });
+  const site = query.data?.data;
+  return { query, site: site?.client_id === clientId ? site : null };
+}
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const { session, restoreHold } = useAuth();
@@ -125,43 +137,36 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     queryFn: ({ signal }) => result(api.getRuntimeSettings({ signal })),
   });
 
-  const sitesHasMore = Boolean(sitesQuery.data?.page.next_cursor);
-
-  const workItemsSummaryQuery = useQuery({
-    queryKey: workItemsSummaryKey(siteId),
-    enabled:
-      enabled &&
-      siteId !== null &&
-      (!sitesQuery.isSuccess ||
-        sitesHasMore ||
-        sitesQuery.data.data.some((s) => s.client_id === siteId)),
-    staleTime: 20_000,
-    refetchInterval: 45_000,
-    queryFn: ({ signal }) => fetchWorkItemsSummary(siteId, signal),
-  });
-
+  const status = statusQuery.data?.data ?? null;
+  const settings = settingsQuery.data?.data ?? null;
+  const catalog = sitesQuery.data;
+  const sitesHasMore = Boolean(catalog?.page.next_cursor);
   const sites = useMemo(() => {
-    const raw = sitesQuery.data?.data ?? [];
+    const raw = catalog?.data ?? [];
     return [...raw].sort((a, b) => {
       if (a.configuration.accepting_orders !== b.configuration.accepting_orders) {
         return a.configuration.accepting_orders ? -1 : 1;
       }
       return naturalCollator.compare(a.configuration.name, b.configuration.name);
     });
-  }, [sitesQuery.data]);
+  }, [catalog]);
   const siteMap = useMemo(() => new Map(sites.map((s) => [s.client_id, s])), [sites]);
   const listedSite = siteId ? siteMap.get(siteId) : undefined;
-  const currentSiteQuery = useQuery({
-    queryKey: ["site", siteId],
-    enabled: enabled && !!siteId && !listedSite && (sitesHasMore || sitesQuery.isError),
-    queryFn: ({ signal }) => result(api.getSite({ path: { clientId: siteId! }, signal })),
+  const inScope = siteId !== null && !isAccessLostError(sitesQuery.error) &&
+    (!sitesQuery.isSuccess || sitesHasMore || !!listedSite);
+  const { site: fetchedSite } = useSiteQuery(siteId, {
+    enabled: enabled && inScope && !listedSite && (sitesHasMore || sitesQuery.isError),
     staleTime: 30_000,
   });
-  const activeSite = listedSite ?? currentSiteQuery.data?.data ?? null;
-  const accounts = useMemo(
-    () => statusQuery.data?.data.alipay_accounts ?? [],
-    [statusQuery.data],
-  );
+  const activeSite = inScope ? listedSite ?? fetchedSite : null;
+
+  const workItemsSummaryQuery = useQuery({
+    queryKey: workItemsSummaryKey(siteId),
+    enabled: enabled && inScope,
+    staleTime: 20_000,
+    refetchInterval: 45_000,
+    queryFn: ({ signal }) => fetchWorkItemsSummary(siteId, signal),
+  });
 
   const siteName = useCallback(
     (id: string | null | undefined) => {
@@ -171,16 +176,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
     [activeSite, siteMap],
   );
-
-  const refetchStatusFn = statusQuery.refetch;
-  const refetchStatus = useCallback(() => {
-    void refetchStatusFn();
-  }, [refetchStatusFn]);
-
-  const refetchSettingsFn = settingsQuery.refetch;
-  const refetchSettings = useCallback(() => {
-    void refetchSettingsFn();
-  }, [refetchSettingsFn]);
 
   const openTestPayment = useCallback(
     (defaultSiteId?: string | null) => {
@@ -195,9 +190,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const workQuery = siteId ? workItemsSummaryQuery : statusQuery;
-  const workItemCount = workQuery.isError ? undefined : siteId
+  const workSummary = siteId ? null : status?.work_items ?? null;
+  const workItemCount = workQuery.isError ? undefined : inScope
     ? workItemsSummaryQuery.data?.data.total
-    : statusQuery.data?.data.work_items?.total;
+    : workSummary?.total;
   const value = useMemo<WorkspaceContextValue>(
     () => ({
       siteId,
@@ -206,16 +202,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       sitesLoading: sitesQuery.isPending,
       sitesLoaded: sitesQuery.isSuccess,
       sitesHasMore,
-      accounts,
-      status: statusQuery.data?.data ?? null,
-      statusError: statusQuery.isError ? statusQuery.error : null,
-      refetchStatus,
-      settings: settingsQuery.data?.data ?? null,
-      settingsError: settingsQuery.isError ? settingsQuery.error : null,
-      refetchSettings,
+      accounts: status?.alipay_accounts ?? [],
+      status,
+      statusError: statusQuery.error,
+      refetchStatus: statusQuery.refetch,
+      settings,
+      settingsError: settingsQuery.error,
+      refetchSettings: settingsQuery.refetch,
       workItemCount,
       refetchWorkItems: workQuery.refetch,
-      workItemsSummary: !siteId ? (statusQuery.data?.data.work_items ?? null) : null,
+      workItemsSummary: workSummary,
       workItemsLoading: workQuery.isPending,
       commandOpen,
       setCommandOpen,
@@ -231,16 +227,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       sitesQuery.isPending,
       sitesQuery.isSuccess,
       sitesHasMore,
-      accounts,
-      statusQuery.data,
-      statusQuery.isPending,
-      statusQuery.isError,
+      status,
       statusQuery.error,
-      refetchStatus,
-      settingsQuery.data,
-      settingsQuery.isError,
+      statusQuery.refetch,
+      settings,
       settingsQuery.error,
-      refetchSettings,
+      settingsQuery.refetch,
+      workSummary,
       workItemCount,
       workQuery.refetch,
       workQuery.isPending,
@@ -274,24 +267,24 @@ export function useSiteOptions(search: string) {
     const timer = window.setTimeout(() => setQ(term), 200);
     return () => window.clearTimeout(timer);
   }, [term]);
+  const searching = !!term && term.length <= 128;
+  const searchReady = searching && q === term;
   const remote = useQuery({
     queryKey: [...sitesKey, "search", q],
-    enabled: !!q && q === term && q.length <= 128,
+    enabled: searchReady,
     queryFn: ({ signal }) => result(api.listSites({ query: { q, limit: 100 }, signal })),
     staleTime: 30_000,
   });
-  const searching = !!term && term.length <= 128;
+  const matches = searchReady ? remote.data?.data : undefined;
   const options = useMemo(() => {
     const byId = new Map(sites.map((site) => [site.client_id, site]));
     if (activeSite) byId.set(activeSite.client_id, activeSite);
-    if (searching && q === term) {
-      for (const site of remote.data?.data ?? []) byId.set(site.client_id, site);
-    }
+    for (const site of matches ?? []) byId.set(site.client_id, site);
     return [...byId.values()];
-  }, [activeSite, sites, searching, term, q, remote.data]);
+  }, [activeSite, sites, matches]);
   return {
     options,
-    loading: searching && (term !== q || remote.isPending),
-    failed: searching && term === q && remote.isError,
+    loading: searching && (!searchReady || remote.isPending),
+    failed: searchReady && remote.isError,
   };
 }

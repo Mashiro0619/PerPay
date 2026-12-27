@@ -1,6 +1,6 @@
 import { isReadOnlyDemo } from "../demo-mode";
 import { setSystemName } from "../branding";
-import { MutationCache, QueryClient } from "@tanstack/react-query";
+import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
 
 import { isSameOriginUrl } from "@/lib/origin";
 import { client } from "./generated/client.gen";
@@ -87,6 +87,10 @@ export class ApiError extends Error {
     const retryAfter = response?.headers.get("retry-after");
     this.retryAfter = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : null;
   }
+}
+
+export function isAccessLostError(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
 }
 
 type PriorityRequestInit = RequestInit & { priority?: "high" | "low" | "auto" };
@@ -218,6 +222,15 @@ export async function result<Data>(request: Promise<SdkReply<Data>>): Promise<Da
 }
 
 export const queryClient = new QueryClient({
+  queryCache: new QueryCache({
+    onError: (error, query) => {
+      // A failed refetch normally keeps the last result. A denial must not leave it
+      // available to the current view or as placeholder data on the next page.
+      if (isAccessLostError(error) && query.state.data !== undefined) {
+        query.setState({ data: undefined, dataUpdatedAt: 0 });
+      }
+    },
+  }),
   mutationCache: new MutationCache({
     onMutate: (_variables, mutation) => { mutationGenerations.set(mutation, sessionGeneration); },
     onSuccess: (_data, _variables, _context, mutation) => { requireCurrentGeneration(mutationGenerations.get(mutation)); },

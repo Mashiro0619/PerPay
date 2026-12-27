@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import {
@@ -11,7 +11,7 @@ import {
   PlusIcon,
 } from "lucide-react";
 import { cn } from "cn";
-import { api, ApiError, result } from "@/api/client";
+import { api, isAccessLostError, result } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
 import { cursorPagination, DataTable, type ColumnDef } from "@/components/data-table";
 import { ErrorState } from "@/components/error-state";
@@ -97,10 +97,6 @@ function parseViewParam(raw: string | null): ViewMode {
   return raw === "list" ? "list" : "grid";
 }
 
-function isAccessLostError(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 401 || error.status === 403);
-}
-
 export function SitesPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -143,48 +139,22 @@ export function SitesPage() {
     queryFn: ({ signal }) => result(api.listSiteOverview({ query: paging.params, signal })),
   });
 
-  const accessLost = isAccessLostError(query.error);
-  const liveCounts: { total: number; accepting: number | undefined } | null =
-    !accessLost && session && query.data && query.data.total_sites !== undefined
-      ? {
-          total: query.data.total_sites,
-          accepting: query.data.total_accepting_sites,
-        }
-      : null;
-  const [lastTabCounts, setLastTabCounts] = useState<{
+  const accessible = session && !isAccessLostError(query.error);
+  const currentPage = accessible && !query.isPlaceholderData ? query.data : undefined;
+  // Counts cover the whole catalog. Keep them across filters and page loads, never across a denial.
+  const [displayCounts, setDisplayCounts] = useState<{
     total: number;
     accepting: number | undefined;
-  } | null>(() =>
-    !accessLost &&
-    session &&
-    query.data &&
-    !query.isPlaceholderData &&
-    query.data.total_sites !== undefined
-      ? {
-          total: query.data.total_sites,
-          accepting: query.data.total_accepting_sites,
-        }
-      : null,
-  );
-
-  useEffect(() => {
-    if (accessLost || !session) {
-      setLastTabCounts(null);
-      return;
-    }
-    if (liveCounts && !query.isPlaceholderData) {
-      setLastTabCounts((prev) =>
-        prev && prev.total === liveCounts.total && prev.accepting === liveCounts.accepting
-          ? prev
-          : liveCounts,
-      );
-    }
-  }, [accessLost, session, liveCounts?.total, liveCounts?.accepting, query.isPlaceholderData]);
-
-  // Only the global tab counts are independent of the period, filters and cursor.
-  const displayCounts = accessLost || !session ? null : (liveCounts ?? lastTabCounts);
-  const countsStale = Boolean(query.error && !accessLost && displayCounts);
-  const currentPage = accessLost || !session || query.isPlaceholderData ? undefined : query.data;
+  } | null>(null);
+  if (!accessible && displayCounts) {
+    setDisplayCounts(null);
+  } else if (currentPage?.total_sites !== undefined && (
+    displayCounts?.total !== currentPage.total_sites ||
+    displayCounts.accepting !== currentPage.total_accepting_sites
+  )) {
+    setDisplayCounts({ total: currentPage.total_sites, accepting: currentPage.total_accepting_sites });
+  }
+  const countsStale = Boolean(query.error && displayCounts);
   const rows: readonly SiteOverviewRow[] = currentPage?.data ?? [];
   const totalSites = displayCounts?.total ?? rows.length;
   const acceptingCount = displayCounts?.accepting;

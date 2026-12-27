@@ -5,7 +5,7 @@ import { Link, useNavigate } from "react-router";
 import { PlusIcon } from "lucide-react";
 import {
   api,
-  ApiError,
+  isAccessLostError,
   queryClient,
   result,
   type SiteCollection,
@@ -36,10 +36,6 @@ import { useOperationKey } from "@/lib/idempotency";
 import { siteBasePath } from "@/lib/scope";
 
 const SITE_CLIENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/;
-
-function isAccessLostError(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 401 || error.status === 403);
-}
 
 function validateClientId(raw: string): string | null {
   const value = raw.trim();

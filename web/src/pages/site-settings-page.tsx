@@ -27,7 +27,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useDraftNavigation } from "@/context/drafts";
-import { accountsKey, sitesKey, statusKey, workItemsSummaryKey } from "@/context/workspace";
+import { accountsKey, sitesKey, statusKey, useSiteQuery, workItemsSummaryKey } from "@/context/workspace";
 import { normalizeSiteDisplay } from "@/features/checkout-studio/normalize-display";
 import { StudioWorkspace } from "@/features/checkout-studio/studio-workspace";
 import { SiteIntegrationPanel } from "@/features/sites/site-integration-panel";
@@ -57,10 +57,6 @@ function parseNavSection(raw: string | undefined): SettingsNavKey {
   return "general";
 }
 
-function isAccessLostError(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 401 || error.status === 403);
-}
-
 function normalizeConfiguration(cfg: SiteConfiguration): SiteConfiguration {
   return {
     ...cfg,
@@ -83,21 +79,13 @@ export function SiteSettingsPage() {
   const navKey = parseNavSection(rawSection);
   const settingsBase = `${siteBasePath(clientId)}/settings`;
 
-  const siteQuery = useQuery({
-    queryKey: ["site", clientId],
-    enabled: Boolean(clientId),
-    queryFn: ({ signal }) => result(api.getSite({ path: { clientId }, signal })),
-  });
+  const { query: siteQuery, site } = useSiteQuery(clientId);
 
   const accountsQuery = useQuery({
     queryKey: accountsKey,
     enabled: !checkoutMode && navKey === "policy",
     queryFn: ({ signal }) => result(api.listAlipayAccounts({ signal })),
   });
-
-  const siteAccessLost = isAccessLostError(siteQuery.error);
-  const rawSite = siteAccessLost ? null : (siteQuery.data?.data ?? null);
-  const site = rawSite && rawSite.client_id === clientId ? rawSite : null;
 
   if (siteQuery.isPending) {
     return (
@@ -152,7 +140,7 @@ function SiteSettingsEditor({
   const settingsBase = `${siteBasePath(clientId)}/settings`;
   const allowSameSiteSettings = (nextPath: string) =>
     nextPath === settingsBase || nextPath.startsWith(`${settingsBase}/`);
-  const accounts = isAccessLostError(accountsQuery.error) ? undefined : accountsQuery.data?.data;
+  const accounts = accountsQuery.data?.data;
   const editor = useRevisionDraft(
     site,
     (source) => normalizeConfiguration(source.configuration),
