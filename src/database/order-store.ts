@@ -20,7 +20,7 @@ import {
   OrderClockError,
   orderClockForDatabase,
   storedOrderTime,
-  type OrderClock,
+  type OrderTimeSource,
 } from "./order-clock.ts";
 
 import {
@@ -219,10 +219,9 @@ export type CreateStoredOrderResult =
 
 export class OrderStore {
   readonly #database: DatabaseOwner;
-  readonly #physicalClock: (() => number) | undefined;
   readonly #checkoutKeyRotationMilliseconds: number;
   readonly #checkoutTerminalObservationMilliseconds: number;
-  readonly #clock: OrderClock;
+  readonly #clock: OrderTimeSource;
 
   constructor(
     database: DatabaseOwner,
@@ -240,10 +239,9 @@ export class OrderStore {
       "checkout terminal observation interval",
     );
     this.#database = database;
-    this.#physicalClock = physicalClock;
     this.#checkoutKeyRotationMilliseconds = checkoutKeyRotationMilliseconds;
     this.#checkoutTerminalObservationMilliseconds = checkoutTerminalObservationMilliseconds;
-    this.#clock = orderClockForDatabase(database);
+    this.#clock = orderClockForDatabase(database, physicalClock);
   }
 
   syncCollectionProfile(input: SyncCollectionProfileInput): SyncCollectionProfileResult {
@@ -1020,7 +1018,7 @@ export class OrderStore {
       ) {
         return { kind: "missing" } as const;
       }
-      const physicalNow = this.#readPhysicalTime(connection);
+      const physicalNow = this.#clock.read(connection);
       assertOrderClockIsUsable(logicalNow, physicalNow);
       const now = Math.max(logicalNow, physicalNow);
       if (aggregate.order.checkoutStatus !== "OPEN") {
@@ -1059,26 +1057,17 @@ export class OrderStore {
 
   #peekLogicalNow(connection: DatabaseSync): number {
     const logicalNow = readOrderClock(connection);
-    const physicalNow = this.#readPhysicalTime(connection);
+    const physicalNow = this.#clock.read(connection);
     assertOrderClockIsUsable(logicalNow, physicalNow);
     return Math.max(logicalNow, physicalNow);
   }
 
   #logicalNow(connection: DatabaseSync): number {
-    const physicalNow = this.#readPhysicalTime(connection);
+    const physicalNow = this.#clock.read(connection);
     const now = advanceOrderTime(connection, physicalNow);
     if (now !== undefined) return toSafeInteger(now, "logical order time");
     assertOrderClockIsUsable(readOrderClock(connection), physicalNow);
     throw new Error("order clock is not initialized");
-  }
-
-  #readPhysicalTime(connection: DatabaseSync): number {
-    if (!this.#physicalClock) return this.#clock.read(connection);
-    const physicalNow = this.#physicalClock();
-    if (!Number.isSafeInteger(physicalNow) || physicalNow < 0) {
-      throw new RangeError("order clock must return a non-negative safe integer");
-    }
-    return physicalNow;
   }
 }
 

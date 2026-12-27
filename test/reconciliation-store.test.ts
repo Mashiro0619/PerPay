@@ -708,6 +708,37 @@ describe("automatic reconciliation settlement", () => {
     });
   });
 
+  it("shares a simulated order timeline without changing the database clock for other readers", async () => {
+    await withStores(({ database, orders, recordCredit, setNow }) => {
+      const { order } = createOrder(orders, "manual-clock", 999);
+      const entry = recordCredit("manual-clock-credit", 990, EVENT_TIME);
+      const now = EVENT_TIME + 60_000;
+      const store = new ReconciliationStore(database, () => now);
+      setNow(now);
+      const settled = store.settleManually({
+        financialOperationId: randomUUID(),
+        orderId: order.orderId,
+        ledgerEntryId: entry.ledgerEntryId,
+        actorId: "admin",
+      });
+      assert.equal(settled.operation.createdAt, now);
+      assert.equal(orders.orderById(API_CLIENT_ID, order.orderId)?.order.paymentStatus, "CONFIRMED");
+
+      const reversal = {
+        financialOperationId: randomUUID(),
+        paymentMatchId: settled.paymentMatch.paymentMatchId,
+        actorId: "admin",
+        reason: "payment dispute",
+      };
+      const behind = new ReconciliationStore(database, () => now - 600_000);
+      assert.throws(() => behind.reverseSettlement(reversal), { code: "financial_clock_unavailable" });
+      assert.equal(store.paymentMatch(reversal.paymentMatchId)?.status, "SETTLED");
+      assert.equal(store.reverseSettlement(reversal).operation.createdAt, now);
+      assert.equal(orders.orderById(API_CLIENT_ID, order.orderId)?.order.paymentStatus, "DISPUTED");
+      assert.ok(database.integrityCheck().ok);
+    });
+  });
+
   it("supports manual claim and reversal while retaining legacy partial-to-full refund history", async () => {
     await withStores(async ({ database, orders, reconciliation, recordCredit, recordDebit }) => {
       const order = createOrder(orders, "manual", 999);

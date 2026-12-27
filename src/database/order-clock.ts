@@ -27,12 +27,15 @@ const stepTime = statementFor(`
   RETURNING last_now_ms
 `);
 
-export function databaseTimeMilliseconds(connection: DatabaseSync): number {
-  const now = Number(wallTime(connection).get()!.now_ms);
+function checkedTime(now: number): number {
   if (!Number.isSafeInteger(now) || now < 0) {
     throw new RangeError("order clock must return a non-negative safe integer");
   }
   return now;
+}
+
+export function databaseTimeMilliseconds(connection: DatabaseSync): number {
+  return checkedTime(Number(wallTime(connection).get()!.now_ms));
 }
 
 export function storedOrderTime(connection: DatabaseSync): number | bigint | undefined {
@@ -61,14 +64,16 @@ export class OrderClock {
   }
 }
 
+export type OrderTimeSource = Pick<OrderClock, "read">;
 const clocks = new WeakMap<DatabaseOwner, OrderClock>();
 
 /** 同一数据库的订单和对账共用时间锚，重建网站作用域不会刷新它。 */
-export function orderClockForDatabase(database: DatabaseOwner): OrderClock {
+export function orderClockForDatabase(database: DatabaseOwner, simulatedTime?: () => number): OrderTimeSource {
   let clock = clocks.get(database);
   if (!clock) {
     clock = new OrderClock();
     clocks.set(database, clock);
   }
-  return clock;
+  // Never put a preview or test timeline into the shared database clock.
+  return simulatedTime ? { read: () => checkedTime(simulatedTime()) } : clock;
 }

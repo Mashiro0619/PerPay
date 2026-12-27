@@ -28,7 +28,7 @@ import {
   OrderClockError,
   orderClockForDatabase,
   storedOrderTime,
-  type OrderClock,
+  type OrderTimeSource,
 } from "../database/order-clock.ts";
 import { SANDBOX_PROVIDER_ENDPOINT } from "../settings/model.ts";
 import {
@@ -525,11 +525,11 @@ const readOrderPage = pendingReader("entry", `${ordersWithSlots}
 /** Each decision owns a short BEGIN IMMEDIATE transaction through AppDatabase.write(). */
 export class ReconciliationStore {
   readonly #database: DatabaseOwner;
-  readonly #clock: OrderClock;
+  readonly #clock: OrderTimeSource;
 
-  constructor(database: DatabaseOwner) {
+  constructor(database: DatabaseOwner, simulatedTime?: () => number) {
     this.#database = database;
-    this.#clock = orderClockForDatabase(database);
+    this.#clock = orderClockForDatabase(database, simulatedTime);
   }
 
   reconcileEntry(ledgerEntryId: string, nowInput?: number): ReconcileEntryResult {
@@ -2334,7 +2334,7 @@ function mapException(row: ExceptionRow): FinancialException {
   });
 }
 
-function financialNow(connection: DatabaseSync, nowInput: number | undefined, physicalClock: OrderClock): number {
+function financialNow(connection: DatabaseSync, nowInput: number | undefined, physicalClock: OrderTimeSource): number {
   let physical: number;
   try {
     physical = nowInput ?? physicalClock.read(connection);

@@ -495,12 +495,13 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
         currentSettings.initialize();
         const currentSites = currentSettingsStore.siteStore()!;
         const currentAccounts = currentSettings.accountService()!;
-        const currentOrders = new OrderService(currentDb, () => currentSettings.instanceSnapshot(), liveNow, currentSites, undefined, {
+        const simulatedTime = options.clock !== undefined || options.now !== undefined ? liveNow : undefined;
+        const currentOrders = new OrderService(currentDb, () => currentSettings.instanceSnapshot(), simulatedTime, currentSites, undefined, {
           accounts: () => currentAccounts.store().snapshots(), available: () => true,
         });
         currentOrders.initialize();
         const currentLedger = new LedgerStore(currentDb);
-        const currentReconciliation = new ReconciliationStore(currentDb);
+        const currentReconciliation = new ReconciliationStore(currentDb, simulatedTime);
         const currentWebhooks = new WebhookStore(currentDb);
         const previewWebhooks = new SiteWebhookProcessor({
           sites: currentSites, webhooks: currentWebhooks, clock: liveNow,
