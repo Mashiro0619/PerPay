@@ -48,7 +48,22 @@ const DEFAULT_THEME_LABELS: ThemeControlLabels = {
   system: "跟随系统",
 };
 
-let themeTransitionToken = 0;
+const THEME_MODES = [
+  { value: "light", icon: Sun },
+  { value: "dark", icon: Moon },
+  { value: "system", icon: Monitor },
+] as const;
+
+interface ThemeChange {
+  view?: ViewTransition;
+}
+
+let pendingTheme: ThemeChange | null = null;
+
+function avoidThemeSnapshot() {
+  return prefersReducedMotion() || hasPrivateSurfaceOpen() ||
+    isPrivateRoute(stripAdminBasePath(window.location.pathname));
+}
 
 function resolveThemeMode(preference: ThemePreference): "light" | "dark" {
   if (preference === "light" || preference === "dark") return preference;
@@ -70,52 +85,44 @@ export function applyThemePreferenceValue(
 ) {
   const setter = window.perpayTheme?.setPreference;
   if (!setter) return;
-  const rawPath = stripAdminBasePath(window.location.pathname);
-  const currentResolved = resolveThemeMode(current);
-  const nextResolved = resolveThemeMode(next);
+
+  // Skipping a browser transition does not cancel its update callback.
+  const previous = pendingTheme;
+  pendingTheme = null;
+  previous?.view?.skipTransition();
+  delete document.documentElement.dataset.themeTransition;
   if (
-    currentResolved === nextResolved ||
-    prefersReducedMotion() ||
-    hasPrivateSurfaceOpen() ||
-    isPrivateRoute(rawPath) ||
-    typeof document.startViewTransition !== "function"
+    typeof document.startViewTransition !== "function" ||
+    resolveThemeMode(current) === resolveThemeMode(next) ||
+    avoidThemeSnapshot()
   ) {
     setter(next);
     return;
   }
-  const token = ++themeTransitionToken;
-  const cleanup = () => {
-    if (token === themeTransitionToken) {
-      delete document.documentElement.dataset.themeTransition;
-    }
+
+  const request: ThemeChange = {};
+  pendingTheme = request;
+  let applied = false;
+  const finish = () => {
+    if (pendingTheme !== request) return;
+    pendingTheme = null;
+    delete document.documentElement.dataset.themeTransition;
+    if (!applied) setter(next);
   };
   document.documentElement.dataset.themeTransition = "true";
   try {
-    const transition = document.startViewTransition(() => {
+    request.view = document.startViewTransition(() => {
+      if (pendingTheme !== request || applied) return;
+      if (avoidThemeSnapshot()) request.view?.skipTransition();
+      applied = true;
       setter(next);
     });
-    transition.ready?.catch(() => undefined);
-    transition.updateCallbackDone?.catch(() => undefined);
-    transition.finished.then(cleanup, cleanup);
+    request.view.ready?.catch(() => undefined);
+    request.view.updateCallbackDone?.catch(() => undefined);
+    request.view.finished.then(finish, finish);
   } catch {
-    cleanup();
-    setter(next);
+    finish();
   }
-}
-
-export function useThemePreference(): {
-  preference: ThemePreference;
-  setPreference: (next: ThemePreference) => void;
-} {
-  const preference = useSyncExternalStore(
-    subscribe,
-    getPreference,
-    (): ThemePreference => "system",
-  );
-  return {
-    preference,
-    setPreference: (next) => applyThemePreferenceValue(preference, next),
-  };
 }
 
 export function ThemeControl({
@@ -140,31 +147,26 @@ export function ThemeControl({
     getPreference,
     (): ThemePreference => "system",
   );
-  const localizedModes = [
-    { value: "light", label: labels.light, icon: Sun },
-    { value: "dark", label: labels.dark, icon: Moon },
-    { value: "system", label: labels.system, icon: Monitor },
-  ] as const;
-  const activeMode =
-    localizedModes.find((mode) => mode.value === preference) ?? localizedModes[2];
+  const activeMode = THEME_MODES.find((mode) => mode.value === preference) ?? THEME_MODES[2];
   const Icon = activeMode.icon;
   const [menuOpen, setMenuOpen] = useState(false);
   const initialPreferenceRef = useRef<ThemePreference>(preference);
   const hasChanged = initialPreferenceRef.current !== preference;
 
-  const ariaCurrent = labels.ariaCurrent(activeMode.label);
+  const ariaCurrent = labels.ariaCurrent(labels[activeMode.value]);
   const choices = (
     <DropdownMenuRadioGroup
       value={preference}
       onValueChange={(value) => {
-        setMenuOpen(false);
-        applyThemePreferenceValue(preference, value as ThemePreference);
+        if (value !== "light" && value !== "dark" && value !== "system") return;
+        if (!submenu) setMenuOpen(false);
+        applyThemePreferenceValue(preference, value);
       }}
     >
-      {localizedModes.map((mode) => (
+      {THEME_MODES.map((mode) => (
         <DropdownMenuRadioItem key={mode.value} value={mode.value} closeOnClick>
           <mode.icon aria-hidden="true" />
-          {mode.label}
+          {labels[mode.value]}
         </DropdownMenuRadioItem>
       ))}
     </DropdownMenuRadioGroup>
@@ -195,37 +197,31 @@ export function ThemeControl({
     />
   );
 
+  const triggerContent = (
+    <>
+      <Icon
+        key={preference}
+        data-icon={iconOnly ? undefined : "inline-start"}
+        aria-hidden="true"
+        className={hasChanged ? "admin-icon-pop" : undefined}
+      />
+      {!iconOnly && <span className="sr-only sm:not-sr-only">{labels.label}</span>}
+    </>
+  );
+
   return (
     <div className={className}>
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         {iconOnly && tooltip ? (
           <Tooltip disabled={menuOpen}>
             <TooltipTrigger render={<DropdownMenuTrigger render={triggerButton} />}>
-              <Icon
-                key={preference}
-                aria-hidden="true"
-                className={hasChanged ? "admin-icon-pop" : undefined}
-              />
+              {triggerContent}
             </TooltipTrigger>
             <TooltipContent side="bottom">{ariaCurrent}</TooltipContent>
           </Tooltip>
-        ) : iconOnly ? (
-          <DropdownMenuTrigger render={triggerButton}>
-            <Icon
-              key={preference}
-              aria-hidden="true"
-              className={hasChanged ? "admin-icon-pop" : undefined}
-            />
-          </DropdownMenuTrigger>
         ) : (
           <DropdownMenuTrigger render={triggerButton}>
-            <Icon
-              key={preference}
-              data-icon="inline-start"
-              aria-hidden="true"
-              className={hasChanged ? "admin-icon-pop" : undefined}
-            />
-            <span className="sr-only sm:not-sr-only">{labels.label}</span>
+            {triggerContent}
           </DropdownMenuTrigger>
         )}
         <DropdownMenuContent data-theme-menu="" align="end" className={menuClassName}>
