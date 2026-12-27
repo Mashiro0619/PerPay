@@ -107,6 +107,42 @@ it("rejects pre-setup snapshots in the CLI even when preflight was skipped", asy
   assert.match(listed?.error ?? "", /no administrator/);
 });
 
+it("drains a request that submits maintenance during shutdown before closing the database", async t => {
+  const { config } = storage(t);
+  const closed: Array<string | undefined> = [];
+  const admit = Promise.withResolvers<void>();
+  const host = await createApplicationHost(config, async maintenance => {
+    const current = await startApplication(config, maintenance);
+    await current.identity.setupAdmin(password);
+    const login = await current.identity.login(password);
+    const session = current.identity.authenticate(login.sessionToken)!;
+    return {
+      ...current,
+      app: {
+        async fetch() {
+          await admit.promise;
+          maintenance.start({ kind: "BACKUP", operation_id: randomUUID() }, { session, address: "127.0.0.1" });
+          return new Response(null, { status: 202 });
+        },
+      },
+      close() {
+        closed.push(maintenance.state().latest?.status);
+        return current.close();
+      },
+    };
+  });
+  const pending = host.fetch(new Request("http://localhost:6190/api/admin/v1/maintenance/jobs"));
+  const first = host.close();
+  const second = host.close();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  admit.resolve();
+  assert.equal((await pending).status, 202);
+  await second;
+  await host.maintenance.settled();
+  assert.deepEqual(closed, ["SUCCEEDED"]);
+  await first;
+});
+
 for (const failReopen of [false, true]) {
   it(`keeps checkout online during preflight and reports ${failReopen ? "failed reopen" : "a new session after restore"}`, async t => {
     const { config, backup } = storage(t);

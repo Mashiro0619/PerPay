@@ -652,15 +652,21 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
           });
         });
         preview.all("*", context => (context.req.path.startsWith("/checkout/") || context.req.path.startsWith("/api/public/") ? publicApp : app).fetch(context.req.raw, context.env));
-        return { app: preview, activity: currentActivity, backupHealth: currentBackupHealth, close: async () => {
-          for (const timer of pendingRetryTimers) clearTimeout(timer);
-          pendingRetryTimers.clear();
-          await currentBackupHealth.stop();
-          currentActivity.stop();
-          currentDb.close();
-          activity = undefined;
-          database = undefined;
-        } };
+        return {
+          app: preview,
+          database: currentDb,
+          activity: currentActivity,
+          backupHealth: currentBackupHealth,
+          async close() {
+            for (const timer of pendingRetryTimers) clearTimeout(timer);
+            pendingRetryTimers.clear();
+            await currentBackupHealth.stop();
+            currentActivity.stop();
+            currentDb.close();
+            activity = undefined;
+            database = undefined;
+          },
+        };
       } catch (error) {
         recorder?.stop();
         currentDb.close();
