@@ -1263,11 +1263,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   app.get("/api/admin/v1/orders/:orderId", adminSession, (context) => {
     const order = dependencies.orders.adminGet(requireOrderId(context.req.param("orderId")));
-    return context.json({ data: {
-      ...serializeAdminOrderDetail(order, dependencies.database, dependencies.reconciliation, Boolean(context.get("adminToken"))),
-      refund_mark: adminRefundMarks(dependencies.database, [order.orderId]).get(order.orderId)!,
-      refund_mark_history: adminRefundMarkHistory(dependencies.database, order.orderId),
-    } });
+    const data = serializeAdminOrderDetail(order, dependencies.database, dependencies.reconciliation, Boolean(context.get("adminToken")));
+    return context.json({ data });
   });
 
   const financialWrite = requireFinancialWrite(
@@ -1276,20 +1273,44 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     dependencies.config.secureCookies,
   );
 
+  // Recheck the actor after reading the body, including revocation during an upload.
+  function adminAudit(context: Context<AppEnvironment>) {
+    const token = context.get("adminToken");
+    if (token && !token.active()) throw new HttpApiError(401, "admin_token_invalid", "管理令牌无效或已过期。");
+    return {
+      actorId: token?.actorId ?? requireCurrentSession(context, dependencies.identity).session.username,
+      expectedClientId: context.get("adminSiteId"),
+      requestId: context.get("requestId"),
+      remoteAddressHash: dependencies.identity.sourceHash(
+        remoteAddress(context, dependencies.config.trustedProxy),
+      ),
+    };
+  }
+
+  function notifyOrderAvailable(context: Context<AppEnvironment>, orderId: string) {
+    triggerScheduler(context, "order_reconciliation_trigger_failed", () => {
+      dependencies.onOrderAvailable?.(orderId);
+    });
+  }
+
+  function notifyWebhookAvailable(context: Context<AppEnvironment>) {
+    triggerScheduler(context, "webhook_scheduler_trigger_failed", () => dependencies.onWebhookAvailable?.());
+  }
+
   app.get("/api/admin/v1/tokens", adminSession, context => {
     if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "演示环境不支持管理令牌。");
     return context.json({ data: adminTokens.list() });
   });
   app.post("/api/admin/v1/tokens", adminSession, financialWrite, async context => {
     const body = await readJson(context, createAdminTokenSchema, 2048);
-    const issued = adminTokens.create(body, settingsAuditContext(context, dependencies));
+    const issued = adminTokens.create(body, adminAudit(context));
     if (!issued) throw new HttpApiError(422, "validation_failed", "过期时间必须晚于当前时间。");
     return context.json({ data: issued }, 201);
   });
   app.post("/api/admin/v1/tokens/:tokenId/actions/revoke", adminSession, financialWrite, async context => {
     const id = requireResourceId(context.req.param("tokenId"), "admin_token_not_found", "管理令牌不存在。");
     await readJson(context, z.object({}).strict(), 1024);
-    if (!adminTokens.revoke(id, settingsAuditContext(context, dependencies))) {
+    if (!adminTokens.revoke(id, adminAudit(context))) {
       throw new HttpApiError(404, "admin_token_not_found", "管理令牌不存在。");
     }
     return context.body(null, 204);
@@ -1309,7 +1330,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     },
     audit: context => {
       if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
-      return settingsAuditContext(context, dependencies);
+      return adminAudit(context);
     },
     requireReady: () => requirePaymentDatabaseReady(dependencies),
     requireBackground: () => requirePaymentBackgroundReady(dependencies),
@@ -1334,7 +1355,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     };
     const siteWrite = (context: Context<AppEnvironment>) => {
       if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
-      return settingsAuditContext(context, dependencies);
+      return adminAudit(context);
     };
     app.get("/api/admin/v1/sites", adminSession, context => {
       const after = context.req.query("after") ?? null;
@@ -1436,7 +1457,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   app.post("/api/admin/v1/checkout-themes", adminSession, financialWrite, async (context) => {
     if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
     const body = await readJson(context, createCheckoutThemeInputSchema, MAX_SITE_JSON_BODY_BYTES);
-    const created = checkoutThemes.create(body, settingsAuditContext(context, dependencies), dependencies.clock?.() ?? Date.now());
+    const created = checkoutThemes.create(body, adminAudit(context), dependencies.clock?.() ?? Date.now());
     return context.json({ data: created }, 201);
   });
   app.get("/api/admin/v1/checkout-themes/:themeId", adminSession, (context) => {
@@ -1448,7 +1469,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
     const themeId = requireThemeId(context);
     const body = await readJson(context, updateCheckoutThemeInputSchema, MAX_SITE_JSON_BODY_BYTES);
-    const result = checkoutThemes.update(themeId, body, settingsAuditContext(context, dependencies), dependencies.clock?.() ?? Date.now());
+    const result = checkoutThemes.update(themeId, body, adminAudit(context), dependencies.clock?.() ?? Date.now());
     return context.json({ data: result });
   });
   app.get("/api/admin/v1/checkout-themes/:themeId/sync-preview", adminSession, (context) => {
@@ -1458,14 +1479,14 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
     const themeId = requireThemeId(context);
     const body = await readJson(context, syncCheckoutThemeInputSchema, 1024);
-    const result = checkoutThemes.syncBoundSites(themeId, body, settingsAuditContext(context, dependencies), dependencies.clock?.() ?? Date.now());
+    const result = checkoutThemes.syncBoundSites(themeId, body, adminAudit(context), dependencies.clock?.() ?? Date.now());
     return context.json({ data: result });
   });
   app.delete("/api/admin/v1/checkout-themes/:themeId", adminSession, financialWrite, async (context) => {
     if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
     const themeId = requireThemeId(context);
     const body = await readJson(context, deleteCheckoutThemeInputSchema, 1024);
-    const result = checkoutThemes.delete(themeId, body, settingsAuditContext(context, dependencies), dependencies.clock?.() ?? Date.now());
+    const result = checkoutThemes.delete(themeId, body, adminAudit(context), dependencies.clock?.() ?? Date.now());
     return context.json({ data: result });
   });
 
@@ -1535,7 +1556,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const saved = checkoutThemes.upsertAsset(
       ownerType, ownerId, kind, body,
       expectedVersion,
-      settingsAuditContext(context, dependencies),
+      adminAudit(context),
       dependencies.clock?.() ?? Date.now(),
     );
     return context.json({ data: saved });
@@ -1546,7 +1567,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     checkoutThemes.deleteAsset(
       ownerType, ownerId, kind,
       expectedAssetVersion(context),
-      settingsAuditContext(context, dependencies),
+      adminAudit(context),
       dependencies.clock?.() ?? Date.now(),
     );
     return context.body(null, 204);
@@ -1557,18 +1578,18 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const body = await readJson(context, collectionPolicyInputSchema, MAX_JSON_BODY_BYTES);
     if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
     requireCurrentSession(context, dependencies.identity);
-    const data = await settingsOperation(() => requireSettingsService(dependencies).saveCollectionPolicy(body, settingsAuditContext(context, dependencies)));
+    const data = await settingsOperation(() => requireSettingsService(dependencies).saveCollectionPolicy(body, adminAudit(context)));
     return context.json({ data: data });
   });
 
   app.post("/api/admin/v1/work-items/actions/ignore-all", adminSession, financialWrite, async (context) => {
     const body = await readJson(context, ignoreAllWorkItemsSchema, MAX_JSON_BODY_BYTES);
-    return context.json({ data: ignoreAllAdminWorkItems(dependencies.database, body, settingsAuditContext(context, dependencies)) });
+    return context.json({ data: ignoreAllAdminWorkItems(dependencies.database, body, adminAudit(context)) });
   });
 
   app.post("/api/admin/v1/work-items/actions/ignore-selected", adminSession, financialWrite, async (context) => {
     const body = await readJson(context, ignoreSelectedWorkItemsSchema, MAX_JSON_BODY_BYTES);
-    return context.json({ data: ignoreSelectedAdminWorkItems(dependencies.database, body, settingsAuditContext(context, dependencies)) });
+    return context.json({ data: ignoreSelectedAdminWorkItems(dependencies.database, body, adminAudit(context)) });
   });
 
   app.post("/api/admin/v1/work-items/:type/:resourceId/actions/restore", adminSession, financialWrite, async (context) => {
@@ -1576,13 +1597,13 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     if (type === "ALL" || !ADMIN_WORK_ITEM_TYPES.includes(type as AdminWorkItemType)) throw new HttpApiError(422, "validation_failed", "提醒类型无效");
     const resourceId = requireResourceId(context.req.param("resourceId"), "work_item_not_found", "提醒记录不存在");
     const body = await readJson(context, restoreWorkItemSchema, MAX_JSON_BODY_BYTES);
-    return context.json({ data: restoreAdminWorkItem(dependencies.database, { ...body, type: type as AdminWorkItemKind, resource_id: resourceId }, settingsAuditContext(context, dependencies)) });
+    return context.json({ data: restoreAdminWorkItem(dependencies.database, { ...body, type: type as AdminWorkItemKind, resource_id: resourceId }, adminAudit(context)) });
   });
 
   app.put("/api/admin/v1/orders/:orderId/refund-mark", adminSession, financialWrite, async (context) => {
     const orderId = requireOrderId(context.req.param("orderId"));
     const { order_version, payment_match_id, ...body } = await readJson(context, reviewedRefundMarkRequestSchema, MAX_JSON_BODY_BYTES);
-    return context.json({ data: setAdminRefundMark(dependencies.database, orderId, body, settingsAuditContext(context, dependencies), {
+    return context.json({ data: setAdminRefundMark(dependencies.database, orderId, body, adminAudit(context), {
       orderVersion: order_version, paymentMatchId: payment_match_id,
     }) });
   });
@@ -1590,25 +1611,15 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   app.post("/api/admin/v1/orders/:orderId/actions/close", adminSession, financialWrite, async (context) => {
     const orderId = requireOrderId(context.req.param("orderId"));
     const body = await readJson(context, adminCloseOrderRequestSchema, MAX_JSON_BODY_BYTES);
-    const session = requireCurrentSession(context, dependencies.identity);
     const closed = dependencies.orders.adminClose({
+      ...adminAudit(context),
       orderId,
-      expectedClientId: context.get("adminSiteId"),
       operationId: body.operation_id,
       reason: body.reason,
-      actorId: session.session.username,
-      requestId: context.get("requestId"),
-      remoteAddressHash: dependencies.identity.sourceHash(
-        remoteAddress(context, dependencies.config.trustedProxy),
-      ),
     });
     return context.json({
       data: {
-        order: {
-          ...serializeAdminOrderDetail(closed.order, dependencies.database, dependencies.reconciliation),
-          refund_mark: adminRefundMarks(dependencies.database, [closed.order.orderId]).get(closed.order.orderId)!,
-          refund_mark_history: adminRefundMarkHistory(dependencies.database, closed.order.orderId),
-        },
+        order: serializeAdminOrderDetail(closed.order, dependencies.database, dependencies.reconciliation),
         replayed: closed.replayed,
       },
     });
@@ -1629,7 +1640,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       requireSettingsService(dependencies).saveAdminAccess(
         body,
         remoteAddress(context, dependencies.config.trustedProxy),
-        settingsAuditContext(context, dependencies),
+        adminAudit(context),
       )
     );
     return context.json({ data: data });
@@ -1656,17 +1667,17 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     app.get("/api/admin/v1/alipay-accounts/:accountId", adminSession, context => context.json({ data: accountView(alipayAccounts.get(accountId(context))) }));
     app.post("/api/admin/v1/alipay-accounts", adminSession, financialWrite, async context => {
       const body = await readJson(context, createAlipayAccountInputSchema, MAX_JSON_BODY_BYTES);
-      const data = await alipayAccounts.create(body, settingsAuditContext(context, dependencies));
+      const data = await alipayAccounts.create(body, adminAudit(context));
       context.header("location", `/api/admin/v1/alipay-accounts/${encodeURIComponent(data.id)}`);
       return context.json({ data: accountView(data) }, 201);
     });
     app.put("/api/admin/v1/alipay-accounts/:accountId", adminSession, financialWrite, async context => {
       const body = await readJson(context, updateAlipayAccountInputSchema, MAX_JSON_BODY_BYTES);
-      return context.json({ data: accountView(await alipayAccounts.update(accountId(context), body, settingsAuditContext(context, dependencies))) });
+      return context.json({ data: accountView(await alipayAccounts.update(accountId(context), body, adminAudit(context))) });
     });
     app.delete("/api/admin/v1/alipay-accounts/:accountId", adminSession, financialWrite, async context => {
       const body = await readJson(context, settingsRevisionSchema, MAX_JSON_BODY_BYTES);
-      await alipayAccounts.remove(accountId(context), body, settingsAuditContext(context, dependencies));
+      await alipayAccounts.remove(accountId(context), body, adminAudit(context));
       return context.body(null, 204);
     });
     app.post("/api/admin/v1/alipay-accounts/:accountId/check", adminSession, financialWrite, async context => {
@@ -1675,19 +1686,19 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
     app.post("/api/admin/v1/alipay-accounts/:accountId/application-key", adminSession, financialWrite, async context => {
       const body = await readJson(context, settingsRevisionSchema, MAX_JSON_BODY_BYTES);
-      return context.json({ data: accountView(await alipayAccounts.generateApplicationKey(accountId(context), body, settingsAuditContext(context, dependencies))) });
+      return context.json({ data: accountView(await alipayAccounts.generateApplicationKey(accountId(context), body, adminAudit(context))) });
     });
     app.post("/api/admin/v1/alipay-accounts/:accountId/application-key/regenerate", adminSession, financialWrite, async context => {
       const body = await readJson(context, regenerateProviderApplicationKeySchema, MAX_JSON_BODY_BYTES);
-      return context.json({ data: accountView(await alipayAccounts.regenerateApplicationKey(accountId(context), body, settingsAuditContext(context, dependencies))) });
+      return context.json({ data: accountView(await alipayAccounts.regenerateApplicationKey(accountId(context), body, adminAudit(context))) });
     });
     app.post("/api/admin/v1/alipay-accounts/:accountId/application-key/activate", adminSession, financialWrite, async context => {
       const body = await readJson(context, activateProviderApplicationKeySchema, MAX_JSON_BODY_BYTES);
-      return context.json({ data: accountView(await alipayAccounts.activateApplicationKey(accountId(context), body, settingsAuditContext(context, dependencies), { signal: context.req.raw.signal })) });
+      return context.json({ data: accountView(await alipayAccounts.activateApplicationKey(accountId(context), body, adminAudit(context), { signal: context.req.raw.signal })) });
     });
     app.post("/api/admin/v1/alipay-accounts/:accountId/application-key/discard", adminSession, financialWrite, async context => {
       const body = await readJson(context, applicationKeyChangeActionSchema, MAX_JSON_BODY_BYTES);
-      return context.json({ data: accountView(await alipayAccounts.discardApplicationKey(accountId(context), body, settingsAuditContext(context, dependencies))) });
+      return context.json({ data: accountView(await alipayAccounts.discardApplicationKey(accountId(context), body, adminAudit(context))) });
     });
   }
 
@@ -1708,16 +1719,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         product_name: "测试订单",
         note: null,
       }, () => requirePaymentBackgroundReady(dependencies), "ADMIN_TEST");
-      try {
-        dependencies.onOrderAvailable?.(result.order.orderId);
-      } catch (error) {
-        console.error(JSON.stringify({
-          level: "error",
-          event: "order_reconciliation_trigger_failed",
-          request_id: context.get("requestId"),
-          error_type: error instanceof Error ? error.name : "unknown_error",
-        }));
-      }
+      notifyOrderAvailable(context, result.order.orderId);
       const identity = adminOrderIdentities(dependencies.database, [result.order.orderId]).get(result.order.orderId);
       const data = { ...serializeOrder(result.order, dependencies.config.publicOrigin), alipay_account_id: identity?.alipay_account_id ?? null, alipay_account_name: identity?.alipay_account_name ?? null };
       context.header("location", administratorEndpoint(context, `/orders/${encodeURIComponent(result.order.orderId)}`));
@@ -1734,7 +1736,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       const data = await settingsOperation(() =>
         requireSettingsService(dependencies).saveAdvanced(
           body,
-          settingsAuditContext(context, dependencies),
+          adminAudit(context),
         )
       );
       return context.json({ data: data });
@@ -1751,7 +1753,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       const data = await settingsOperation(() =>
         requireSettingsService(dependencies).saveInstanceDisplay(
           body,
-          settingsAuditContext(context, dependencies),
+          adminAudit(context),
         )
       );
       return context.json({ data });
@@ -1767,7 +1769,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       const data = await settingsOperation(() =>
         requireSettingsService(dependencies).saveBackup(
           body,
-          settingsAuditContext(context, dependencies),
+          adminAudit(context),
         )
       );
       dependencies.backupHealth?.invalidate?.();
@@ -2002,7 +2004,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         actorId: session.session.username,
         reason: body.reason,
       });
-      notifyWebhookAvailable(dependencies, context);
+      notifyWebhookAvailable(context);
       return context.json({ data: serializeFinancialDecision(result) });
     },
   );
@@ -2031,12 +2033,13 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         actorId: session.session.username,
         reason: body.reason,
       });
-      notifyWebhookAvailable(dependencies, context);
+      notifyWebhookAvailable(context);
       return context.json({ data: serializeFinancialDecision(result) });
     },
   );
 
-  app.get("/api/admin/v1/webhooks/deliveries", adminSession, async (context) => {
+  const deliveries = "/api/admin/v1/webhooks/deliveries";
+  app.get(deliveries, adminSession, async (context) => {
     const { input: query, encode } = readWebhookDeliveryPageQuery(adminQuery(context));
     const store = requireWebhookStore(dependencies);
     const input = {
@@ -2069,177 +2072,90 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
   });
 
-  app.get(
-    "/api/admin/v1/webhooks/deliveries/:deliveryId/attempts",
-    adminSession,
-    (context) => {
-      const deliveryId = requireResourceId(
-        context.req.param("deliveryId"),
-        "webhook_delivery_not_found",
-        "通知投递不存在",
-      );
-      const detail = requireWebhookStore(dependencies).delivery(deliveryId);
-      if (!detail) {
-        throw new HttpApiError(404, "webhook_delivery_not_found", "通知投递不存在");
-      }
-      return context.json({ data: detail.attempts.map(attempt =>
-        serializeWebhookAttempt(attempt, Boolean(context.get("adminToken")))) });
-    },
-  );
+  function deliveryId(context: Context<AppEnvironment>) {
+    return requireResourceId(context.req.param("deliveryId") ?? "", "webhook_delivery_not_found", "通知投递不存在");
+  }
 
-  app.get(
-    "/api/admin/v1/webhooks/deliveries/:deliveryId",
-    adminSession,
-    (context) => {
-      const deliveryId = requireResourceId(
-        context.req.param("deliveryId"),
-        "webhook_delivery_not_found",
-        "通知投递不存在",
-      );
-      const detail = requireWebhookStore(dependencies).delivery(deliveryId);
-      if (!detail) {
-        throw new HttpApiError(404, "webhook_delivery_not_found", "通知投递不存在");
-      }
-      const siteName = adminOrderIdentities(dependencies.database, [detail.event.orderId]).get(detail.event.orderId)?.site_name ?? null;
-      const ignored = adminActiveIgnoredWorkItemIds(dependencies.database, "NOTIFICATION_FAILURE", [detail.delivery.deliveryId]);
-      return context.json({ data: serializeWebhookDeliveryDetail(detail, siteName,
-        ignored.has(detail.delivery.deliveryId), Boolean(context.get("adminToken"))) });
-    },
-  );
+  function readDelivery(context: Context<AppEnvironment>) {
+    const id = deliveryId(context);
+    const detail = requireWebhookStore(dependencies).delivery(id);
+    if (!detail) throw new HttpApiError(404, "webhook_delivery_not_found", "通知投递不存在");
+    return detail;
+  }
 
-  app.post(
-    "/api/admin/v1/webhooks/deliveries/:deliveryId/actions/redeliver",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      const deliveryId = requireResourceId(
-        context.req.param("deliveryId"),
-        "webhook_delivery_not_found",
-        "通知投递不存在",
-      );
-      const body = await readJson(context, webhookReplayRequestSchema, MAX_JSON_BODY_BYTES);
-      const session = requireCurrentSession(context, dependencies.identity);
-      const store = requireWebhookStore(dependencies);
-      const result = store.replay({
-        expectedClientId: context.get("adminSiteId"),
-        redeliveryId: body.redelivery_id,
-        deliveryId,
-        actorId: session.session.username,
-        reason: body.reason,
-        activeAllowedOrigin: null,
-        now: dependencies.clock?.() ?? Date.now(),
-        requestId: context.get("requestId"),
-        remoteAddressHash: dependencies.identity.sourceHash(
-          remoteAddress(context, dependencies.config.trustedProxy),
-        ),
-      });
-      notifyWebhookAvailable(dependencies, context);
-      context.header(
-        "location",
-        administratorEndpoint(context, `/webhooks/deliveries/${encodeURIComponent(result.delivery.deliveryId)}`),
-      );
-      return context.json(
-        {
-          data: {
-            delivery: serializeWebhookDelivery(result.delivery),
-            replayed: result.replayed,
-          },
-        },
-        result.replayed ? 200 : 201,
-      );
-    },
-  );
+  app.get(deliveries + "/:deliveryId/attempts", adminSession, context => {
+    const detail = readDelivery(context);
+    const delegated = Boolean(context.get("adminToken"));
+    return context.json({ data: detail.attempts.map(attempt => serializeWebhookAttempt(attempt, delegated)) });
+  });
 
-  app.post(
-    "/api/admin/v1/webhooks/deliveries/:deliveryId/actions/retry",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      const deliveryId = requireResourceId(
-        context.req.param("deliveryId"),
-        "webhook_delivery_not_found",
-        "通知投递不存在",
-      );
-      await readJson(context, webhookRetryRequestSchema, MAX_JSON_BODY_BYTES);
-      const retryInput: SiteRetryWebhookInput = {
-        ...settingsAuditContext(context, dependencies),
-        deliveryId,
-      };
-      if (!dependencies.retryWebhookDelivery) {
-        throw new HttpApiError(503, "webhook_unavailable", "通知投递服务未运行");
-      }
-      const delivery = dependencies.retryWebhookDelivery(retryInput);
-      return context.json(
-        {
-          data: {
-            delivery: serializeWebhookDelivery(delivery),
-          },
-        },
-        202,
-      );
-    },
-  );
+  app.get(deliveries + "/:deliveryId", adminSession, context => {
+    const detail = readDelivery(context);
+    const orderId = detail.event.orderId;
+    const siteName = adminOrderIdentities(dependencies.database, [orderId]).get(orderId)?.site_name ?? null;
+    const id = detail.delivery.deliveryId;
+    const ignored = adminActiveIgnoredWorkItemIds(dependencies.database, "NOTIFICATION_FAILURE", [id]);
+    const data = serializeWebhookDeliveryDetail(detail, siteName, ignored.has(id), Boolean(context.get("adminToken")));
+    return context.json({ data });
+  });
 
-  app.post(
-    "/api/admin/v1/webhooks/deliveries/actions/batch-retry",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      const body = await readJson(context, webhookBatchRetryRequestSchema, MAX_JSON_BODY_BYTES);
-      const session = requireCurrentSession(context, dependencies.identity);
-      if (!dependencies.retryWebhookDeliveriesBatch) {
-        throw new HttpApiError(503, "webhook_unavailable", "通知投递服务未运行");
-      }
-      const result = dependencies.retryWebhookDeliveriesBatch({
-        expectedClientId: context.get("adminSiteId"),
-        deliveryIds: body.delivery_ids,
-        actorId: session.session.username,
-        requestId: context.get("requestId"),
-        remoteAddressHash: dependencies.identity.sourceHash(
-          remoteAddress(context, dependencies.config.trustedProxy),
-        ),
-      });
-      return context.json(
-        {
-          data: serializeWebhookBatchRetryResult(result),
-        },
-        202,
-      );
-    },
-  );
+  function replayContext(context: Context<AppEnvironment>, reason: string) {
+    return {
+      ...adminAudit(context),
+      reason,
+      activeAllowedOrigin: null,
+      now: dependencies.clock?.() ?? Date.now(),
+    };
+  }
 
-  app.post(
-    "/api/admin/v1/webhooks/deliveries/actions/batch-redeliver",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      const body = await readJson(context, webhookBatchRedeliverRequestSchema, MAX_JSON_BODY_BYTES);
-      const session = requireCurrentSession(context, dependencies.identity);
-      const store = requireWebhookStore(dependencies);
-      const result = store.replayBatch({
-        expectedClientId: context.get("adminSiteId"),
-        operationId: body.operation_id,
-        deliveryIds: body.delivery_ids,
-        actorId: session.session.username,
-        reason: body.reason,
-        activeAllowedOrigin: null,
-        now: dependencies.clock?.() ?? Date.now(),
-        requestId: context.get("requestId"),
-        remoteAddressHash: dependencies.identity.sourceHash(
-          remoteAddress(context, dependencies.config.trustedProxy),
-        ),
-      });
-      if (result.createdCount > 0) {
-        notifyWebhookAvailable(dependencies, context);
-      }
-      return context.json(
-        {
-          data: serializeWebhookBatchRedeliverResult(result),
-        },
-        result.createdCount > 0 ? 201 : 200,
-      );
-    },
-  );
+  app.post(deliveries + "/:deliveryId/actions/redeliver", adminSession, financialWrite, async context => {
+    const id = deliveryId(context);
+    const body = await readJson(context, webhookReplayRequestSchema, MAX_JSON_BODY_BYTES);
+    const audit = replayContext(context, body.reason);
+    const result = requireWebhookStore(dependencies).replay({
+      ...audit,
+      redeliveryId: body.redelivery_id,
+      deliveryId: id,
+    });
+    notifyWebhookAvailable(context);
+    const path = "/webhooks/deliveries/" + encodeURIComponent(result.delivery.deliveryId);
+    context.header("location", administratorEndpoint(context, path));
+    const data = { delivery: serializeWebhookDelivery(result.delivery), replayed: result.replayed };
+    return context.json({ data }, result.replayed ? 200 : 201);
+  });
+
+  app.post(deliveries + "/:deliveryId/actions/retry", adminSession, financialWrite, async context => {
+    const id = deliveryId(context);
+    await readJson(context, webhookRetryRequestSchema, MAX_JSON_BODY_BYTES);
+    const input = { ...adminAudit(context), deliveryId: id };
+    if (!dependencies.retryWebhookDelivery) {
+      throw new HttpApiError(503, "webhook_unavailable", "通知投递服务未运行");
+    }
+    const delivery = dependencies.retryWebhookDelivery(input);
+    return context.json({ data: { delivery: serializeWebhookDelivery(delivery) } }, 202);
+  });
+
+  app.post(deliveries + "/actions/batch-retry", adminSession, financialWrite, async context => {
+    const body = await readJson(context, webhookBatchRetryRequestSchema, MAX_JSON_BODY_BYTES);
+    const input = { ...adminAudit(context), deliveryIds: body.delivery_ids };
+    if (!dependencies.retryWebhookDeliveriesBatch) {
+      throw new HttpApiError(503, "webhook_unavailable", "通知投递服务未运行");
+    }
+    const result = dependencies.retryWebhookDeliveriesBatch(input);
+    return context.json({ data: serializeWebhookBatchRetryResult(result) }, 202);
+  });
+
+  app.post(deliveries + "/actions/batch-redeliver", adminSession, financialWrite, async context => {
+    const body = await readJson(context, webhookBatchRedeliverRequestSchema, MAX_JSON_BODY_BYTES);
+    const audit = replayContext(context, body.reason);
+    const result = requireWebhookStore(dependencies).replayBatch({
+      ...audit,
+      operationId: body.operation_id,
+      deliveryIds: body.delivery_ids,
+    });
+    if (result.createdCount > 0) notifyWebhookAvailable(context);
+    return context.json({ data: serializeWebhookBatchRedeliverResult(result) }, result.createdCount > 0 ? 201 : 200);
+  });
 
   const apiFailureAuditLimiter = new ApiFailureAuditLimiter();
   const signedApi = (
@@ -2263,12 +2179,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const request = parseJsonBytes(context.get("apiRawBody"), createOrderRequestSchema);
     const result = scopedOrders(dependencies, context).create(request, () => requirePaymentBackgroundReady(dependencies));
     if (result.created) {
-      try {
-        dependencies.onOrderAvailable?.(result.order.orderId);
-      } catch (error) {
-        console.error(JSON.stringify({ level: "error", event: "order_reconciliation_trigger_failed",
-          request_id: context.get("requestId"), error_type: error instanceof Error ? error.name : "unknown_error" }));
-      }
+      notifyOrderAvailable(context, result.order.orderId);
       context.header("location", `/api/v2/orders/${encodeURIComponent(result.order.orderId)}`);
     }
     const data = nativeResult(context.get("apiClientId"), result.order);
@@ -2397,15 +2308,16 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const registered = [...app.routes];
     const scope: MiddlewareHandler<AppEnvironment> = async (context, next) => {
       const clientId = context.req.param("clientId")!;
-      if (!siteClientIdSchema.safeParse(clientId).success || !dependencies.sites!.get(clientId)) throw new HttpApiError(404, "site_not_found", "业务网站不存在");
+      const site = siteClientIdSchema.safeParse(clientId).success && dependencies.sites!.get(clientId);
+      if (!site) throw new HttpApiError(404, "site_not_found", "业务网站不存在");
       const values = new URL(context.req.url).searchParams;
       if (values.has("api_client_id")) throw new HttpApiError(422, "validation_failed", "网站身份只能由路径指定");
       if (dependencies.demoMode && !["GET", "HEAD"].includes(context.req.method) && !context.req.path.endsWith("/orders/export")) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
       context.set("adminSiteId", clientId);
       const auditScope = currentAuditContext();
       if (auditScope) {
-        const site = dependencies.sites!.get(clientId);
-        auditScope.siteId = clientId; auditScope.siteName = site?.configuration.name ?? null;
+        auditScope.siteId = clientId;
+        auditScope.siteName = site.configuration.name;
       }
       dependencies.database.read(db => {
         for (const [param, kind] of [["orderId", "order"], ["deliveryId", "delivery"], ["paymentMatchId", "match"], ["candidateId", "candidate"], ["exceptionId", "exception"]] as const) {
@@ -2488,22 +2400,6 @@ function expectedAssetVersion(context: Context<AppEnvironment>): string | null {
   return version;
 }
 
-function settingsAuditContext(
-  context: Context<AppEnvironment>,
-  dependencies: AppDependencies,
-) {
-  const token = context.get("adminToken");
-  if (token && !token.active()) throw new HttpApiError(401, "admin_token_invalid", "管理令牌无效或已过期。");
-  return {
-    actorId: token?.actorId ?? requireCurrentSession(context, dependencies.identity).session.username,
-    expectedClientId: context.get("adminSiteId"),
-    requestId: context.get("requestId"),
-    remoteAddressHash: dependencies.identity.sourceHash(
-      remoteAddress(context, dependencies.config.trustedProxy),
-    ),
-  };
-}
-
 async function settingsOperation<T>(operation: () => Promise<T>): Promise<T> {
   try {
     return await operation();
@@ -2537,29 +2433,22 @@ function requireWebhookStore(dependencies: AppDependencies): WebhookStore {
   return dependencies.webhookStore;
 }
 
-function notifyWebhookAvailable(
-  dependencies: AppDependencies,
+function triggerScheduler(
   context: Context<AppEnvironment>,
+  event: "webhook_scheduler_trigger_failed" | "order_reconciliation_trigger_failed",
+  start: () => void | Promise<void>,
 ): void {
+  const report = (error: unknown) => console.error(JSON.stringify({
+    level: "error",
+    event,
+    request_id: context.get("requestId"),
+    error_type: error instanceof Error ? error.name : "unknown_error",
+  }));
   try {
-    const result = dependencies.onWebhookAvailable?.();
-    if (result) {
-      void result.catch((error: unknown) => {
-        console.error(JSON.stringify({
-          level: "error",
-          event: "webhook_scheduler_trigger_failed",
-          request_id: context.get("requestId"),
-          error_type: error instanceof Error ? error.name : "unknown_error",
-        }));
-      });
-    }
+    const result = start();
+    if (result) void result.catch(report);
   } catch (error) {
-    console.error(JSON.stringify({
-      level: "error",
-      event: "webhook_scheduler_trigger_failed",
-      request_id: context.get("requestId"),
-      error_type: error instanceof Error ? error.name : "unknown_error",
-    }));
+    report(error);
   }
 }
 
@@ -3590,6 +3479,8 @@ function serializeAdminOrderDetail(order: AdminOrderDetailProjection, database: 
       details: parseStrictJson(Buffer.from(event.detailsJson, "utf8")),
     })),
     reconciliation: financialContext,
+    refund_mark: adminRefundMarks(database, [order.orderId]).get(order.orderId)!,
+    refund_mark_history: adminRefundMarkHistory(database, order.orderId),
   };
 }
 
