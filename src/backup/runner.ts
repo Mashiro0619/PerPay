@@ -49,11 +49,11 @@ import {
   type LocalBackupRetentionResult,
 } from "./repository.ts";
 import { isFileSystemError, sha256FileStream, syncDirectory } from "../infrastructure/storage/fs.ts";
-import { inspectFileLock } from "../infrastructure/storage/file-lock.ts";
+import { inspectFileLock, type FileLockInspection } from "../infrastructure/storage/file-lock.ts";
 import {
   artifactLogTarget,
   clearStalePublicationLock,
-  emitMaintenanceLog,
+  logMaintenanceResult,
   inspectPublicationLock,
   lockLogTarget,
   publicationLockPath,
@@ -68,6 +68,7 @@ import {
   hardenExistingPrivateFile,
   hardenProcessFileCreation,
 } from "../infrastructure/storage/permissions.ts";
+import { assertExpectedSha256, INSTANCE_ID_PATTERN, SHA256_PATTERN } from "./files.ts";
 
 const BACKUP_STATE_VERSION = 2;
 const RETRY_DELAY_MILLISECONDS = 5 * 60 * 1_000;
@@ -78,8 +79,6 @@ const QUARANTINE_UNREADABLE_ARGUMENT = "--quarantine-unreadable-current";
 const CLEAR_LOCK_CONFIRMATION_ARGUMENT = "--confirm-no-backup-process";
 const CLEAR_PUBLICATION_LOCK_CONFIRMATION_ARGUMENT = "--confirm-no-maintenance-process";
 const FORCE_UNREADABLE_LOCK_ARGUMENT = "--force-unreadable-lock";
-const INSTANCE_ID_PATTERN = /^[0-9a-f]{32}$/u;
-const SHA256_PATTERN = /^[0-9a-f]{64}$/u;
 const nullableNonnegativeInt = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).nullable();
 const backupStateSchema = z.object({
   version: z.literal(BACKUP_STATE_VERSION),
@@ -270,39 +269,28 @@ export async function runBackupCommand(
   try {
     const code = await executeBackupCommand(arguments_, environment, operations, value => { target = value; });
     if ((command === "health" || command === "probe") && code === 0) return code;
-    emitMaintenanceLog({
-      level: code === 0 ? "info" : "error",
-      action,
-      outcome: code === 0 ? "SUCCESS" : "FAILURE",
-      duration_ms: Math.max(0, Date.now() - startedAt),
-      subject_type: target?.subjectType ?? null,
-      subject_id: target?.subjectId ?? null,
-      details: {
-        ...target?.details,
-        command: action,
-        exit_code: code,
-        rebuild_state: arguments_.includes(REBUILD_STATE_ARGUMENT),
-        quarantine_unreadable: arguments_.includes(QUARANTINE_UNREADABLE_ARGUMENT),
-        force_unreadable_lock: arguments_.includes(FORCE_UNREADABLE_LOCK_ARGUMENT),
-      },
+    logMaintenanceResult(action, startedAt, code === 0, target, {
+      exit_code: code,
+      rebuild_state: arguments_.includes(REBUILD_STATE_ARGUMENT),
+      quarantine_unreadable: arguments_.includes(QUARANTINE_UNREADABLE_ARGUMENT),
+      force_unreadable_lock: arguments_.includes(FORCE_UNREADABLE_LOCK_ARGUMENT),
     });
     return code;
   } catch (error) {
-    emitMaintenanceLog({
-      level: "error",
-      action,
-      outcome: "FAILURE",
-      duration_ms: Math.max(0, Date.now() - startedAt),
-      subject_type: target?.subjectType ?? null,
-      subject_id: target?.subjectId ?? null,
-      details: {
-        ...target?.details,
-        command: action,
-        stage: error instanceof BackupCycleError ? error.stage : "unknown",
-      },
+    logMaintenanceResult(action, startedAt, false, target, {
+      stage: error instanceof BackupCycleError ? error.stage : "unknown",
     });
     throw error;
   }
+}
+
+function serializeLockInspection(inspection: FileLockInspection): Readonly<Record<string, unknown>> {
+  return Object.freeze({
+    status: inspection.status,
+    record: inspection.record,
+    age_milliseconds: inspection.ageMilliseconds,
+    cleanup_eligible: inspection.cleanupEligible,
+  });
 }
 
 async function executeBackupCommand(
@@ -318,28 +306,7 @@ async function executeBackupCommand(
   if (command === "inspect-publication-lock" && arguments_.length === 1) {
     const backupDirectory = resolveBackupDirectoryForLock(environment);
     const inspection = inspectPublicationLock(backupDirectory, Date.now());
-    process.stdout.write(`${JSON.stringify({
-      status: inspection.status,
-      record: inspection.record,
-      age_milliseconds: inspection.ageMilliseconds,
-      cleanup_eligible: inspection.cleanupEligible,
-    })}\n`);
-    return 0;
-  }
-  if (
-    command === "clear-stale-publication-lock" &&
-    arguments_.length === 3 &&
-    arguments_[1] === FORCE_UNREADABLE_LOCK_ARGUMENT &&
-    arguments_[2] === CLEAR_PUBLICATION_LOCK_CONFIRMATION_ARGUMENT
-  ) {
-    const result = clearStalePublicationLock({
-      backupDirectory: resolveBackupDirectoryForLock(environment),
-      confirmNoMaintenanceProcess: true,
-      forceUnreadableLock: true,
-      now: Date.now(),
-    });
-    setTarget(lockLogTarget("publication", result));
-    process.stdout.write(`${JSON.stringify(result)}\n`);
+    process.stdout.write(`${JSON.stringify(serializeLockInspection(inspection))}\n`);
     return 0;
   }
   if (
@@ -350,8 +317,10 @@ async function executeBackupCommand(
   ) {
     const result = clearStalePublicationLock({
       backupDirectory: resolveBackupDirectoryForLock(environment),
-      lockToken: arguments_[1],
       confirmNoMaintenanceProcess: true,
+      ...(arguments_[1] === FORCE_UNREADABLE_LOCK_ARGUMENT
+        ? { forceUnreadableLock: true }
+        : { lockToken: arguments_[1] }),
       now: Date.now(),
     });
     setTarget(lockLogTarget("publication", result));
@@ -364,7 +333,7 @@ async function executeBackupCommand(
       (arguments_.length === 4 && arguments_[3] === REBUILD_STATE_ARGUMENT))) {
     const name = arguments_[1]!;
     const digest = arguments_[2]!;
-    if (!SHA256_PATTERN.test(digest)) throw new TypeError("expected backup SHA-256 must be 64 lowercase hexadecimal characters");
+    assertExpectedSha256(digest);
     const source = readDatabaseMetadata(join(baseConfig.dataDirectory, "perpay.sqlite3"));
     if (source.status !== "ready") throw new Error(`backup source is not ready: ${source.status}`);
     const { preflightRestore } = await import("./health.ts");
@@ -385,15 +354,11 @@ async function executeBackupCommand(
         : baseConfig;
   if (arguments_.length === 1 && command === "run-once") {
     const result = await runTrackedCycle(config, operations);
+    const target = artifactLogTarget("backup", result.backup);
     setTarget({
-      subjectType: "backup",
-      subjectId: result.backup.name,
+      ...target,
       details: {
-        backup_name: result.backup.name,
-        backup_sha256: result.backup.sha256,
-        backup_size_bytes: result.backup.sizeBytes,
-        instance_id: result.backup.instanceId,
-        schema_version: result.backup.schemaVersion,
+        ...target.details,
         deleted_backups: result.deletedBackups,
         recovered_temporary_files: result.recoveredTemporaryFiles,
       },
@@ -439,30 +404,15 @@ async function executeBackupCommand(
   }
   if (arguments_.length === 1 && command === "inspect-lock") {
     const inspection = inspectBackupLock(config, Date.now());
-    process.stdout.write(`${JSON.stringify({
-      status: inspection.status,
-      record: inspection.record,
-      age_milliseconds: inspection.ageMilliseconds,
-      cleanup_eligible: inspection.cleanupEligible,
-    })}\n`);
+    process.stdout.write(`${JSON.stringify(serializeLockInspection(inspection))}\n`);
     return 0;
   }
   if (arguments_.length === 1 && command === "list-backups") {
     const artifacts = await withBackupLock(config, "list-backups", undefined, () =>
       operations.listArtifacts(config.backupDirectory, Date.now()));
-    const verified = artifacts.filter(
-      (artifact): artifact is LocalBackupArtifact & {
-        readonly status: "verified";
-        readonly sha256: string;
-        readonly sizeBytes: number;
-        readonly schemaVersion: number;
-        readonly instanceId: string;
-      } =>
-        artifact.status === "verified" &&
-        artifact.sha256 !== null &&
-        artifact.sizeBytes !== null &&
-        artifact.schemaVersion !== null &&
-        artifact.instanceId !== null,
+    const verified = artifacts.filter((item): item is LocalBackupArtifact & LocalBackup =>
+      item.status === "verified" && item.sha256 !== null && item.sizeBytes !== null &&
+      item.schemaVersion !== null && item.instanceId !== null,
     );
     const invalid = artifacts.filter((artifact) => artifact.status !== "verified");
     process.stdout.write(`${JSON.stringify({
@@ -484,27 +434,14 @@ async function executeBackupCommand(
   if (
     arguments_.length === 3 &&
     command === "clear-lock" &&
-    arguments_[1] === FORCE_UNREADABLE_LOCK_ARGUMENT &&
-    arguments_[2] === CLEAR_LOCK_CONFIRMATION_ARGUMENT
-  ) {
-    const result = clearStaleBackupLock(config, {
-      confirmNoBackupProcess: true,
-      forceUnreadableLock: true,
-      now: Date.now(),
-    });
-    setTarget(lockLogTarget("backup", result));
-    process.stdout.write(`${JSON.stringify(result)}\n`);
-    return 0;
-  }
-  if (
-    arguments_.length === 3 &&
-    command === "clear-lock" &&
     arguments_[1] !== undefined &&
     arguments_[2] === CLEAR_LOCK_CONFIRMATION_ARGUMENT
   ) {
     const result = clearStaleBackupLock(config, {
-      expectedToken: arguments_[1],
       confirmNoBackupProcess: true,
+      ...(arguments_[1] === FORCE_UNREADABLE_LOCK_ARGUMENT
+        ? { forceUnreadableLock: true }
+        : { expectedToken: arguments_[1] }),
       now: Date.now(),
     });
     setTarget(lockLogTarget("backup", result));
@@ -527,11 +464,7 @@ async function executeBackupCommand(
     const result = await withBackupLock(restoreConfig, "restore", undefined, () => {
       const startedAt = Date.now();
       operations.recover(config.backupDirectory);
-      if (!SHA256_PATTERN.test(expectedSha256)) {
-        throw new TypeError(
-          "expected backup SHA-256 must be 64 lowercase hexadecimal characters",
-        );
-      }
+      assertExpectedSha256(expectedSha256);
       const previousState = readBackupStateForRestore(
         config.backupDirectory,
         restoreFlags.includes(REBUILD_STATE_ARGUMENT),
@@ -1195,7 +1128,7 @@ function backupCommandAction(command: string): string {
     restore: "backup.restore", "clear-lock": "backup.lock.clear",
     "clear-stale-publication-lock": "maintenance.publication_lock.clear", "list-backups": "backup.list",
     "inspect-lock": "backup.lock.inspect", "inspect-publication-lock": "maintenance.publication_lock.inspect" };
-  return actions[command] ?? "backup.command.invalid";
+  return Object.hasOwn(actions, command) ? actions[command]! : "backup.command.invalid";
 }
 
 export function inspectBackupHealth(

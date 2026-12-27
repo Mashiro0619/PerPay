@@ -64,6 +64,17 @@ async function captureLogs(operation: () => Promise<unknown>): Promise<Maintenan
 }
 
 describe("structured CLI maintenance audit logs", () => {
+  it("labels inherited property names as invalid commands on both CLIs", async () => {
+    const { env } = fixture();
+    const logs = await captureLogs(async () => {
+      await assert.rejects(runBackupCommand(["constructor"], env), /usage: backup-runner/);
+      await assert.rejects(runMaintenanceCommand(["__proto__"], env), /usage: maintenance/);
+    });
+    const expected = ["backup.command.invalid", "maintenance.command.invalid"];
+    assert.deepEqual(logs.map(log => log.action), expected);
+    assert.deepEqual(logs.map(log => log.details.command), expected);
+  });
+
   it("logs verified restore targets to stderr without leaking secrets", async () => {
     const test = fixture();
     const logs = await captureLogs(async () => {

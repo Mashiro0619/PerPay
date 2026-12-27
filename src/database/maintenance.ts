@@ -1771,8 +1771,26 @@ export function artifactLogTarget(kind: "backup" | "restore_quarantine", artifac
   };
 }
 
-export function emitMaintenanceLog(entry: Record<string, unknown>): void {
-  try { process.stderr.write(`${JSON.stringify({ event: "maintenance_audit", ...entry })}\n`); } catch { /* Best-effort CLI audit log. */ }
+export function logMaintenanceResult(
+  action: string,
+  startedAt: number,
+  ok: boolean,
+  target: MaintenanceLogTarget | undefined,
+  details: Readonly<Record<string, unknown>>,
+): void {
+  try {
+    const entry = {
+      event: "maintenance_audit",
+      level: ok ? "info" : "error",
+      action,
+      outcome: ok ? "SUCCESS" : "FAILURE",
+      duration_ms: Math.max(0, Date.now() - startedAt),
+      subject_type: target?.subjectType ?? null,
+      subject_id: target?.subjectId ?? null,
+      details: { ...target?.details, command: action, ...details },
+    };
+    process.stderr.write(`${JSON.stringify(entry)}\n`);
+  } catch { /* Best-effort CLI audit log. */ }
 }
 
 export async function runMaintenanceCommand(arguments_: readonly string[], environment: NodeJS.ProcessEnv = process.env): Promise<void> {
@@ -1783,28 +1801,20 @@ export async function runMaintenanceCommand(arguments_: readonly string[], envir
     "list-migration-backups": "maintenance.backups.list", "list-pre-restore-quarantines": "maintenance.quarantine.list",
     "inspect-maintenance-lock": "maintenance.lock.inspect",
     "inspect-storage": "maintenance.storage.inspect", "compact-database": "maintenance.database.compact" };
-  const action = actions[command] ?? "maintenance.command.invalid";
+  const action = Object.hasOwn(actions, command) ? actions[command]! : "maintenance.command.invalid";
   const startedAt = Date.now(), operationId = randomUUID();
   let targets: readonly MaintenanceLogTarget[] = [];
-  const details = { command: action, operation_id: operationId,
+  const details = { operation_id: operationId,
     force_unreadable_lock: arguments_.includes("--force-unreadable-lock"), force_abandon_lease: arguments_.includes("--force-abandon-maintenance-lease"),
     finalize_interrupted_restore: arguments_.includes("--finalize-interrupted-fresh-restore"),
     allow_missing_database: arguments_.includes("--allow-missing-database") };
   try {
     await executeCommand(arguments_, environment, value => { targets = value; });
     for (const target of targets.length ? targets : [undefined]) {
-      emitMaintenanceLog({
-        level: "info", action, outcome: "SUCCESS", duration_ms: Math.max(0, Date.now() - startedAt),
-        subject_type: target?.subjectType ?? null, subject_id: target?.subjectId ?? null,
-        details: { ...details, ...target?.details },
-      });
+      logMaintenanceResult(action, startedAt, true, target, details);
     }
   } catch (error) {
-    emitMaintenanceLog({
-      level: "error", action, outcome: "FAILURE", duration_ms: Math.max(0, Date.now() - startedAt),
-      subject_type: null, subject_id: null,
-      details: { ...details, error_code: safeErrorCode(error) },
-    });
+    logMaintenanceResult(action, startedAt, false, undefined, { ...details, error_code: safeErrorCode(error) });
     throw error;
   }
 }
@@ -1833,102 +1843,28 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
     process.stdout.write(`${JSON.stringify(inspectMaintenanceLock(dataDirectory))}\n`);
     return;
   }
-  if (
-    arguments_.length === 3 &&
-    arguments_[0] === "clear-stale-maintenance-lock" &&
-    arguments_[1] === "--force-unreadable-lock" &&
-    arguments_[2] === "--confirm-no-maintenance-process"
-  ) {
-    output(clearStaleMaintenanceLock({
-      dataDirectory,
-      backupDirectory,
-      confirmNoMaintenanceProcess: true,
-      forceUnreadableLock: true,
-    }), result => [lockLogTarget("database", result)]);
-    return;
-  }
-  if (
-    arguments_.length === 4 &&
-    arguments_[0] === "clear-stale-maintenance-lock" &&
-    arguments_[1] === "--force-unreadable-lock" &&
-    arguments_[2] === "--confirm-no-maintenance-process" &&
-    arguments_[3] === "--allow-missing-database"
-  ) {
-    output(clearStaleMaintenanceLock({
-      dataDirectory,
-      backupDirectory,
-      confirmNoMaintenanceProcess: true,
-      forceUnreadableLock: true,
-      allowMissingDatabase: true,
-    }), result => [lockLogTarget("database", result)]);
-    return;
-  }
-  if (
-    arguments_.length === 4 &&
-    arguments_[0] === "clear-stale-maintenance-lock" &&
-    arguments_[1] !== undefined &&
-    !arguments_[1].startsWith("--") &&
-    arguments_[2] === "--confirm-no-maintenance-process" &&
-    arguments_[3] === "--force-abandon-maintenance-lease"
-  ) {
-    output(clearStaleMaintenanceLock({
-      dataDirectory,
-      backupDirectory,
-      lockToken: arguments_[1],
-      confirmNoMaintenanceProcess: true,
-      forceAbandonMaintenanceLease: true,
-    }), result => [lockLogTarget("database", result)]);
-    return;
-  }
-  if (
-    arguments_.length === 4 &&
-    arguments_[0] === "clear-stale-maintenance-lock" &&
-    arguments_[1] !== undefined &&
-    !arguments_[1].startsWith("--") &&
-    arguments_[2] === "--confirm-no-maintenance-process" &&
-    arguments_[3] === "--finalize-interrupted-fresh-restore"
-  ) {
-    output(clearStaleMaintenanceLock({
-      dataDirectory,
-      backupDirectory,
-      lockToken: arguments_[1],
-      confirmNoMaintenanceProcess: true,
-      finalizeInterruptedFreshRestore: true,
-    }), result => [lockLogTarget("database", result)]);
-    return;
-  }
-  if (
-    arguments_.length === 4 &&
-    arguments_[0] === "clear-stale-maintenance-lock" &&
-    arguments_[1] !== undefined &&
-    !arguments_[1].startsWith("--") &&
-    arguments_[2] === "--confirm-no-maintenance-process" &&
-    arguments_[3] === "--allow-missing-database"
-  ) {
-    output(clearStaleMaintenanceLock({
-      dataDirectory,
-      backupDirectory,
-      lockToken: arguments_[1],
-      confirmNoMaintenanceProcess: true,
-      allowMissingDatabase: true,
-    }), result => [lockLogTarget("database", result)]);
-    return;
-  }
-  if (
-    arguments_.length === 3 &&
-    arguments_[0] === "clear-stale-maintenance-lock" &&
-    arguments_[1] !== undefined &&
-    !arguments_[1].startsWith("--") &&
-    arguments_[2] === "--confirm-no-maintenance-process"
-  ) {
-    output(clearStaleMaintenanceLock({
-      dataDirectory,
-      backupDirectory,
-      lockToken: arguments_[1],
-      confirmNoMaintenanceProcess: true,
-      forceAbandonMaintenanceLease: false,
-    }), result => [lockLogTarget("database", result)]);
-    return;
+  if (arguments_[0] === "clear-stale-maintenance-lock" && arguments_[2] === "--confirm-no-maintenance-process") {
+    const [, token, , option] = arguments_;
+    const forceUnreadableLock = token === "--force-unreadable-lock";
+    const allowMissingDatabase = option === "--allow-missing-database";
+    const forceAbandonMaintenanceLease = option === "--force-abandon-maintenance-lease";
+    const finalizeInterruptedFreshRestore = option === "--finalize-interrupted-fresh-restore";
+    // Lease abandonment and restore finalization require a readable, matching lock.
+    const validOption = allowMissingDatabase ||
+      (!forceUnreadableLock && (forceAbandonMaintenanceLease || finalizeInterruptedFreshRestore));
+    if (token !== undefined && (forceUnreadableLock || !token.startsWith("--")) &&
+        (arguments_.length === 3 || (arguments_.length === 4 && validOption))) {
+      output(clearStaleMaintenanceLock({
+        dataDirectory,
+        backupDirectory,
+        confirmNoMaintenanceProcess: true,
+        ...(forceUnreadableLock ? { forceUnreadableLock } : { lockToken: token }),
+        forceAbandonMaintenanceLease,
+        finalizeInterruptedFreshRestore,
+        allowMissingDatabase,
+      }), result => [lockLogTarget("database", result)]);
+      return;
+    }
   }
   if (arguments_.length === 1 && arguments_[0] === "list-migration-backups") {
     process.stdout.write(`${JSON.stringify({ backups: listMigrationBackups(dataDirectory) })}\n`);
