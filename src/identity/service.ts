@@ -1,8 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { redactedAuditChange } from "../audit/context.ts";
+import { normalizeAuditAddress, normalizeAuditUserAgent, redactedAuditChange } from "../audit/context.ts";
 
 import type { AppDatabase } from "../database/database.ts";
-import { normalizeIpAddress } from "../infrastructure/network/ip-policy.ts";
 import { aggregateRateLimitSource } from "../infrastructure/network/rate-limit-source.ts";
 import {
   ADMIN_USERNAME,
@@ -33,7 +32,6 @@ const PASSWORD_WORK_TOTAL_LIMIT = PASSWORD_WORK_QUEUE_LIMIT + 1;
 const PASSWORD_WORK_ANONYMOUS_LIMIT = 1;
 const SESSION_TOUCH_INTERVAL_MS = 60 * 1000;
 const SOURCE_MAX_LENGTH = 256;
-const SESSION_USER_AGENT_MAX_BYTES = 1024;
 export const MIN_ADMIN_PASSWORD_CHARACTERS = 6;
 
 export function assertNewPasswordLength(password: string): void {
@@ -272,8 +270,8 @@ export class IdentityService {
         createdAt: authenticatedAt,
         idleExpiresAt,
         absoluteExpiresAt,
-        userAgent: normalizeSessionUserAgent(context.userAgent),
-        sourceAddress: normalizeIpAddress(context.sourceAddress) ?? null,
+        userAgent: normalizeAuditUserAgent(context.userAgent),
+        sourceAddress: normalizeAuditAddress(context.sourceAddress),
       });
       transaction.appendAudit({
         occurredAt: authenticatedAt,
@@ -306,22 +304,14 @@ export class IdentityService {
    * own activity keeps a session alive.
    */
   authenticate(token: string, options: { touch?: boolean } = {}): AuthenticatedSession | undefined {
-    let sessionDigest: string;
-    try {
-      sessionDigest = digestSessionToken(token);
-    } catch {
-      return undefined;
-    }
+    const sessionDigest = sessionTokenDigest(token);
+    if (!sessionDigest) return undefined;
     const now = this.#clock();
     let session = this.#store.read((transaction) => transaction.activeSession(sessionDigest, now));
     if (!session) return undefined;
 
     if (options.touch !== false && now - session.lastSeenAt >= SESSION_TOUCH_INTERVAL_MS) {
-      this.#store.transaction((transaction) => {
-        const current = transaction.activeSession(sessionDigest, now);
-        if (!current) return;
-        transaction.touchSession(current.sessionId, now);
-      });
+      this.#store.transaction((transaction) => transaction.touchActiveSession(sessionDigest, now));
       session = this.#store.read((transaction) => transaction.activeSession(sessionDigest, now));
       if (!session) return undefined;
     }
@@ -664,18 +654,15 @@ export class IdentityService {
     }
   }
 
-  #currentSession(session: AuthenticatedSession, now: number): AdminSession | undefined {
-    let tokenDigest: string;
-    try {
-      tokenDigest = digestSessionToken(session.token);
-    } catch {
-      return undefined;
-    }
-    if (tokenDigest !== session.session.tokenDigest) return undefined;
-
-    const current = this.#store.read((transaction) =>
-      transaction.activeSession(tokenDigest, now),
-    );
+  #currentSession(
+    session: AuthenticatedSession,
+    now: number,
+    transaction?: IdentityReadTransaction,
+  ): AdminSession | undefined {
+    const digest = sessionTokenDigest(session.token);
+    if (!digest || digest !== session.session.tokenDigest) return undefined;
+    const read = (tx: IdentityReadTransaction) => tx.activeSession(digest, now);
+    const current = transaction ? read(transaction) : this.#store.read(read);
     return current?.sessionId === session.session.sessionId ? current : undefined;
   }
 
@@ -684,19 +671,8 @@ export class IdentityService {
     session: AuthenticatedSession,
     now: number,
   ): AdminSession {
-    let tokenDigest: string;
-    try {
-      tokenDigest = digestSessionToken(session.token);
-    } catch {
-      throw new IdentityError("session_invalid", "会话不存在或已过期");
-    }
-    const current = transaction.activeSession(tokenDigest, now);
-    if (
-      !current || tokenDigest !== session.session.tokenDigest ||
-      current.sessionId !== session.session.sessionId
-    ) {
-      throw new IdentityError("session_invalid", "会话不存在或已过期");
-    }
+    const current = this.#currentSession(session, now, transaction);
+    if (!current) throw new IdentityError("session_invalid", "会话不存在或已过期");
     return current;
   }
 
@@ -749,8 +725,12 @@ function identityAlreadyInitialized(): IdentityError {
   );
 }
 
-function digestSessionToken(token: string): string {
-  return digestToken(token);
+function sessionTokenDigest(token: string): string | undefined {
+  try {
+    return digestToken(token);
+  } catch {
+    return undefined;
+  }
 }
 
 function normalizeSource(sourceAddress: string | undefined): string {
@@ -758,14 +738,6 @@ function normalizeSource(sourceAddress: string | undefined): string {
   const normalized = sourceAddress.trim();
   if (normalized.length === 0) return "unknown";
   return normalized.slice(0, SOURCE_MAX_LENGTH);
-}
-
-function normalizeSessionUserAgent(value: string | undefined): string | null {
-  if (
-    typeof value !== "string" || !value.isWellFormed() ||
-    /\p{Cc}/u.test(value) || Buffer.byteLength(value, "utf8") > SESSION_USER_AGENT_MAX_BYTES
-  ) return null;
-  return value.trim() || null;
 }
 
 class PasswordWorkBusyError extends Error {

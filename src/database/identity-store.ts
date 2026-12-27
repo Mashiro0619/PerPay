@@ -103,6 +103,45 @@ export class IdentityStore {
   }
 }
 
+const administrator = statementFor(`
+  SELECT username, password_hash, session_generation FROM admin_identity WHERE singleton_key = 1
+`);
+
+// A session can expire or be revoked between the initial read and a write.
+const activeSessionPredicate = `
+  s.admin_key = 1 AND s.revoked_at IS NULL
+  AND s.idle_expires_at > $now AND s.absolute_expires_at > $now
+  AND s.generation = (SELECT session_generation FROM admin_identity WHERE singleton_key = 1)
+`;
+const sessionByDigest = statementFor(`
+  SELECT s.session_id, s.token_digest, s.csrf_digest, s.generation,
+         s.created_at, s.last_seen_at, s.idle_expires_at, s.absolute_expires_at,
+         (SELECT username FROM admin_identity WHERE singleton_key = 1) AS username
+    FROM admin_sessions AS s
+   WHERE s.token_digest = $digest AND ${activeSessionPredicate}
+`);
+const sessionList = statementFor(`
+  SELECT s.session_id, s.user_agent, s.source_address,
+         s.last_seen_at, s.idle_expires_at, s.absolute_expires_at
+    FROM admin_sessions AS s WHERE ${activeSessionPredicate}
+   ORDER BY (s.session_id = $current) DESC, s.last_seen_at DESC, s.created_at DESC, s.session_id
+`);
+const touchActive = statementFor(`
+  UPDATE admin_sessions AS s
+     SET last_seen_at = $now,
+         idle_expires_at = min(s.absolute_expires_at, max(s.idle_expires_at, $expires))
+   WHERE s.token_digest = $digest AND ${activeSessionPredicate}
+`);
+const revokeActive = `
+  UPDATE admin_sessions AS s
+     SET revoked_at = $now, revoke_reason = 'admin_requested'
+   WHERE ${activeSessionPredicate}`;
+const revokeOne = statementFor(`${revokeActive} AND s.session_id = $id`);
+const revokeOthers = statementFor(`${revokeActive} AND s.session_id != $id`);
+const revokeAll = statementFor(`
+  UPDATE admin_sessions SET revoked_at = ?, revoke_reason = ? WHERE revoked_at IS NULL
+`);
+
 export class IdentityReadTransaction {
   protected readonly connection: DatabaseSync;
 
@@ -124,11 +163,7 @@ export class IdentityReadTransaction {
   }
 
   adminIdentity(): AdminIdentity | undefined {
-    const row = this.connection
-      .prepare(
-        "SELECT username, password_hash, session_generation FROM admin_identity WHERE singleton_key = 1",
-      )
-      .get() as
+    const row = administrator(this.connection).get() as
       | { username: string; password_hash: string; session_generation: bigint | number }
       | undefined;
     if (!row) return undefined;
@@ -140,48 +175,23 @@ export class IdentityReadTransaction {
   }
 
   activeSession(tokenDigest: string, now: number): AdminSession | undefined {
-    const row = this.connection
-      .prepare(
-        `SELECT s.session_id, s.token_digest, s.csrf_digest, s.generation,
-                s.created_at, s.last_seen_at, s.idle_expires_at,
-                s.absolute_expires_at, a.username
-           FROM admin_sessions AS s
-           JOIN admin_identity AS a ON a.singleton_key = 1
-          WHERE s.token_digest = ?
-            AND s.revoked_at IS NULL
-            AND s.generation = a.session_generation
-            AND s.idle_expires_at > ?
-            AND s.absolute_expires_at > ?`,
-      )
-      .get(tokenDigest, now, now) as
-      | {
-          session_id: string;
-          token_digest: string;
-          csrf_digest: string;
-          generation: bigint | number;
-          created_at: bigint | number;
-          last_seen_at: bigint | number;
-          idle_expires_at: bigint | number;
-          absolute_expires_at: bigint | number;
-          username: string;
-        }
-      | undefined;
-    return row ? mapSession(row) : undefined;
+    const row = sessionByDigest(this.connection).get({ $digest: tokenDigest, $now: now }) as SessionRow | undefined;
+    if (!row) return undefined;
+    return {
+      sessionId: row.session_id,
+      tokenDigest: row.token_digest,
+      csrfDigest: row.csrf_digest,
+      generation: Number(row.generation),
+      createdAt: Number(row.created_at),
+      lastSeenAt: Number(row.last_seen_at),
+      idleExpiresAt: Number(row.idle_expires_at),
+      absoluteExpiresAt: Number(row.absolute_expires_at),
+      username: row.username,
+    };
   }
 
   activeSessions(currentSessionId: string, now: number): ActiveAdminSession[] {
-    const rows = this.connection.prepare(
-      `SELECT s.session_id, s.user_agent, s.source_address,
-              s.last_seen_at, s.idle_expires_at, s.absolute_expires_at
-         FROM admin_sessions AS s
-         JOIN admin_identity AS a ON a.singleton_key = s.admin_key
-        WHERE s.revoked_at IS NULL
-          AND s.generation = a.session_generation
-          AND s.idle_expires_at > ?
-          AND s.absolute_expires_at > ?
-        ORDER BY (s.session_id = ?) DESC, s.last_seen_at DESC,
-                 s.created_at DESC, s.session_id ASC`,
-    ).all(now, now, currentSessionId) as Array<{
+    const rows = sessionList(this.connection).all({ $now: now, $current: currentSessionId }) as Array<{
       session_id: string;
       user_agent: string | null;
       source_address: string | null;
@@ -313,13 +323,11 @@ export class IdentityTransaction extends IdentityReadTransaction {
     readonly tokenDigest: string;
     readonly now: number;
   }): number | undefined {
-    const row = this.connection
-      .prepare("SELECT password_hash, session_generation FROM admin_identity WHERE singleton_key = 1")
-      .get() as { password_hash: string; session_generation: number | bigint } | undefined;
+    const row = this.adminIdentity();
     if (!row) throw new Error("administrator identity has not been initialized");
     if (
-      row.password_hash !== input.expectedPasswordHash ||
-      Number(row.session_generation) !== input.expectedGeneration
+      row.passwordHash !== input.expectedPasswordHash ||
+      row.sessionGeneration !== input.expectedGeneration
     ) {
       return undefined;
     }
@@ -331,7 +339,7 @@ export class IdentityTransaction extends IdentityReadTransaction {
     ) {
       return undefined;
     }
-    const nextGeneration = Number(row.session_generation) + 1;
+    const nextGeneration = row.sessionGeneration + 1;
     const updated = this.connection
       .prepare(
         `UPDATE admin_identity
@@ -341,13 +349,7 @@ export class IdentityTransaction extends IdentityReadTransaction {
       )
       .run(input.passwordHash, nextGeneration, input.now, input.now);
     if (Number(updated.changes) !== 1) throw new Error("administrator password was not updated");
-    this.connection
-      .prepare(
-        `UPDATE admin_sessions
-            SET revoked_at = ?, revoke_reason = 'password_changed'
-          WHERE revoked_at IS NULL`,
-      )
-      .run(input.now);
+    revokeAll(this.connection).run(input.now, "password_changed");
     return nextGeneration;
   }
 
@@ -384,18 +386,8 @@ export class IdentityTransaction extends IdentityReadTransaction {
     assertChangedOnce(changes, "session creation");
   }
 
-  touchSession(sessionId: string, now: number): void {
-    this.connection
-      .prepare(
-        `UPDATE admin_sessions
-            SET last_seen_at = ?,
-                idle_expires_at = min(absolute_expires_at, max(idle_expires_at, ?))
-          WHERE session_id = ?
-            AND revoked_at IS NULL
-            AND idle_expires_at > ?
-            AND absolute_expires_at > ?`,
-      )
-      .run(now, now + SESSION_IDLE_TTL_MS, sessionId, now, now);
+  touchActiveSession(tokenDigest: string, now: number): void {
+    touchActive(this.connection).run({ $digest: tokenDigest, $now: now, $expires: now + SESSION_IDLE_TTL_MS });
   }
 
   revokeSession(sessionId: string, reason: string, now: number): boolean {
@@ -410,25 +402,11 @@ export class IdentityTransaction extends IdentityReadTransaction {
   }
 
   revokeActiveSession(sessionId: string, now: number): boolean {
-    const result = this.connection.prepare(
-      `UPDATE admin_sessions
-          SET revoked_at = ?, revoke_reason = 'admin_requested'
-        WHERE session_id = ? AND revoked_at IS NULL
-          AND generation = (SELECT session_generation FROM admin_identity WHERE singleton_key = 1)
-          AND idle_expires_at > ? AND absolute_expires_at > ?`,
-    ).run(now, sessionId, now, now);
-    return Number(result.changes) === 1;
+    return Number(revokeOne(this.connection).run({ $id: sessionId, $now: now }).changes) === 1;
   }
 
   revokeOtherSessions(currentSessionId: string, now: number): number {
-    const result = this.connection.prepare(
-      `UPDATE admin_sessions
-          SET revoked_at = ?, revoke_reason = 'admin_requested'
-        WHERE session_id != ? AND revoked_at IS NULL
-          AND generation = (SELECT session_generation FROM admin_identity WHERE singleton_key = 1)
-          AND idle_expires_at > ? AND absolute_expires_at > ?`,
-    ).run(now, currentSessionId, now, now);
-    return Number(result.changes);
+    return Number(revokeOthers(this.connection).run({ $id: currentSessionId, $now: now }).changes);
   }
 
   revokeAllSessions(input: {
@@ -441,23 +419,14 @@ export class IdentityTransaction extends IdentityReadTransaction {
     if (!session || session.sessionId !== input.sessionId) {
       return undefined;
     }
-    const identity = this.adminIdentity();
-    if (!identity) throw new Error("administrator identity has not been initialized");
-    const nextGeneration = identity.sessionGeneration + 1;
+    const nextGeneration = session.generation + 1;
     const { changes } = this.connection
       .prepare(
         "UPDATE admin_identity SET session_generation = ?, updated_at = ? WHERE singleton_key = 1",
       )
       .run(nextGeneration, input.now);
     assertChangedOnce(changes, "session generation");
-    const result = this.connection
-      .prepare(
-        `UPDATE admin_sessions
-            SET revoked_at = ?, revoke_reason = ?
-          WHERE revoked_at IS NULL`,
-      )
-      .run(input.now, input.reason);
-    return Number(result.changes);
+    return Number(revokeAll(this.connection).run(input.now, input.reason).changes);
   }
 
   recordAuthFailure(sourceHash: string, now: number): AuthLimit {
@@ -828,7 +797,7 @@ function validateAuditInput(input: AuditInput): void {
   }
 }
 
-function mapSession(row: {
+interface SessionRow {
   session_id: string;
   token_digest: string;
   csrf_digest: string;
@@ -838,18 +807,6 @@ function mapSession(row: {
   idle_expires_at: bigint | number;
   absolute_expires_at: bigint | number;
   username: string;
-}): AdminSession {
-  return {
-    sessionId: row.session_id,
-    tokenDigest: row.token_digest,
-    csrfDigest: row.csrf_digest,
-    generation: Number(row.generation),
-    createdAt: Number(row.created_at),
-    lastSeenAt: Number(row.last_seen_at),
-    idleExpiresAt: Number(row.idle_expires_at),
-    absoluteExpiresAt: Number(row.absolute_expires_at),
-    username: row.username,
-  };
 }
 
 function serializeAuditDetails(details: Readonly<Record<string, unknown>>): string {
