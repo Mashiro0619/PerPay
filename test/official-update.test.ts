@@ -295,6 +295,25 @@ describe("official update checks", () => {
     assert.equal(cancelled, true);
   });
 
+  it("cancels a pending release body read when the deadline expires after headers", async t => {
+    const deadline = new AbortController();
+    t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+    let cancelled = false;
+    const checker = new OfficialUpdateChecker({
+      currentVersion: CURRENT_VERSION,
+      fetch: async () => new Response(new ReadableStream({
+        pull(controller) {
+          deadline.abort();
+          if (!cancelled) controller.close();
+        },
+        cancel() { cancelled = true; },
+      }, { highWaterMark: 0 }), { headers: { "content-type": "application/json" } }),
+    });
+    await assert.rejects(checker.check("stable"), error =>
+      error instanceof UpdateCheckUnavailable && error.reason === "timeout");
+    assert.equal(cancelled, true);
+  });
+
   it("aborts slow checks without returning an old green result", async () => {
     let signal: AbortSignal | null | undefined;
     const checker = new OfficialUpdateChecker({ currentVersion: CURRENT_VERSION, timeoutMilliseconds: 5, fetch: async (_url, options) => {

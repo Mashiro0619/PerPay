@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { parseStrictJson } from "../http/strict-json.ts";
+import { readLimitedBody } from "../infrastructure/network/limited-body.ts";
 import { verifyWebhookSignature, webhookHeaders } from "../notifications/model.ts";
 import { ALIPAY_CHANNEL } from "../orders/model.ts";
 import { createApiRequestNonce, signApiRequest } from "../security/api-signature.ts";
@@ -20,14 +21,9 @@ export async function responseJson(response: Response, limit = MAX_RPC_BYTES): P
   if (!response.body || !/^application\/json(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
     throw new Error("无效的服务端响应。");
   }
-  const chunks: Buffer[] = [];
-  let length = 0;
-  for await (const chunk of response.body) {
-    length += chunk.byteLength;
-    if (length > limit) throw new Error("服务端响应过大。");
-    chunks.push(Buffer.from(chunk));
-  }
-  return parseStrictJson(Buffer.concat(chunks));
+  const bytes = await readLimitedBody(response.body, limit, { copyChunks: true });
+  if (!bytes) throw new Error("服务端响应过大。");
+  return parseStrictJson(bytes);
 }
 
 const merchantNumber = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);

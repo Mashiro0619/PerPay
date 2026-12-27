@@ -1,3 +1,4 @@
+import { readLimitedBody } from "../infrastructure/network/limited-body.ts";
 import { APP_VERSION } from "../version.ts";
 import { releaseNotes, type ReleaseNotes } from "./release-notes.ts";
 import { compareReleaseVersions, parseReleaseVersion } from "../shared/release-version.ts";
@@ -291,23 +292,8 @@ async function readRelease(response: Response, signal: AbortSignal, maximumBytes
     await response.body?.cancel();
     throw new Error("Official release response is too large");
   }
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("Empty official release response");
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  try {
-    while (true) {
-      signal.throwIfAborted();
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-      if (bytes > maximumBytes) throw new Error("Official release response is too large");
-      chunks.push(chunk.value);
-    }
-    signal.throwIfAborted();
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, bytes)));
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-  }
+  if (!response.body) throw new Error("Empty official release response");
+  const bytes = await readLimitedBody(response.body, maximumBytes, { signal });
+  if (!bytes) throw new Error("Official release response is too large");
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
 }

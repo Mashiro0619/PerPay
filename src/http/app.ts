@@ -142,6 +142,7 @@ import {
   type OfficialUpdateResult,
 } from "../update/checker.ts";
 import { PublicCheckoutRateLimiter } from "./public-checkout-rate-limit.ts";
+import { readLimitedBody } from "../infrastructure/network/limited-body.ts";
 import { parseStrictJson, StrictJsonError } from "./strict-json.ts";
 import {
   type CheckoutPageInitialError,
@@ -2714,34 +2715,19 @@ async function readBodyLimited(
   context: Context<AppEnvironment>,
   maximumBytes: number,
 ): Promise<Buffer> {
-  const contentLength = parseContentLength(context.req.header("content-length"));
-  if (contentLength !== undefined && contentLength > maximumBytes) {
-    throw new HttpApiError(413, "request_body_too_large", "请求体超过允许大小");
-  }
-
-  const body = context.req.raw.body;
-  if (body === null) return Buffer.alloc(0);
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  try {
-    while (true) {
-      const result = await reader.read();
-      if (result.done) break;
-      totalBytes += result.value.byteLength;
-      if (totalBytes > maximumBytes) {
-        await reader.cancel().catch(() => undefined);
-        throw new HttpApiError(413, "request_body_too_large", "请求体超过允许大小");
-      }
-      chunks.push(result.value);
+  const declared = parseContentLength(context.req.header("content-length"));
+  if (declared === undefined || declared <= maximumBytes) {
+    const body = context.req.raw.body;
+    if (!body) return Buffer.alloc(0);
+    try {
+      const bytes = await readLimitedBody(body, maximumBytes);
+      if (bytes !== null) return bytes;
+    } catch (error) {
+      if (error instanceof HttpApiError) throw error;
+      throw new HttpApiError(400, "request_body_unreadable", "无法读取请求体");
     }
-  } catch (error) {
-    if (error instanceof HttpApiError) throw error;
-    throw new HttpApiError(400, "request_body_unreadable", "无法读取请求体");
-  } finally {
-    reader.releaseLock();
   }
-  return Buffer.concat(chunks, totalBytes);
+  throw new HttpApiError(413, "request_body_too_large", "请求体超过允许大小");
 }
 
 function originalRequestTarget(context: Context<AppEnvironment>): string {
