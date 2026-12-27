@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
-import { constants as fsConstants, createReadStream } from "node:fs";
+import { constants as fsConstants } from "node:fs";
 import { lstat, open, opendir, type FileHandle } from "node:fs/promises";
 import { resolve } from "node:path";
-import { isFileSystemError } from "../infrastructure/storage/fs.ts";
+import { isFileSystemError, sha256FileStream } from "../infrastructure/storage/fs.ts";
 import { describeSnapshot } from "./metadata.ts";
 import {
   LOCAL_BACKUP_NAME_PATTERN,
   RESTORE_SAFETY_BACKUP_SUFFIX,
+  fileIdentity,
+  findSqliteSidecar,
   parseBackupFilenameTimestamp,
   safeBackupPath,
 } from "./files.ts";
@@ -117,7 +119,7 @@ async function readCatalog(directory: string, fingerprints: Map<string, FileFing
           size = Number(stat.size);
           const identity = fileIdentity(stat);
           const cached = fingerprints.get(entry.name);
-          sha256 = await hasSqliteSidecars(path) ? null : cached?.identity === identity ? cached.sha256 : await hashBackup(path, identity);
+          sha256 = await findSqliteSidecar(path) ? null : cached?.identity === identity ? cached.sha256 : await hashBackup(path, identity);
           if (sha256 !== null) fingerprints.set(entry.name, {
             identity, sha256,
             metadata: cached?.identity === identity ? cached.metadata : describeSnapshot(path, instanceId),
@@ -152,24 +154,11 @@ async function readCatalog(directory: string, fingerprints: Map<string, FileFing
   return Object.freeze({ items: Object.freeze(items) });
 }
 
-export function fileIdentity(stat: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }): string {
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
-}
-
 async function hashBackup(path: string, identity: string): Promise<string | null> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  const digest = await sha256FileStream(path);
   const after = await lstat(path, { bigint: true });
-  return after.isFile() && !after.isSymbolicLink() && after.nlink === 1n && fileIdentity(after) === identity && !await hasSqliteSidecars(path)
-    ? hash.digest("hex") : null;
-}
-
-async function hasSqliteSidecars(path: string): Promise<boolean> {
-  for (const suffix of ["-wal", "-shm", "-journal"]) {
-    try { await lstat(`${path}${suffix}`); return true; }
-    catch (error) { if (!isFileSystemError(error, "ENOENT")) throw error; }
-  }
-  return false;
+  return after.isFile() && !after.isSymbolicLink() && after.nlink === 1n && fileIdentity(after) === identity && !await findSqliteSidecar(path)
+    ? digest : null;
 }
 
 async function inspectDirectory(directory: string): Promise<DirectoryIdentity> {
@@ -223,7 +212,7 @@ export async function openBackupDownload(
   ) {
     throw new BackupDownloadError(409, "backup_changed", "该备份文件当前不可稳定下载，请刷新后重试。");
   }
-  if (await hasSqliteSidecars(path)) {
+  if (await findSqliteSidecar(path)) {
     throw new BackupDownloadError(409, "backup_changed", "备份文件正在写入或存在未合并临时文件，请稍后重试。");
   }
   const openFlags =
@@ -261,7 +250,7 @@ export async function openBackupDownload(
       !afterStat.isFile() ||
       afterStat.nlink !== 1n ||
       fileIdentity(afterStat) !== expectedIdentity ||
-      (await hasSqliteSidecars(path))
+      (await findSqliteSidecar(path))
     ) {
       throw new BackupDownloadError(409, "backup_changed", "备份文件在校验期间发生变化，请刷新后重试。");
     }

@@ -7,7 +7,7 @@ import { hasLiveLease } from "../database/lease.ts";
 import { assertDatabaseIntegrity, DatabaseIntegrityCheckError } from "../database/database.ts";
 import { RuntimeSecretCipher, type EncryptedSecret } from "../settings/crypto.ts";
 import { DATABASE_COMPATIBILITY } from "../version.ts";
-import { INSTANCE_ID_PATTERN } from "./files.ts";
+import { inspectBackupFile, INSTANCE_ID_PATTERN } from "./files.ts";
 
 export class LegacyBackupError extends Error {}
 
@@ -142,7 +142,9 @@ export function inspectRestoreSource(
   });
 }
 
-interface RestoreRequirements {
+export interface RestoreRequirements {
+  readonly identity?: string | undefined;
+  readonly requireInitialized?: boolean | undefined;
   readonly now: number;
   readonly expectedSchemaVersion?: number | null | undefined;
   readonly expectedInstanceId?: string | null | undefined;
@@ -186,7 +188,15 @@ export function inspectStoredBackup(path: string) {
 }
 
 export function verifyBackupRestoreReadiness(path: string, options: RestoreRequirements): void {
+  // A WAL or replacement can arrive during the hash or worker startup.
+  if (options.identity !== undefined && inspectBackupFile(path) !== options.identity) {
+    throw new Error("backup changed during verification");
+  }
   readVerifiedBackup(path, "backup", { kind: "restore", now: options.now }, (database, version) => {
     checkStoredBackup(database, version, options);
+    if (options.requireInitialized &&
+        database.prepare("SELECT created_at FROM admin_identity WHERE singleton_key = 1").get()?.created_at == null) {
+      throw new Error("备份缺少管理员或无法读取。");
+    }
   });
 }

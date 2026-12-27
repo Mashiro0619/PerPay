@@ -10,8 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
-import { fileIdentity } from "./catalog.ts";
+import { join, resolve } from "node:path";
 import { readDatabaseMetadata, type SourceStatus } from "./metadata.ts";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -36,9 +35,7 @@ import {
   hasPublishedBackupFiles,
   inspectLocalBackup,
   listLocalBackupArtifacts,
-  LOCAL_BACKUP_NAME_PATTERN,
   listLocalBackups,
-  parseBackupFilenameTimestamp,
   pruneLocalBackups,
   preserveRestoreSafetyBackup,
   recoverInterruptedBackupFiles,
@@ -48,7 +45,7 @@ import {
   type LocalBackupArtifact,
   type LocalBackupRetentionResult,
 } from "./repository.ts";
-import { isFileSystemError, sha256FileStream, syncDirectory } from "../infrastructure/storage/fs.ts";
+import { isFileSystemError, syncDirectory } from "../infrastructure/storage/fs.ts";
 import { inspectFileLock, type FileLockInspection } from "../infrastructure/storage/file-lock.ts";
 import {
   artifactLogTarget,
@@ -57,7 +54,6 @@ import {
   inspectPublicationLock,
   lockLogTarget,
   publicationLockPath,
-  verifyBackupRestoreReadiness,
   type MaintenanceLogTarget,
 } from "../database/maintenance.ts";
 import { DATABASE_MAINTENANCE_LOCK_STALE_MILLISECONDS } from "../database/maintenance-lock.ts";
@@ -68,7 +64,16 @@ import {
   hardenExistingPrivateFile,
   hardenProcessFileCreation,
 } from "../infrastructure/storage/permissions.ts";
-import { assertExpectedSha256, INSTANCE_ID_PATTERN, SHA256_PATTERN } from "./files.ts";
+import {
+  assertExpectedSha256,
+  fileIdentity,
+  inspectBackupFile,
+  INSTANCE_ID_PATTERN,
+  LOCAL_BACKUP_NAME_PATTERN,
+  parseBackupFilenameTimestamp,
+  safeBackupPath,
+  SHA256_PATTERN,
+} from "./files.ts";
 
 const BACKUP_STATE_VERSION = 2;
 const RETRY_DELAY_MILLISECONDS = 5 * 60 * 1_000;
@@ -312,33 +317,8 @@ async function executeBackupCommand(
     return health.ok ? 0 : 1;
   }
   if (arguments_.length === 1 && command === "health") {
-    const now = Date.now();
-    let health = inspectBackupHealth(config, now);
-    if (
-      health.backup_available &&
-      health.backup_name !== null &&
-      health.backup_sha256 !== null &&
-      health.backup_size_bytes !== null
-    ) {
-      const verifiedAt = await verifyBackupFileForCliHealth(
-        config.backupDirectory,
-        health.backup_name,
-        health.backup_sha256,
-        health.backup_size_bytes,
-        health.schema_version,
-        health.instance_id,
-        now,
-      );
-      health = verifiedAt !== null
-        ? Object.freeze({ ...health, content_verified_at: verifiedAt })
-        : Object.freeze({
-            ...health,
-            ok: false,
-            status: "unhealthy",
-            backup_available: false,
-            content_verified_at: null,
-          });
-    }
+    const { checkCliHealth } = await import("./health.ts");
+    const health = await checkCliHealth(config, Date.now());
     process.stdout.write(`${JSON.stringify(health)}\n`);
     return health.ok ? 0 : 1;
   }
@@ -1261,88 +1241,14 @@ function inspectLastBackupAvailability(
   if (parsed === null || parsed[1] === undefined) return false;
   const canonicalTimestamp = parseBackupFilenameTimestamp(parsed[1]);
   if (canonicalTimestamp === null || Date.parse(canonicalTimestamp) > now) return false;
-  const directory = resolve(directoryInput);
-  const path = resolve(directory, state.backupName);
-  if (basename(state.backupName) !== state.backupName || dirname(path) !== directory) return false;
+  const path = safeBackupPath(directoryInput, state.backupName);
+  if (!path) return false;
+  // Bound status reads to metadata. Hashing runs off the HTTP path.
   try {
-    const stat = lstatSync(path);
-    if (
-      stat.isSymbolicLink() ||
-      !stat.isFile() ||
-      stat.nlink !== 1 ||
-      stat.size !== state.backupSizeBytes ||
-      (process.platform !== "win32" && (stat.mode & 0o077) !== 0)
-    ) return false;
-    // Restore preflight rejects any backup with lingering SQLite sidecars.
-    for (const suffix of ["-wal", "-shm", "-journal"] as const) {
-      try {
-        lstatSync(`${path}${suffix}`);
-        return false;
-      } catch (sidecarError) {
-        if (!isFileSystemError(sidecarError, "ENOENT")) return false;
-      }
-    }
-    // Content verification is performed by the asynchronous health provider
-    // (and by CLI health / every backup cycle) rather than on the HTTP request
-    // path. A bounded identity check here keeps probes responsive for large
-    // SQLite files; the persisted digest remains the evidence compared.
+    inspectBackupFile(path, state.backupSizeBytes);
     return true;
   } catch {
     return false;
-  }
-}
-
-async function verifyBackupFileForCliHealth(
-  directoryInput: string,
-  backupName: string,
-  expectedSha256: string,
-  expectedSizeBytes: number,
-  expectedSchemaVersion: number | null,
-  expectedInstanceId: string | null,
-  now: number,
-): Promise<number | null> {
-  const directory = resolve(directoryInput);
-  const path = resolve(directory, backupName);
-  if (basename(backupName) !== backupName || dirname(path) !== directory) return null;
-  try {
-    const before = lstatSync(path, { bigint: true });
-    if (
-      before.isSymbolicLink() ||
-      !before.isFile() ||
-      before.nlink !== 1n ||
-      before.size !== BigInt(expectedSizeBytes) ||
-      (process.platform !== "win32" && (before.mode & 0o077n) !== 0n)
-    ) {
-      return null;
-    }
-    const digest = await sha256FileStream(path);
-    if (digest !== expectedSha256) return null;
-    verifyBackupRestoreReadiness(path, {
-      now,
-      expectedSchemaVersion,
-      expectedInstanceId,
-    });
-    for (const suffix of ["-wal", "-shm", "-journal"] as const) {
-      try {
-        lstatSync(`${path}${suffix}`);
-        return null;
-      } catch (sidecarError) {
-        if (!isFileSystemError(sidecarError, "ENOENT")) return null;
-      }
-    }
-    const after = lstatSync(path, { bigint: true });
-    if (
-      after.dev !== before.dev ||
-      after.ino !== before.ino ||
-      after.size !== before.size ||
-      after.mtimeNs !== before.mtimeNs ||
-      after.ctimeNs !== before.ctimeNs
-    ) {
-      return null;
-    }
-    return Date.now();
-  } catch {
-    return null;
   }
 }
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { lstatSync, type BigIntStats } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { isFileSystemError } from "../infrastructure/storage/fs.ts";
 import { hardenExistingPrivateFile } from "../infrastructure/storage/permissions.ts";
@@ -100,6 +101,43 @@ export function pathEntryExists(path: string): boolean {
   }
 }
 
+const SQLITE_SIDECARS = ["-wal", "-shm", "-journal"];
+
 export function sqliteSidecar(path: string): string | undefined {
-  return ["-wal", "-shm", "-journal"].find(suffix => pathEntryExists(path + suffix));
+  return SQLITE_SIDECARS.find(suffix => pathEntryExists(path + suffix));
+}
+
+export async function findSqliteSidecar(path: string): Promise<string | undefined> {
+  for (const suffix of SQLITE_SIDECARS) {
+    try {
+      await lstat(path + suffix);
+      return suffix;
+    } catch (error) {
+      if (!isFileSystemError(error, "ENOENT")) throw error;
+    }
+  }
+  return undefined;
+}
+
+/** Cache keys and completed probes must also notice metadata changes. */
+export function fileIdentity(stat: BigIntStats): string {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+export function privateBackupIdentity(stat: BigIntStats, expectedSize?: number): string {
+  if (
+    stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1n || stat.size < 1n ||
+    (expectedSize !== undefined && stat.size !== BigInt(expectedSize)) ||
+    (process.platform !== "win32" && (stat.mode & 0o077n) !== 0n)
+  ) {
+    throw new Error("backup must be a private ordinary file with one link");
+  }
+  return fileIdentity(stat);
+}
+
+export function inspectBackupFile(path: string, expectedSize?: number): string {
+  const identity = privateBackupIdentity(lstatSync(path, { bigint: true }), expectedSize);
+  const sidecar = sqliteSidecar(path);
+  if (sidecar) throw new Error(`backup is not self-contained because ${sidecar} exists`);
+  return identity;
 }

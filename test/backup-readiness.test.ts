@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
@@ -174,6 +175,33 @@ for (const failReopen of [false, true]) {
     } finally { await host.close(); }
   });
 }
+
+it("avoids opening a backup when a WAL appears while CLI health is hashing it", async t => {
+  const { config, backup } = storage(t);
+  const app = await startApplication(config);
+  try { await app.identity.setupAdmin(password); } finally { await app.close(); }
+  const { backup: snapshot } = await runTrackedCycle(backup);
+  const path = join(config.backupDir, snapshot.name);
+  const original = fs.createReadStream;
+  fs.createReadStream = (file, options) => {
+    const stream = original(file, options);
+    if (file === path) stream.once("end", () => writeFileSync(path + "-wal", "pending"));
+    return stream;
+  };
+  syncBuiltinESMExports();
+  try {
+    const code = await runBackupCommand(["health"], {
+      PERPAY_DATA_DIR: config.dataDir,
+      PERPAY_BACKUP_DIR: config.backupDir,
+    });
+    assert.equal(code, 1);
+    assert.equal(readFileSync(path + "-wal", "utf8"), "pending");
+    assert.equal(existsSync(path + "-shm"), false);
+  } finally {
+    fs.createReadStream = original;
+    syncBuiltinESMExports();
+  }
+});
 
 it("does not publish a healthy probe for a replacement made after verification", async t => {
   const { config, backup } = storage(t);
