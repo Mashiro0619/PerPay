@@ -140,45 +140,7 @@ const emptyBackupState: BackupState = Object.freeze({
   retainedCount: null,
 });
 
-export interface BackupOperations {
-  create(config: BackupConfig, options: CreateLocalBackupOptions): Promise<LocalBackup>;
-  inspect(backupDirectory: string, backupName: string, now: number): LocalBackup;
-  list(backupDirectory: string, now: number): readonly LocalBackup[];
-  listArtifacts(backupDirectory: string, now: number): readonly LocalBackupArtifact[];
-  deleteArtifact(
-    backupDirectory: string,
-    backupName: string,
-    expectedSha256: string,
-    protectedBackupName?: string,
-  ): LocalBackupArtifact;
-  prune(
-    backupDirectory: string,
-    keepCount: number,
-    now: number,
-    protectedBackupName?: string,
-    expectedInstanceId?: string,
-    expectedSha256?: string,
-    expectedSizeBytes?: number,
-  ): LocalBackupRetentionResult;
-  recover(backupDirectory: string): readonly string[];
-  restore(
-    config: BackupConfig,
-    backupName: string,
-    expectedSha256: string,
-    expectedInstanceId: string | undefined,
-    now: number,
-    quarantineUnreadableCurrent?: boolean,
-    options?: {
-      readonly preserveCurrentDatabase?: boolean | undefined;
-      readonly onBeforePublish?: (() => void) | undefined;
-    },
-  ): Readonly<{
-    backupName: string;
-    restoredSchemaVersion: number;
-    sha256: string;
-    quarantinedDatabaseName: string | null;
-  }>;
-}
+export type BackupOperations = typeof defaultBackupOperations;
 
 function createInitializedBackup(config: BackupConfig, options: CreateLocalBackupOptions) {
   const source = readDatabaseMetadata(join(config.dataDirectory, "perpay.sqlite3"));
@@ -186,7 +148,7 @@ function createInitializedBackup(config: BackupConfig, options: CreateLocalBacku
   return createLocalBackup(config, options);
 }
 
-const defaultBackupOperations: BackupOperations = Object.freeze({
+const defaultBackupOperations = Object.freeze({
   create: createInitializedBackup,
   inspect: inspectLocalBackup,
   list: listLocalBackups,
@@ -447,71 +409,20 @@ async function executeBackupCommand(
         config.backupDirectory,
         restoreFlags.includes(REBUILD_STATE_ARGUMENT),
       );
-      const selected = operations.inspect(
-        config.backupDirectory,
-        backupName,
-        startedAt,
-      );
+      const selected = operations.inspect(config.backupDirectory, backupName, startedAt);
       if (selected.sha256 !== expectedSha256) {
         throw new Error("backup SHA-256 does not match the expected value");
       }
-      if (
-        previousState !== null &&
-        previousState.instanceId !== null &&
-        previousState.instanceId !== selected.instanceId
-      ) {
+      if (previousState?.instanceId && previousState.instanceId !== selected.instanceId) {
         throw new Error("backup belongs to another application instance");
       }
-      const selectedTarget = artifactLogTarget("backup", selected);
-      setTarget(selectedTarget);
-      let state = pendingRecoveryPoint(config, selected, startedAt, {
-        stage: "restore",
-        verifiedAt: startedAt,
-        retainedCount: 1,
+      return publishRestore(restoreConfig, selected, startedAt, {
+        kind: "cli",
+        operations,
+        name: backupName,
+        quarantineUnreadable: quarantineUnreadableCurrent,
+        setTarget,
       });
-      let statePublished = false;
-      try {
-        const restored = operations.restore(
-          restoreConfig,
-          backupName,
-          expectedSha256,
-          selected.instanceId,
-          startedAt,
-          quarantineUnreadableCurrent,
-          {
-            // Protect the selected recovery point only after every source/target
-            // preflight check succeeds and immediately before quarantine/publish,
-            // so failed preflight attempts never poison persisted backup state.
-            onBeforePublish: () => {
-              writeBackupState(config.backupDirectory, state);
-              statePublished = true;
-            },
-          },
-        );
-        setTarget({ ...selectedTarget, details: { ...selectedTarget.details,
-          schema_version: restored.restoredSchemaVersion, quarantined_database_name: restored.quarantinedDatabaseName,
-          restore_completed: true } });
-        const succeededAt = Math.max(Date.now(), startedAt);
-        state = Object.freeze({
-          ...state,
-          lastSuccessAt: succeededAt,
-          lastErrorAt: null,
-          lastErrorStage: null,
-        });
-        writeBackupState(config.backupDirectory, state);
-        return restored;
-      } catch (error) {
-        if (statePublished) {
-          const failedAt = Math.max(Date.now(), startedAt);
-          state = Object.freeze({
-            ...state,
-            lastErrorAt: failedAt,
-            lastErrorStage: "restore",
-          });
-          writeBackupState(config.backupDirectory, state);
-        }
-        throw asBackupError("restore", error);
-      }
     });
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return 0;
@@ -870,6 +781,73 @@ export async function runTrackedCycle(
   });
 }
 
+type RestoreContext =
+  | {
+      kind: "cli";
+      operations: BackupOperations;
+      name: string;
+      quarantineUnreadable: boolean;
+      setTarget: (target: MaintenanceLogTarget) => void;
+    }
+  | { kind: "managed"; result: MaintenanceResult };
+
+function publishRestore(config: BackupConfig, selected: LocalBackup, startedAt: number, context: RestoreContext) {
+  const managed = context.kind === "managed";
+  const directory = config.backupDirectory;
+  const target = artifactLogTarget("backup", selected);
+  if (!managed) context.setTarget(target);
+  let state = pendingRecoveryPoint(config, selected, startedAt, {
+    stage: "restore",
+    verifiedAt: startedAt,
+    retainedCount: managed ? countBackupFiles(directory) : 1,
+  });
+  const completionTime = () => managed ? Date.now() : Math.max(Date.now(), startedAt);
+  let published = false;
+  try {
+    const operations = managed ? defaultBackupOperations : context.operations;
+    const restored = operations.restore(
+      config,
+      managed ? selected.name : context.name,
+      selected.sha256,
+      selected.instanceId,
+      managed ? Date.now() : startedAt,
+      !managed && context.quarantineUnreadable,
+      {
+        // Managed restore has already preserved a verified safety backup.
+        ...(managed ? { preserveCurrentDatabase: false } : {}),
+        onBeforePublish() {
+          // Only protect the selected point after every source and target check.
+          writeBackupState(directory, state);
+          published = true;
+          // Reopening must revoke sessions even if releasing the locks fails.
+          if (managed) context.result.requires_login = true;
+        },
+      },
+    );
+    if (managed) {
+      context.result.backup_name = selected.name;
+    } else {
+      context.setTarget({
+        ...target,
+        details: {
+          ...target.details,
+          schema_version: restored.restoredSchemaVersion,
+          quarantined_database_name: restored.quarantinedDatabaseName,
+          restore_completed: true,
+        },
+      });
+    }
+    state = { ...state, lastSuccessAt: completionTime(), lastErrorAt: null, lastErrorStage: null };
+    writeBackupState(directory, state);
+    return restored;
+  } catch (error) {
+    if (published) {
+      writeBackupState(directory, { ...state, lastErrorAt: completionTime(), lastErrorStage: "restore" });
+    }
+    throw managed ? error : asBackupError("restore", error);
+  }
+}
+
 export async function runManagedMaintenance(
   request: MaintenanceRequest,
   config: BackupConfig,
@@ -916,35 +894,9 @@ export async function runManagedMaintenance(
       result.safety_backup_name = safety.name;
       preserveRestoreSafetyBackup(config.backupDirectory, safety.name);
       signal.throwIfAborted();
-      let state = pendingRecoveryPoint(config, selected, startedAt, {
-        stage: "restore",
-        verifiedAt: startedAt,
-        retainedCount: countBackupFiles(config.backupDirectory),
-      });
-      let statePublished = false;
-      try {
-        progress("RESTORING", "正在恢复所选备份");
-        // 已有已验证且保留的安全副本。
-        restoreLocalBackup(config, selected.name, selected.sha256, selected.instanceId, Date.now(), false, {
-          preserveCurrentDatabase: false,
-          onBeforePublish: () => {
-            writeBackupState(config.backupDirectory, state);
-            statePublished = true;
-            // A restore can publish the replacement and then fail while releasing its locks.
-            // Require session revocation on reopening once replacement begins.
-            result.requires_login = true;
-          },
-        });
-        result.backup_name = selected.name;
-        state = { ...state, lastSuccessAt: Date.now(), lastErrorAt: null, lastErrorStage: null };
-        writeBackupState(config.backupDirectory, state);
-        return result;
-      } catch (error) {
-        if (statePublished) {
-          writeBackupState(config.backupDirectory, { ...state, lastErrorAt: Date.now(), lastErrorStage: "restore" });
-        }
-        throw error;
-      }
+      progress("RESTORING", "正在恢复所选备份");
+      publishRestore(config, selected, startedAt, { kind: "managed", result });
+      return result;
     });
   } catch (error) {
     throw Object.assign(new Error("恢复失败", { cause: error }), { result });
@@ -955,44 +907,49 @@ async function deleteTrackedBackup(
   config: BackupConfig,
   name: string,
   expectedSha256: string,
-  operations: BackupOperations = defaultBackupOperations,
 ): Promise<LocalBackupArtifact> {
   return withBackupLock(config, "delete-backup-file", undefined, () => {
     const state = readBackupState(config.backupDirectory);
-    const artifacts = operations.listArtifacts(config.backupDirectory, Date.now());
+    const artifacts = listLocalBackupArtifacts(config.backupDirectory, Date.now());
     const selected = artifacts.find(artifact => artifact.name === name);
     if (!selected) throw new Error("备份文件已不存在，请刷新列表。");
     if (selected.sha256 !== expectedSha256) throw new Error("备份校验值已变化，请刷新列表后重试。");
     const remaining = artifacts.filter(artifact => artifact.name !== name);
-    const retentionCleared =
-      state.lastErrorStage === "retention" &&
-      state.instanceId !== null &&
-      remaining.every(artifact => artifact.status === "verified" && artifact.instanceId === state.instanceId);
-    const clearedError = retentionCleared
-      ? { lastErrorAt: null, lastErrorStage: null as BackupState["lastErrorStage"] }
+    const sameInstance = (item: LocalBackupArtifact) => item.status === "verified" && item.instanceId === state.instanceId;
+    const cleared = state.lastErrorStage === "retention" && state.instanceId !== null && remaining.every(sameInstance);
+    const error = cleared
+      ? { lastErrorAt: null, lastErrorStage: null }
       : { lastErrorAt: state.lastErrorAt, lastErrorStage: state.lastErrorStage };
+    const withoutBackup: BackupState = {
+      ...emptyBackupState,
+      intervalMilliseconds: config.intervalMilliseconds,
+      keepCount: config.keepCount,
+      lastAttemptAt: state.lastAttemptAt,
+      ...error,
+      backupRequired: true,
+    };
     if (state.backupName === name) {
-      const replacement = remaining.find(artifact => artifact.status === "verified" && artifact.instanceId === state.instanceId);
-      // Change the pointer before unlinking so an interrupted deletion cannot leave it dangling.
-      const next: BackupState = replacement ? {
-        ...state, ...clearedError, backupName: replacement.name, backupSha256: replacement.sha256, backupSizeBytes: replacement.sizeBytes,
-        instanceId: replacement.instanceId, schemaVersion: replacement.schemaVersion,
-        lastSuccessAt: Date.parse(replacement.createdAt), retainedCount: remaining.length, backupRequired: true,
-      } : {
-        ...emptyBackupState, intervalMilliseconds: config.intervalMilliseconds, keepCount: config.keepCount,
-        lastAttemptAt: state.lastAttemptAt, ...clearedError, backupRequired: true,
-      };
-      writeBackupState(config.backupDirectory, next);
+      // Move the pointer before unlinking so a crash cannot leave it dangling.
+      const replacement = remaining.find(sameInstance);
+      writeBackupState(config.backupDirectory, replacement ? {
+        ...state,
+        ...error,
+        backupName: replacement.name,
+        backupSha256: replacement.sha256,
+        backupSizeBytes: replacement.sizeBytes,
+        instanceId: replacement.instanceId,
+        schemaVersion: replacement.schemaVersion,
+        lastSuccessAt: Date.parse(replacement.createdAt),
+        retainedCount: remaining.length,
+        backupRequired: true,
+      } : withoutBackup);
     }
-    const deleted = operations.deleteArtifact(config.backupDirectory, name, expectedSha256);
+
+    const deleted = deleteLocalBackupArtifact(config.backupDirectory, name, expectedSha256);
     if (state.backupName !== name && state.backupName !== null) {
-      const next: BackupState = remaining.length > 0
-        ? { ...state, ...clearedError, retainedCount: remaining.length }
-        : {
-            ...emptyBackupState, intervalMilliseconds: config.intervalMilliseconds, keepCount: config.keepCount,
-            lastAttemptAt: state.lastAttemptAt, ...clearedError, backupRequired: true,
-          };
-      writeBackupState(config.backupDirectory, next);
+      writeBackupState(config.backupDirectory, remaining.length
+        ? { ...state, ...error, retainedCount: remaining.length }
+        : withoutBackup);
     }
     return deleted;
   });
