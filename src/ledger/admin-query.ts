@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
 import { ALIPAY_ACCOUNT_GENERATION_PREFIX } from "../alipay-accounts/model.ts";
@@ -8,6 +8,7 @@ import { providerEndpoint, type ProviderEnvironment } from "../settings/model.ts
 import { CreatedDateError } from "../shared/created-dates.ts";
 import { ListQueryError, normalizeKeyword } from "../shared/list-query.ts";
 import {
+  LEDGER_ENTRY_STATES,
   parseAmountCents,
   parseDirection,
   parseOccurredAtWithPrecision,
@@ -141,9 +142,6 @@ export interface AdminLedgerPage {
 
 export type AdminLedgerDatabase = Pick<AppDatabase, "read">;
 
-const STATES: readonly LedgerEntryState[] = [
-  "UNALLOCATED", "CANDIDATE", "ALLOCATED", "CONFLICT", "ISOLATED", "IGNORED",
-];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const FACT_KEYS = [
   "amount_cents", "occurred_at", "occurred_at_precision_milliseconds",
@@ -199,6 +197,33 @@ interface GroupRow {
   conflicts_json: string;
 }
 
+function groupsByAccount(query: AdminLedgerQuery) {
+  return query.environment === null || query.alipayAccountId !== undefined;
+}
+
+export function validLedgerPosition(query: AdminLedgerQuery, value: unknown, key: unknown): boolean {
+  const nullable = (query.sortBy ?? "occurred_at") !== "occurred_at";
+  return (value === null ? nullable : typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+    && typeof key === "string" && key.length > 0 && key.length <= (groupsByAccount(query) ? 2048 : 256)
+    && !key.includes("\0") && key.isWellFormed();
+}
+
+// Rebuild the SQL from current filters and identity links on every call. Retain
+// only the last compiled page and detail on each connection, never their rows.
+function lastStatement() {
+  const previous = new WeakMap<DatabaseSync, StatementSync>();
+  return (db: DatabaseSync, sql: string) => {
+    const cached = previous.get(db);
+    if (cached?.sourceSQL === sql) return cached;
+    const statement = db.prepare(sql);
+    previous.set(db, statement);
+    return statement;
+  };
+}
+
+const pageStatement = lastStatement();
+const detailStatement = lastStatement();
+
 /** One SELECT captures the source facts, decisions and conflicts in one read snapshot. */
 export function readAdminLedgerPage(
   database: AdminLedgerDatabase,
@@ -208,8 +233,8 @@ export function readAdminLedgerPage(
   const { limit, sortBy, includeDuplicateVariants } = normalized;
   const rows = database.read(db => {
     if (includeDuplicateVariants) registerDuplicateFacts(db);
-    const statement = groupedQuery(db, normalized, limit + 1, query.environment === null || query.alipayAccountId !== undefined);
-    return db.prepare(statement.sql).all(...statement.parameters);
+    const { sql, parameters } = groupedQuery(db, normalized, limit + 1, groupsByAccount(query));
+    return pageStatement(db, sql).all(...parameters);
   }) as unknown as GroupRow[];
   const selected = rows.slice(0, limit);
   const last = selected.at(-1);
@@ -238,7 +263,7 @@ export function readAdminLedgerDetail(
       sortBy: "occurred_at", cursor: null, includeDuplicateVariants: false, groupWhere: [], groupParameters: [],
       includeMatchMetrics: false,
     }, 1, accounts);
-    const row = db.prepare(statement.sql).get(...statement.parameters) as unknown as GroupRow | undefined;
+    const row = detailStatement(db, statement.sql).get(...statement.parameters) as unknown as GroupRow | undefined;
     if (!row) return null;
     const { summary, sources, matches, conflicts } = summarize(row, environment);
     return { ...summary, sources, matches, conflicts };
@@ -299,7 +324,7 @@ function normalizeQuery(query: AdminLedgerQuery) {
     where.push("entry.direction = ?"); parameters.push(query.direction);
   }
   if (query.state !== undefined) {
-    if (!STATES.includes(query.state)) throw new ListQueryError("流水状态无效");
+    if (!LEDGER_ENTRY_STATES.includes(query.state)) throw new ListQueryError("流水状态无效");
     where.push("entry.state = ?"); parameters.push(query.state);
   }
   for (const [value, compare] of [[query.minAmountCents, ">="], [query.maxAmountCents, "<="]] as const) {
@@ -332,12 +357,8 @@ function normalizeQuery(query: AdminLedgerQuery) {
   }
   const cursor = query.cursor ?? null;
   const cursorValue = cursor && ("sort_value" in cursor ? cursor.sort_value : cursor.occurred_at_ms);
-  if (cursor && ((cursorValue !== null && (!Number.isSafeInteger(cursorValue) || cursorValue === undefined || cursorValue < 0)) ||
-    (sortBy === "occurred_at" && cursorValue === null) ||
-    (sortBy !== "occurred_at" && !("sort_value" in cursor)) ||
-    typeof cursor.external_event_id !== "string" || cursor.external_event_id.length < 1 ||
-    cursor.external_event_id.length > (query.environment === null || query.alipayAccountId !== undefined ? 2048 : 256) || cursor.external_event_id.includes("\0") ||
-    !cursor.external_event_id.isWellFormed())) {
+  if (cursor && ((sortBy !== "occurred_at" && !("sort_value" in cursor))
+    || !validLedgerPosition(query, cursorValue, cursor.external_event_id))) {
     throw new ListQueryError("流水分页游标无效");
   }
   const includeDuplicateVariants = !!keyword || query.direction !== undefined || sortBy === "amount_cents" ||
@@ -617,7 +638,7 @@ function summarize(row: GroupRow, environment: ProviderEnvironment | null) {
   const summary: AdminLedgerSummary = {
     ...facts, ledger_entry_id: sources[0]!.ledger_entry_id, external_event_id: sources[0]!.external_event_id,
     alipay_account_id: sources[0]!.alipay_account_id, alipay_account_name: sources[0]!.alipay_account_name,
-    environment: sources[0]!.environment, states: STATES.filter(state => sources.some(source => source.state === state)),
+    environment: sources[0]!.environment, states: LEDGER_ENTRY_STATES.filter(state => sources.some(source => source.state === state)),
     source_record_count: sources.length, content_consistent: contentConsistent,
     has_conflicts: !contentConsistent || conflicts.length > 0 || active.length > 1,
     active_match_count: active.length, active_match: active.length === 1 ? active[0]! : null,

@@ -15,13 +15,10 @@ export const LEDGER_MAX_RAW_PAGE_BYTES = 2 * 1024 * 1024;
 export const LEDGER_MAX_RAW_EVENT_BYTES = 512 * 1024;
 
 export type LedgerDirection = "CREDIT" | "DEBIT";
-export type LedgerEntryState =
-  | "UNALLOCATED"
-  | "CANDIDATE"
-  | "ALLOCATED"
-  | "CONFLICT"
-  | "ISOLATED"
-  | "IGNORED";
+export const LEDGER_ENTRY_STATES = [
+  "UNALLOCATED", "CANDIDATE", "ALLOCATED", "CONFLICT", "ISOLATED", "IGNORED",
+] as const;
+export type LedgerEntryState = typeof LEDGER_ENTRY_STATES[number];
 export type IngestRunStatus = "RUNNING" | "COMPLETED" | "PARTIAL" | "FAILED";
 export type IngestScanKind = "NORMAL" | "COMPENSATION_10M" | "COMPENSATION_1H" | "COMPENSATION_1D";
 export type IngestScanLane = "NORMAL" | "COMPENSATION";

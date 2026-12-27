@@ -1740,10 +1740,9 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   );
 
   app.get("/api/admin/v1/ledger/entries", adminSession, (context) => {
-    const environment = null;
-    const query = readAdminLedgerPageQuery(new URL(context.req.url).searchParams, environment);
-    const page = readAdminLedgerPage(dependencies.database, { ...query, environment });
-    return context.json({ data: page.items, page: { next_cursor: encodeAdminLedgerCursor(page.next_cursor, query) }, environment });
+    const query = readAdminLedgerPageQuery(new URL(context.req.url).searchParams, null);
+    const page = readAdminLedgerPage(dependencies.database, query);
+    return context.json({ data: page.items, page: { next_cursor: encodeAdminLedgerCursor(page.next_cursor, query) }, environment: query.environment });
   });
 
   app.get("/api/admin/v1/ledger/entries/:ledgerEntryId", adminSession, (context) => {

@@ -1,17 +1,17 @@
 import { cursorFingerprint, decodeCursorParts, encodeCursorParts } from "./list-cursor.ts";
 import type { AppDatabase } from "../database/database.ts";
+import { statementFor } from "../database/statement.ts";
 import {
-  ADMIN_LEDGER_SORT_FIELDS, type AdminLedgerAssociationStatus, type AdminLedgerCursor,
+  ADMIN_LEDGER_SORT_FIELDS, validLedgerPosition, type AdminLedgerAssociationStatus, type AdminLedgerCursor,
   type AdminLedgerQuery, type AdminLedgerSort,
 } from "../ledger/admin-query.ts";
-import type { LedgerDirection, LedgerEntryState } from "../ledger/model.ts";
+import { LEDGER_ENTRY_STATES, type LedgerEntryState } from "../ledger/model.ts";
 import { providerEndpoint, type ProviderEnvironment } from "../settings/model.ts";
 import { createdDateRange, CreatedDateError } from "../shared/created-dates.ts";
 import { ListQueryError, normalizeKeyword } from "../shared/list-query.ts";
 
 type ReadDatabase = Pick<AppDatabase, "read">;
-export interface AdminLedgerPageQuery extends Omit<AdminLedgerQuery, "environment"> {
-  readonly environment: ProviderEnvironment | null;
+export interface AdminLedgerPageQuery extends AdminLedgerQuery {
   readonly q: string;
   readonly sortBy: AdminLedgerSort;
   readonly sortOrder: "asc" | "desc";
@@ -24,46 +24,35 @@ const QUERY_KEYS = new Set([
   "association_status", "has_reversals", "associated_from", "associated_to",
   "alipay_account_id",
 ]);
-const STATES: readonly LedgerEntryState[] = [
-  "UNALLOCATED", "CANDIDATE", "ALLOCATED", "CONFLICT", "ISOLATED", "IGNORED",
-];
 const CURSOR_PREFIX = "perpay:admin-ledger:v1";
 const EXTENDED_CURSOR_PREFIX = "perpay:admin-ledger:v2";
 
-function endpointEnvironment(endpoint: unknown): ProviderEnvironment | null {
+const sourceEndpoint = statementFor(`
+  SELECT binding.provider_endpoint FROM ledger_entries AS entry
+  JOIN provider_account_bindings AS binding USING (provider_account_key)
+  WHERE entry.ledger_entry_id = ?`);
+
+/** Detail lookup follows the real source identity, independent of current settings. */
+export function adminLedgerEntryEnvironment(database: ReadDatabase, ledgerEntryId: string): ProviderEnvironment | null {
+  const endpoint = database.read(db => sourceEndpoint(db).get(ledgerEntryId)?.provider_endpoint);
   if (endpoint === providerEndpoint("PRODUCTION")) return "PRODUCTION";
   if (endpoint === providerEndpoint("SANDBOX")) return "SANDBOX";
   return null;
 }
 
-/** Detail lookup follows the real source identity, independent of current settings. */
-export function adminLedgerEntryEnvironment(database: ReadDatabase, ledgerEntryId: string): ProviderEnvironment | null {
-  return database.read(db => endpointEnvironment(db.prepare(`
-    SELECT binding.provider_endpoint FROM ledger_entries AS entry
-    JOIN provider_account_bindings AS binding USING (provider_account_key)
-    WHERE entry.ledger_entry_id = ?`).get(ledgerEntryId)?.provider_endpoint));
-}
+const hasAccounts = statementFor("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'alipay_accounts'");
+const historicalAccount = statementFor(`
+  SELECT generation.account_id AS alipay_account_id, account.name AS alipay_account_name
+    FROM ledger_entries AS entry
+    LEFT JOIN alipay_account_generations AS generation USING (provider_account_key)
+    LEFT JOIN alipay_accounts AS account ON account.account_id = generation.account_id
+   WHERE entry.ledger_entry_id = ?`);
 
 /** Resolve this raw entry's historical account generation, including retained tombstones. */
-export function adminLedgerEntryAccount(database: ReadDatabase, ledgerEntryId: string): {
-  readonly alipay_account_id: string | null;
-  readonly alipay_account_name: string | null;
-} {
-  return database.read(db => {
-    const unknownAccount = { alipay_account_id: null, alipay_account_name: null };
-    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'alipay_accounts'").get()) {
-      return unknownAccount;
-    }
-    const row = db.prepare(`
-      SELECT generation.account_id AS alipay_account_id, account.name AS alipay_account_name
-        FROM ledger_entries AS entry
-        LEFT JOIN alipay_account_generations AS generation ON generation.provider_account_key = entry.provider_account_key
-        LEFT JOIN alipay_accounts AS account ON account.account_id = generation.account_id
-       WHERE entry.ledger_entry_id = ?`).get(ledgerEntryId) as {
-         alipay_account_id: string | null; alipay_account_name: string | null;
-       } | undefined;
-    return row ?? unknownAccount;
-  });
+export function adminLedgerEntryAccount(database: ReadDatabase, ledgerEntryId: string) {
+  const row = database.read(db => hasAccounts(db).get() ? historicalAccount(db).get(ledgerEntryId) : undefined);
+  return (row as { alipay_account_id: string | null; alipay_account_name: string | null } | undefined)
+    ?? { alipay_account_id: null, alipay_account_name: null };
 }
 
 export function readAdminLedgerPageQuery(values: URLSearchParams, environment: ProviderEnvironment | null): AdminLedgerPageQuery {
@@ -83,7 +72,7 @@ export function readAdminLedgerPageQuery(values: URLSearchParams, environment: P
   const direction = values.get("direction");
   if (direction !== null && direction !== "CREDIT" && direction !== "DEBIT") throw new ListQueryError("请选择收入或支出，或清除收支筛选");
   const state = values.get("state");
-  if (state !== null && !STATES.includes(state as LedgerEntryState)) throw new ListQueryError("PerPay 处理状态筛选无效，请重新选择");
+  if (state !== null && !LEDGER_ENTRY_STATES.includes(state as LedgerEntryState)) throw new ListQueryError("PerPay 处理状态筛选无效，请重新选择");
   const associationStatus = values.get("association_status");
   if (associationStatus !== null && !["UNMATCHED", "MATCHED", "MULTIPLE"].includes(associationStatus)) throw new ListQueryError("收款关联状态筛选无效，请重新选择");
   const hasReversals = values.get("has_reversals");
@@ -110,7 +99,7 @@ export function readAdminLedgerPageQuery(values: URLSearchParams, environment: P
   const query: AdminLedgerPageQuery = {
     ...(alipayAccountId !== null ? { alipayAccountId } : {}),
     environment, q: normalizeKeyword(values.get("q") ?? ""), sortBy: sortBy as AdminLedgerSort, sortOrder, limit: Number(limitText), cursor: null,
-    ...(direction !== null ? { direction: direction as LedgerDirection } : {}),
+    ...(direction !== null ? { direction } : {}),
     ...(state !== null ? { state: state as LedgerEntryState } : {}),
     ...(associationStatus !== null ? { associationStatus: associationStatus as AdminLedgerAssociationStatus } : {}),
     ...(hasReversals !== null ? { hasReversals: hasReversals === "true" } : {}),
@@ -119,7 +108,8 @@ export function readAdminLedgerPageQuery(values: URLSearchParams, environment: P
     ...(minAmountCents !== undefined ? { minAmountCents } : {}),
     ...(maxAmountCents !== undefined ? { maxAmountCents } : {}),
   };
-  return { ...query, cursor: values.has("cursor") ? decodeAdminLedgerCursor(values.get("cursor")!, query) : null };
+  const cursor = values.get("cursor");
+  return cursor === null ? query : { ...query, cursor: decodeAdminLedgerCursor(cursor, query) };
 }
 
 function fingerprint(query: AdminLedgerPageQuery, legacy = false): string {
@@ -152,10 +142,8 @@ function decodeAdminLedgerCursor(value: string, query: AdminLedgerPageQuery): Ad
   const parts = decodeCursorParts(value, 4096, invalid);
   if (!Array.isArray(parts) || parts.length !== 4) throw invalid();
   const legacy = parts[0] === CURSOR_PREFIX;
-  if ((legacy ? !legacyQuery(query) : parts[0] !== EXTENDED_CURSOR_PREFIX) || parts[1] !== fingerprint(query, legacy) ||
-      (parts[2] !== null && (!Number.isSafeInteger(parts[2]) || parts[2] < 0)) ||
-      (query.sortBy === "occurred_at" && parts[2] === null) || typeof parts[3] !== "string" ||
-      parts[3].length < 1 || parts[3].length > (query.environment === null || query.alipayAccountId !== undefined ? 2048 : 256) || parts[3].includes("\0") || !parts[3].isWellFormed()) throw invalid();
+  if ((legacy ? !legacyQuery(query) : parts[0] !== EXTENDED_CURSOR_PREFIX) ||
+      parts[1] !== fingerprint(query, legacy) || !validLedgerPosition(query, parts[2], parts[3])) throw invalid();
   return query.sortBy === "occurred_at"
     ? { occurred_at_ms: parts[2], external_event_id: parts[3] }
     : { sort_value: parts[2], external_event_id: parts[3] };
