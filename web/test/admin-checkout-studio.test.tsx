@@ -349,6 +349,33 @@ describe("CheckoutStudio 1:1 workbench", () => {
     expect(screen.getByRole("tab", { name: "内容" })).toHaveAttribute("aria-selected", "true");
   });
 
+  it("uses the release position for both a quick drop and a last-moment cancellation", () => {
+    const onReorder = vi.fn();
+    render(
+      <StudioBlockComposer
+        title="区块排序"
+        items={["A", "B", "C"].map((id) => ({ id, label: id }))}
+        onReorder={onReorder}
+      />,
+    );
+    const list = screen.getByRole("list", { name: "区块排序" });
+    vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 120));
+    screen.getAllByRole("listitem").forEach((row, index) => {
+      vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, index * 40, 200, 40));
+    });
+    const handle = screen.getByRole("button", { name: /调整「A」顺序/ });
+    const point = { pointerId: 7, button: 0, clientX: 10, clientY: 10 };
+    fireEvent.pointerDown(handle, point);
+    fireEvent.pointerMove(handle, { ...point, clientY: 115 });
+    fireEvent.pointerUp(handle, { ...point, clientX: 300, clientY: 115 });
+    expect(onReorder).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent("已取消拖拽排序");
+
+    fireEvent.pointerDown(handle, point);
+    fireEvent.pointerUp(handle, { ...point, clientY: 115 });
+    expect(onReorder).toHaveBeenCalledExactlyOnceWith(["B", "C", "A"]);
+  });
+
   it("supports keyboard reordering in StudioBlockComposer without losing focus at boundaries", () => {
     const onReorder = vi.fn();
     render(

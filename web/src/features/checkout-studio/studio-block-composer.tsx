@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -14,6 +14,26 @@ export interface BlockComposerItem<T extends string> {
   readonly label: string;
   readonly visible?: boolean;
   readonly onToggleVisible?: () => void;
+}
+
+function moveBlock<T>(items: readonly T[], from: number, to: number): T[] {
+  const next = [...items];
+  if (from === to || from < 0 || from >= next.length || to < 0 || to >= next.length) return next;
+  next.splice(from, 1);
+  next.splice(to, 0, items[from]!);
+  return next;
+}
+
+// A null destination cancels a horizontal drag outside the list's tolerance.
+function dropSlot(list: HTMLElement, from: number, { clientX, clientY }: PointerEvent) {
+  const { width, left, right } = list.getBoundingClientRect();
+  if (width > 0 && (clientX < left - 56 || clientX > right + 56)) return null;
+  const rows = list.querySelectorAll<HTMLElement>("[data-block-row]");
+  for (let i = 0; i < rows.length; i++) {
+    const rect = rows[i]!.getBoundingClientRect();
+    if (clientY < rect.top + rect.height / 2) return i > from ? i - 1 : i;
+  }
+  return rows.length - 1;
 }
 
 /**
@@ -36,16 +56,14 @@ export function StudioBlockComposer<T extends string>({
   onReorder: (nextOrder: T[]) => void;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
-  const activePointerIdRef = useRef<number | null>(null);
-  const captureElRef = useRef<HTMLElement | null>(null);
-  const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
-  const [dropIndex, setDropIndex] = useState<number | null>(null);
-  const [outOfBounds, setOutOfBounds] = useState(false);
+  const pointer = useRef<{ id: number; handle: HTMLElement; from: number } | null>(null);
+  const [drag, setDrag] = useState<{ from: number; to: number | null } | null>(null);
   const [announcement, setAnnouncement] = useState<{ readonly seq: number; readonly text: string }>({
     seq: 0,
     text: "",
   });
 
+  const isDragging = drag !== null;
   const ids = items.map((item) => item.id);
   const itemsSignature = ids.join(",");
 
@@ -53,112 +71,76 @@ export function StudioBlockComposer<T extends string>({
     setAnnouncement((prev) => ({ seq: prev.seq + 1, text }));
   }, []);
 
-  const clearDrag = useCallback(() => {
-    const pointerId = activePointerIdRef.current;
-    const captureEl = captureElRef.current;
-    activePointerIdRef.current = null;
-    captureElRef.current = null;
-    if (pointerId !== null && captureEl && typeof captureEl.releasePointerCapture === "function") {
-      try {
-        if (captureEl.hasPointerCapture?.(pointerId)) {
-          captureEl.releasePointerCapture(pointerId);
-        }
-      } catch {
-        // Ignore release errors when capture was already revoked.
-      }
+  const endDrag = useCallback((cancelled = false) => {
+    const active = pointer.current;
+    if (!active) return;
+    pointer.current = null;
+    setDrag(null);
+    if (cancelled) announce("已取消拖拽排序");
+    try {
+      if (active.handle.hasPointerCapture?.(active.id)) active.handle.releasePointerCapture(active.id);
+    } catch {
+      // The pointer may already be gone.
     }
-    setDraggingIndex(null);
-    setDropIndex(null);
-    setOutOfBounds(false);
-  }, []);
+  }, [announce]);
 
-  // Reset drag cleanly if disabled toggles or item list changes mid-drag.
-  useEffect(() => {
-    if (disabled && draggingIndex !== null) {
-      clearDrag();
-    }
-  }, [disabled, draggingIndex, clearDrag]);
+  // A stale source index must never reorder a replacement list.
+  useLayoutEffect(() => endDrag(), [disabled, itemsSignature, endDrag]);
 
   useEffect(() => {
-    if (draggingIndex !== null) {
-      clearDrag();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [itemsSignature]);
-
-  // Global Escape cancels drag even on Safari/macOS where buttons don't focus on pointerdown.
-  useEffect(() => {
-    if (draggingIndex === null) return;
+    if (!isDragging) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        clearDrag();
-        announce("已取消拖拽排序");
+        endDrag(true);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [draggingIndex, clearDrag, announce]);
+  }, [isDragging, endDrag]);
 
   const commitMove = (fromIndex: number, toIndex: number, focusTarget?: "up" | "down" | "handle") => {
-    if (fromIndex === toIndex || toIndex < 0 || toIndex >= ids.length) return;
-    const movedId = ids[fromIndex]!;
-    const label = items[fromIndex]?.label ?? "";
-    const next = [...ids];
-    const [moved] = next.splice(fromIndex, 1);
-    next.splice(toIndex, 0, moved!);
+    const movedItem = items[fromIndex];
+    if (!movedItem || fromIndex === toIndex || toIndex < 0 || toIndex >= items.length) return;
+    const next = moveBlock(ids, fromIndex, toIndex);
     onReorder(next);
-    announce(`已将「${label}」移动到第 ${toIndex + 1} 位`);
+    announce(`已将「${movedItem.label}」移动到第 ${toIndex + 1} 位`);
 
     if (focusTarget) {
       window.requestAnimationFrame(() => {
-        const row = listRef.current?.querySelector<HTMLElement>(`[data-block-row="${movedId}"]`);
+        const row = listRef.current?.querySelector<HTMLElement>(`[data-block-row="${movedItem.id}"]`);
         if (!row) return;
-        const selector =
-          focusTarget === "handle"
-            ? "[data-block-handle]"
-            : focusTarget === "up"
-              ? toIndex === 0
-                ? "[data-block-down]"
-                : "[data-block-up]"
-              : toIndex === next.length - 1
-                ? "[data-block-up]"
-                : "[data-block-down]";
-        row.querySelector<HTMLElement>(selector)?.focus();
+        const nextFocus =
+          focusTarget === "up" && toIndex === 0
+            ? "down"
+            : focusTarget === "down" && toIndex === next.length - 1
+              ? "up"
+              : focusTarget;
+        row.querySelector<HTMLElement>(`[data-block-${nextFocus}]`)?.focus();
       });
     }
   };
 
-  const computeDropSlot = (
-    clientX: number,
-    clientY: number,
-    sourceIndex: number,
-  ): { readonly slot: number; readonly outside: boolean } => {
-    const container = listRef.current;
-    if (!container) return { slot: sourceIndex, outside: false };
-    const listRect = container.getBoundingClientRect();
-    const toleranceX = 56;
-    if (
-      listRect.width > 0 &&
-      (clientX < listRect.left - toleranceX || clientX > listRect.right + toleranceX)
-    ) {
-      return { slot: sourceIndex, outside: true };
-    }
-    const rows = Array.from(container.querySelectorAll<HTMLElement>("[data-block-row]"));
-    for (let i = 0; i < rows.length; i += 1) {
-      const rect = rows[i]!.getBoundingClientRect();
-      const midpoint = rect.top + rect.height / 2;
-      if (clientY < midpoint) {
-        return { slot: i > sourceIndex ? i - 1 : i, outside: false };
-      }
-    }
-    return { slot: rows.length - 1, outside: false };
-  };
+  function handlePointerMove(event: PointerEvent<HTMLButtonElement>) {
+    const active = pointer.current;
+    if (!active || active.id !== event.pointerId || !listRef.current) return;
+    const to = dropSlot(listRef.current, active.from, event);
+    setDrag((prev) => prev && prev.to !== to ? { from: active.from, to } : prev);
+  }
+
+  function handlePointerUp(event: PointerEvent<HTMLButtonElement>) {
+    const active = pointer.current;
+    if (!active || active.id !== event.pointerId || !listRef.current) return;
+    // The final move may still be waiting for a render when the pointer is released.
+    const to = dropSlot(listRef.current, active.from, event);
+    endDrag(to === null);
+    if (to !== null) commitMove(active.from, to);
+  }
 
   return (
     <div
       className="flex flex-col gap-1.5"
-      data-studio-dragging={draggingIndex !== null ? "true" : undefined}
+      data-studio-dragging={isDragging ? "true" : undefined}
     >
       <div className="flex items-center justify-between">
         <span className="text-[11px] font-medium text-muted-foreground">{title}</span>
@@ -171,30 +153,24 @@ export function StudioBlockComposer<T extends string>({
         className="relative flex flex-col gap-1.5"
       >
         {items.map((item, index) => {
-          const isDragging = draggingIndex === index;
-          const showBefore =
-            !outOfBounds &&
-            draggingIndex !== null &&
-            dropIndex === index &&
-            dropIndex < draggingIndex;
-          const showAfter =
-            !outOfBounds &&
-            draggingIndex !== null &&
-            dropIndex === index &&
-            dropIndex > draggingIndex;
+          const hidden = item.visible === false;
+          const dropPosition =
+            drag?.to === index && drag.from !== index
+              ? drag.to < drag.from
+                ? "before"
+                : "after"
+              : undefined;
 
           return (
             <div
               key={item.id}
               role="listitem"
               data-block-row={item.id}
-              data-dragging={isDragging ? "true" : undefined}
-              data-drop-position={
-                showBefore ? "before" : showAfter ? "after" : undefined
-              }
+              data-dragging={drag?.from === index ? "true" : undefined}
+              data-drop-position={dropPosition}
               className={cn(
                 "studio-block-row flex items-center justify-between gap-1.5 rounded-lg border border-border bg-card px-2 py-1.5 text-xs",
-                item.visible === false && "opacity-55",
+                hidden && "opacity-55",
               )}
             >
               <div className="flex min-w-0 items-center gap-1.5">
@@ -217,54 +193,23 @@ export function StudioBlockComposer<T extends string>({
                     }
                   }}
                   onPointerDown={(event) => {
-                    if (disabled || event.button !== 0 || activePointerIdRef.current !== null) {
-                      return;
-                    }
-                    activePointerIdRef.current = event.pointerId;
-                    captureElRef.current = event.currentTarget;
+                    if (disabled || event.button !== 0 || pointer.current) return;
+                    const { currentTarget: handle, pointerId: id } = event;
+                    pointer.current = { id, handle, from: index };
                     try {
-                      event.currentTarget.setPointerCapture?.(event.pointerId);
+                      handle.setPointerCapture?.(id);
                     } catch {
-                      // Synthetic/JSDOM pointer events may not support capture.
+                      // Synthetic pointer events may not support capture.
                     }
-                    setDraggingIndex(index);
-                    setDropIndex(index);
-                    setOutOfBounds(false);
+                    setDrag({ from: index, to: index });
                   }}
-                  onPointerMove={(event) => {
-                    if (
-                      activePointerIdRef.current !== event.pointerId ||
-                      draggingIndex === null
-                    ) {
-                      return;
-                    }
-                    const next = computeDropSlot(event.clientX, event.clientY, draggingIndex);
-                    setDropIndex(next.slot);
-                    setOutOfBounds(next.outside);
-                  }}
-                  onPointerUp={(event) => {
-                    if (activePointerIdRef.current !== event.pointerId) return;
-                    if (
-                      !outOfBounds &&
-                      draggingIndex !== null &&
-                      dropIndex !== null &&
-                      dropIndex !== draggingIndex
-                    ) {
-                      commitMove(draggingIndex, dropIndex);
-                    } else if (outOfBounds) {
-                      announce("已取消拖拽排序");
-                    }
-                    clearDrag();
-                  }}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
                   onPointerCancel={(event) => {
-                    if (activePointerIdRef.current !== event.pointerId) return;
-                    clearDrag();
-                    announce("已取消拖拽排序");
+                    if (pointer.current?.id === event.pointerId) endDrag(true);
                   }}
-                  onLostPointerCapture={() => {
-                    if (activePointerIdRef.current !== null) {
-                      clearDrag();
-                    }
+                  onLostPointerCapture={(event) => {
+                    if (pointer.current?.id === event.pointerId) endDrag();
                   }}
                 >
                   <GripVerticalIcon className="size-3.5" aria-hidden="true" />
@@ -279,16 +224,12 @@ export function StudioBlockComposer<T extends string>({
                     variant="ghost"
                     size="icon-xs"
                     disabled={disabled}
-                    aria-label={
-                      item.visible === false
-                        ? `显示${item.label}`
-                        : `隐藏${item.label}`
-                    }
-                    title={item.visible === false ? "点击显示" : "点击隐藏"}
+                    aria-label={hidden ? `显示${item.label}` : `隐藏${item.label}`}
+                    title={hidden ? "点击显示" : "点击隐藏"}
                     onClick={item.onToggleVisible}
                     className="size-6 text-muted-foreground hover:text-foreground"
                   >
-                    {item.visible === false ? (
+                    {hidden ? (
                       <EyeOffIcon className="size-3" aria-hidden="true" />
                     ) : (
                       <EyeIcon className="size-3" aria-hidden="true" />
