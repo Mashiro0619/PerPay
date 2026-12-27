@@ -523,6 +523,28 @@ test.describe("admin core flows & visual verification", () => {
   });
 });
 
+test("a new site keeps edits made only to its order policy until they are reverted", async ({ page, manifest }) => {
+  await login(page, manifest);
+  const url = manifest.origin + "/admin/sites/new";
+  await showEditableControls(page, url);
+  await page.goto(url);
+  const form = page.locator("main form");
+  await form.getByRole("button", { name: "自定义设置" }).click();
+  const ttl = form.locator("#op-ttl");
+  const initial = await ttl.inputValue();
+  const changed = initial === "17" ? "16" : "17";
+  await ttl.fill(changed);
+  const cancel = form.getByText("取消", { exact: true });
+  await cancel.click();
+  const dialog = page.getByRole("alertdialog", { name: "放弃未保存的更改？" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "留在当前页" }).click();
+  await expect(ttl).toHaveValue(changed);
+  await ttl.fill(initial);
+  await cancel.click();
+  await expect(page).toHaveURL(manifest.origin + "/admin/sites");
+});
+
 test("a settings conflict keeps the edited draft until the administrator discards it", async ({ page, manifest }) => {
   await login(page, manifest);
   const url = manifest.origin + "/admin/settings/display";

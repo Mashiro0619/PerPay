@@ -1,5 +1,5 @@
 import { validatePublicHttpsOrigin } from "../../../src/shared/webhook-origin";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
 import { PlusIcon } from "lucide-react";
@@ -56,6 +56,13 @@ function validateClientId(raw: string): string | null {
   return null;
 }
 
+function changed(current: unknown, initial: unknown) {
+  return current !== initial && JSON.stringify(current) !== JSON.stringify(initial);
+}
+
+const INITIAL_TEXT = { name: "", clientId: "", notificationOrigin: "", returnOrigin: "" };
+type TextField = keyof typeof INITIAL_TEXT;
+
 export function SiteCreatePage() {
   const navigate = useNavigate();
   const { demoReadOnly } = useAuth();
@@ -71,94 +78,106 @@ export function SiteCreatePage() {
     queryFn: ({ signal }) => result(api.listAlipayAccounts({ signal })),
   });
 
-  const [name, setName] = useState("");
-  const [clientId, setClientId] = useState("");
+  const [fields, setFields] = useState(INITIAL_TEXT);
+  const [touched, setTouched] = useState<Partial<Record<TextField, boolean>> | "all">({});
   const [accepting, setAccepting] = useState(true);
-  const [notificationOrigin, setNotificationOrigin] = useState("");
-  const [returnOrigin, setReturnOrigin] = useState("");
-  const [collection, setCollection] = useState<SiteCollection>({ mode: "FIXED", accounts: [] });
-  const [policy, setPolicy] = useState<SitePolicy | null>(() =>
-    defaultsQuery.data?.data.policy ? structuredClone(defaultsQuery.data.data.policy) : null,
-  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [touched, setTouched] = useState({
-    name: false,
-    clientId: false,
-    notificationOrigin: false,
-    returnOrigin: false,
-  });
-  const initializedAccountsRef = useRef(false);
-  const nameRef = useRef<HTMLInputElement>(null);
-  const clientIdRef = useRef<HTMLInputElement>(null);
-  const notifyOriginRef = useRef<HTMLInputElement>(null);
-  const returnOriginRef = useRef<HTMLInputElement>(null);
+  const [basePolicy, setBasePolicy] = useState<SitePolicy>();
+  const [baseCollection, setBaseCollection] = useState<SiteCollection>({ mode: "FIXED", accounts: [] });
+  const [routing, setRouting] = useState<SiteCollection>();
+  const [custom, setCustom] = useState<SitePolicy>();
 
-  const accessLost =
-    isAccessLostError(defaultsQuery.error) || isAccessLostError(accountsQuery.error);
+  const accessLost = isAccessLostError(defaultsQuery.error) || isAccessLostError(accountsQuery.error);
+  const accounts = accessLost ? [] : (accountsQuery.data?.data ?? []);
+  const disabled = demoReadOnly || submitting;
 
-  // Synchronously seed default policy when query resolves so we never flash <ErrorState> for 1 frame.
-  if (!accessLost && defaultsQuery.data?.data.policy && !policy) {
-    setPolicy(structuredClone(defaultsQuery.data.data.policy));
+  // The two queries can finish in either order. Keep their first usable defaults across refreshes.
+  if (!accessLost && !basePolicy && defaultsQuery.data?.data.policy) {
+    setBasePolicy(structuredClone(defaultsQuery.data.data.policy));
+  }
+  if (!baseCollection.accounts.length && accounts.length) {
+    const preferred = accounts.find(canCollect) ?? accounts[0]!;
+    setBaseCollection({ mode: "FIXED", accounts: [{ account_id: preferred.id, weight: 1 }] });
   }
 
-  useEffect(() => {
-    if (initializedAccountsRef.current || accessLost) return;
-    const list = accountsQuery.data?.data ?? [];
-    if (list.length > 0) {
-      initializedAccountsRef.current = true;
-      const preferred = list.find(canCollect) ?? list[0]!;
-      setCollection({ mode: "FIXED", accounts: [{ account_id: preferred.id, weight: 1 }] });
-    }
-  }, [accountsQuery.data, accessLost]);
-
-  const accounts = accessLost ? [] : (accountsQuery.data?.data ?? []);
-  const nameError = touched.name && !name.trim() ? "请填写网站名称。" : null;
-  const clientIdError = touched.clientId ? validateClientId(clientId) : null;
-  const notifyOriginError = touched.notificationOrigin
-    ? validatePublicHttpsOrigin(notificationOrigin)
-    : null;
-  const returnOriginError = touched.returnOrigin
-    ? validatePublicHttpsOrigin(returnOrigin)
-    : null;
-  const hasUnsavedDraft =
-    !submitting &&
-    Boolean(
-      name.trim() ||
-        clientId.trim() ||
-        notificationOrigin.trim() ||
-        returnOrigin.trim() ||
-        !accepting,
-    );
-  useRegisterDraft(!accessLost && hasUnsavedDraft, {
+  const collection = routing ?? baseCollection;
+  const policy = custom ?? basePolicy;
+  const dirty =
+    !accepting ||
+    Object.values(fields).some((text) => text.trim()) ||
+    changed(collection, baseCollection) ||
+    changed(policy?.orders, basePolicy?.orders) ||
+    changed(policy?.notification_delivery, basePolicy?.notification_delivery);
+  useRegisterDraft(!accessLost && !submitting && dirty, {
     message: "网站尚未保存，确定离开？",
   });
 
-  const handleSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!policy) return;
-    setError(null);
+  const { name, clientId, notificationOrigin, returnOrigin } = fields;
+  const trimmedName = name.trim();
+  const inputs = [
+    {
+      key: "name", id: "ns-name", label: "网站名称 *",
+      error: trimmedName ? null : "请填写网站名称。",
+      props: { autoFocus: true, maxLength: 40, placeholder: "例如：官网商店" },
+    },
+    {
+      key: "clientId", id: "ns-cid", label: "站点标识（可选）",
+      error: validateClientId(clientId),
+      props: { placeholder: "留空自动生成，如 shop-main", className: "font-mono" },
+    },
+    {
+      key: "notificationOrigin", id: "ns-notify-origin", label: "回调通知域名（可选）",
+      error: validatePublicHttpsOrigin(notificationOrigin),
+      props: { type: "url", placeholder: "https://shop.example.com" },
+    },
+    {
+      key: "returnOrigin", id: "ns-return-origin", label: "付款回跳域名（可选）",
+      error: validatePublicHttpsOrigin(returnOrigin),
+      props: { type: "url", placeholder: "https://shop.example.com" },
+    },
+  ] as const;
 
-    const trimmedName = name.trim();
-    const nextClientIdError = validateClientId(clientId);
-    const nextNotifyOriginError = validatePublicHttpsOrigin(notificationOrigin);
-    const nextReturnOriginError = validatePublicHttpsOrigin(returnOrigin);
-    if (!trimmedName || nextClientIdError || nextNotifyOriginError || nextReturnOriginError) {
-      setTouched({
-        name: true,
-        clientId: true,
-        notificationOrigin: true,
-        returnOrigin: true,
-      });
-      if (!trimmedName) {
-        nameRef.current?.focus();
-      } else if (nextClientIdError) {
-        clientIdRef.current?.focus();
-      } else if (nextNotifyOriginError) {
-        notifyOriginRef.current?.focus();
-      } else {
-        returnOriginRef.current?.focus();
-      }
+  function renderField({ key, id, label, error, props }: (typeof inputs)[number]) {
+    const invalid = Boolean(error && (touched === "all" || touched[key])) || undefined;
+    const description = key === "clientId" ? `${id}-desc` : undefined;
+    const describedBy = [description, invalid && `${id}-error`].filter(Boolean).join(" ") || undefined;
+    return (
+      <Field key={key} data-invalid={invalid}>
+        <FieldLabel htmlFor={id}>{label}</FieldLabel>
+        <Input
+          {...props}
+          id={id}
+          value={fields[key]}
+          disabled={disabled}
+          aria-invalid={invalid}
+          aria-describedby={describedBy}
+          onChange={(event) => setFields({ ...fields, [key]: event.target.value })}
+          onBlur={() => {
+            if (touched !== "all" && !touched[key] && (key !== "name" || fields.name)) {
+              setTouched({ ...touched, [key]: true });
+            }
+          }}
+        />
+        {description && (
+          <FieldDescription id={description}>
+            3–64 位，以英文字母或数字开头，可含点、下划线和连字符。
+          </FieldDescription>
+        )}
+        {invalid && <FieldError id={`${id}-error`}>{error}</FieldError>}
+      </Field>
+    );
+  }
+
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!policy || disabled || accessLost) return;
+    setError(null);
+    const invalid = inputs.find((field) => field.error);
+    if (invalid) {
+      setTouched("all");
+      const input = event.currentTarget.elements.namedItem(invalid.id);
+      if (input instanceof HTMLInputElement) input.focus();
       return;
     }
     if (collection.accounts.length === 0) {
@@ -188,14 +207,10 @@ export function SiteCreatePage() {
     try {
       const opId = getOpKey(payload);
       const res = await result(api.createSite({ body: { operation_id: opId, ...payload } }));
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: sitesKey }),
-        queryClient.invalidateQueries({ queryKey: statusKey }),
-        queryClient.invalidateQueries({ queryKey: ["sites-overview-page"] }),
-        queryClient.invalidateQueries({ queryKey: ["site-overview"] }),
-        queryClient.invalidateQueries({ queryKey: accountsKey }),
-        queryClient.invalidateQueries({ queryKey: ["audit-metadata"] }),
-      ]);
+      await Promise.all(
+        [sitesKey, statusKey, ["sites-overview-page"], ["site-overview"], accountsKey, ["audit-metadata"]]
+          .map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+      );
       toast.add({ title: `已创建网站「${res.data.configuration.name}」`, type: "success" });
       allowNextNavigation();
       void navigate(`${siteBasePath(res.data.client_id)}/settings/integration`, { replace: true });
@@ -217,32 +232,23 @@ export function SiteCreatePage() {
   }
 
   const initError = defaultsQuery.error ?? accountsQuery.error;
+
+  function retry() {
+    void defaultsQuery.refetch();
+    void accountsQuery.refetch();
+  }
+
   if (accessLost || !policy || !accountsQuery.data) {
     return (
       <PageShell width="md">
-        <ErrorState
-          error={initError ?? new Error("无法加载默认设置。")}
-          onRetry={() => {
-            void defaultsQuery.refetch();
-            void accountsQuery.refetch();
-          }}
-        />
+        <ErrorState error={initError ?? new Error("无法加载默认设置。")} onRetry={retry} />
       </PageShell>
     );
   }
 
   return (
     <PageShell width="md" className="pb-10">
-      {initError && (
-        <ErrorState
-          title="刷新失败"
-          error={initError}
-          onRetry={() => {
-            void defaultsQuery.refetch();
-            void accountsQuery.refetch();
-          }}
-        />
-      )}
+      {initError && <ErrorState title="刷新失败" error={initError} onRetry={retry} />}
       <form onSubmit={(e) => void handleSubmit(e)} noValidate className="flex flex-col">
         <SettingsSectionRow
           title="基本信息"
@@ -250,85 +256,11 @@ export function SiteCreatePage() {
         >
           <FieldGroup>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field data-invalid={Boolean(nameError) || undefined}>
-                <FieldLabel htmlFor="ns-name">网站名称 *</FieldLabel>
-                <Input
-                  id="ns-name"
-                  ref={nameRef}
-                  maxLength={40}
-                  value={name}
-                  disabled={demoReadOnly || submitting}
-                  aria-invalid={Boolean(nameError) || undefined}
-                  aria-describedby={nameError ? "ns-name-error" : undefined}
-                  onChange={(e) => setName(e.target.value)}
-                  onBlur={() => {
-                    if (name.length > 0) setTouched((prev) => ({ ...prev, name: true }));
-                  }}
-                  placeholder="例如：官网商店"
-                  autoFocus
-                />
-                {nameError && <FieldError id="ns-name-error">{nameError}</FieldError>}
-              </Field>
-              <Field data-invalid={Boolean(clientIdError) || undefined}>
-                <FieldLabel htmlFor="ns-cid">站点标识（可选）</FieldLabel>
-                <Input
-                  id="ns-cid"
-                  ref={clientIdRef}
-                  value={clientId}
-                  disabled={demoReadOnly || submitting}
-                  aria-invalid={Boolean(clientIdError) || undefined}
-                  aria-describedby={clientIdError ? "ns-cid-desc ns-cid-error" : "ns-cid-desc"}
-                  onChange={(e) => setClientId(e.target.value)}
-                  onBlur={() => setTouched((prev) => ({ ...prev, clientId: true }))}
-                  placeholder="留空自动生成，如 shop-main"
-                  className="font-mono"
-                />
-                <FieldDescription id="ns-cid-desc">
-                  3–64 位，以英文字母或数字开头，可含点、下划线和连字符。
-                </FieldDescription>
-                {clientIdError && <FieldError id="ns-cid-error">{clientIdError}</FieldError>}
-              </Field>
+              {inputs.slice(0, 2).map(renderField)}
             </div>
-
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field data-invalid={Boolean(notifyOriginError) || undefined}>
-                <FieldLabel htmlFor="ns-notify-origin">回调通知域名（可选）</FieldLabel>
-                <Input
-                  id="ns-notify-origin"
-                  ref={notifyOriginRef}
-                  type="url"
-                  value={notificationOrigin}
-                  disabled={demoReadOnly || submitting}
-                  aria-invalid={Boolean(notifyOriginError) || undefined}
-                  aria-describedby={notifyOriginError ? "ns-notify-origin-error" : undefined}
-                  onChange={(e) => setNotificationOrigin(e.target.value)}
-                  onBlur={() => setTouched((prev) => ({ ...prev, notificationOrigin: true }))}
-                  placeholder="https://shop.example.com"
-                />
-                {notifyOriginError && (
-                  <FieldError id="ns-notify-origin-error">{notifyOriginError}</FieldError>
-                )}
-              </Field>
-              <Field data-invalid={Boolean(returnOriginError) || undefined}>
-                <FieldLabel htmlFor="ns-return-origin">付款回跳域名（可选）</FieldLabel>
-                <Input
-                  id="ns-return-origin"
-                  ref={returnOriginRef}
-                  type="url"
-                  value={returnOrigin}
-                  disabled={demoReadOnly || submitting}
-                  aria-invalid={Boolean(returnOriginError) || undefined}
-                  aria-describedby={returnOriginError ? "ns-return-origin-error" : undefined}
-                  onChange={(e) => setReturnOrigin(e.target.value)}
-                  onBlur={() => setTouched((prev) => ({ ...prev, returnOrigin: true }))}
-                  placeholder="https://shop.example.com"
-                />
-                {returnOriginError && (
-                  <FieldError id="ns-return-origin-error">{returnOriginError}</FieldError>
-                )}
-              </Field>
+              {inputs.slice(2).map(renderField)}
             </div>
-
             <FieldDescription>
               回调默认关闭。建站后先在「接口接入」配置密钥，再到「基本信息」开启通知。
             </FieldDescription>
@@ -339,7 +271,7 @@ export function SiteCreatePage() {
               <Switch
                 id="ns-accepting"
                 checked={accepting}
-                disabled={demoReadOnly || submitting}
+                disabled={disabled}
                 onCheckedChange={(c) => setAccepting(Boolean(c))}
               />
             </Field>
@@ -350,8 +282,8 @@ export function SiteCreatePage() {
           <CollectionRoutingCard
             value={collection}
             accounts={accounts}
-            disabled={demoReadOnly || submitting}
-            onChange={setCollection}
+            disabled={disabled}
+            onChange={setRouting}
           />
           {accepting && collection.accounts.length > 0 && !boundAccounts(collection, accounts).some(canCollect) && (
             <FieldDescription>可以先建站。收款账号配置并启用后，网站才能接单。</FieldDescription>
@@ -367,13 +299,13 @@ export function SiteCreatePage() {
             <div className="flex flex-col gap-5">
               <OrderPolicyCard
                 value={policy.orders}
-                disabled={demoReadOnly || submitting}
-                onChange={(orders) => setPolicy({ ...policy, orders })}
+                disabled={disabled}
+                onChange={(orders) => setCustom({ ...policy, orders })}
               />
               <NotificationPolicyCard
                 value={policy.notification_delivery}
-                disabled={demoReadOnly || submitting}
-                onChange={(notification_delivery) => setPolicy({ ...policy, notification_delivery })}
+                disabled={disabled}
+                onChange={(notification_delivery) => setCustom({ ...policy, notification_delivery })}
               />
             </div>
           </Disclosure>
@@ -394,7 +326,7 @@ export function SiteCreatePage() {
           >
             取消
           </Button>
-          <Button type="submit" disabled={demoReadOnly || submitting || accounts.length === 0}>
+          <Button type="submit" disabled={disabled || accounts.length === 0}>
             {submitting ? (
               <Spinner data-icon="inline-start" aria-hidden="true" />
             ) : (
