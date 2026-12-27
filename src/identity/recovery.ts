@@ -1,9 +1,10 @@
-import { ADMIN_USERNAME, IdentityReadTransaction, appendAuditEvent } from "../database/identity-store.ts";
+import { ADMIN_USERNAME, revokeStoredSessions } from "../database/identity-store.ts";
+import { assertChangedOnce } from "../database/statement.ts";
 import { hashPassword } from "./crypto.ts";
 import { AdminRecoveryError, withOfflineRecoveryDatabase } from "./offline-recovery.ts";
 import { assertNewPasswordLength } from "./service.ts";
 
-export { AdminRecoveryError, assertRecoverable, assertSameFile, inspectFile } from "./offline-recovery.ts";
+export { AdminRecoveryError };
 
 /** Offline only. Does not open AppDatabase, migrate, initialize keys, or run jobs. */
 export async function recoverAdministratorPassword(input: {
@@ -14,35 +15,31 @@ export async function recoverAdministratorPassword(input: {
   if (!input.confirmed) throw new AdminRecoveryError("未确认重设，数据库未修改。");
   assertNewPasswordLength(input.password);
   let passwordHash = "";
-  return withOfflineRecoveryDatabase({
+  const details = await withOfflineRecoveryDatabase({
     dataDirectory: input.dataDirectory,
-    lockOperation: "admin-password-recovery",
-    integrityFailureMessage: "恢复后的完整性检查失败，已回滚密码修改。",
+    operation: "password",
     prepare: async () => {
       passwordHash = await hashPassword(input.password);
     },
-    apply: (database, now) => {
-      const admin = new IdentityReadTransaction(database).adminIdentity()!;
-      const sessionGeneration = admin.sessionGeneration + 1;
+    apply: (database, now, generation) => {
+      const sessionGeneration = generation + 1;
       if (!Number.isSafeInteger(sessionGeneration)) {
         throw new AdminRecoveryError("会话版本超出有效范围，数据库未修改。");
       }
-      database.prepare(
-        `UPDATE admin_identity SET password_hash = ?, session_generation = ?, password_changed_at = ?, updated_at = ?
-          WHERE singleton_key = 1 AND username = ?`,
-      ).run(passwordHash, sessionGeneration, now, now, ADMIN_USERNAME);
-      const revoked = database.prepare(
-        "UPDATE admin_sessions SET revoked_at = ?, revoke_reason = 'offline_password_recovery' WHERE revoked_at IS NULL",
-      ).run(now);
-      database.exec("DELETE FROM admin_auth_limits");
-      // Invalidate an expired owner's token as well; it must not resume writing.
-      database.exec("DELETE FROM app_lease");
-      appendAuditEvent(database, {
-        occurredAt: now, actorType: "SYSTEM", actorId: "offline-recovery",
-        action: "admin.password_recover", outcome: "SUCCESS", subjectType: "administrator", subjectId: ADMIN_USERNAME,
-        details: { session_generation: sessionGeneration, revoked_count: Number(revoked.changes) },
-      });
-      return { sessionGeneration, revokedSessions: Number(revoked.changes) };
+      const updated = database.prepare(`
+        UPDATE admin_identity SET password_hash = ?, session_generation = ?, password_changed_at = ?, updated_at = ?
+        WHERE singleton_key = 1 AND username = ?
+      `).run(passwordHash, sessionGeneration, now, now, ADMIN_USERNAME);
+      assertChangedOnce(updated.changes, "administrator password recovery");
+      const revoked = revokeStoredSessions(database, now, "offline_password_recovery");
+
+      // An expired owner must not resume writing after recovery.
+      database.exec("DELETE FROM admin_auth_limits; DELETE FROM app_lease");
+      if (database.prepare("SELECT 1 FROM admin_auth_limits UNION ALL SELECT 1 FROM app_lease LIMIT 1").get()) {
+        throw new AdminRecoveryError("未能清除登录限制或旧租约，已回滚密码修改。");
+      }
+      return { session_generation: sessionGeneration, revoked_count: revoked };
     },
   });
+  return { sessionGeneration: details.session_generation, revokedSessions: details.revoked_count };
 }

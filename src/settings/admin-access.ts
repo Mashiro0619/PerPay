@@ -62,11 +62,6 @@ export function inspectAdminAccess(connection: DatabaseSync, recoverable = false
   return schema.parse(JSON.parse(storedAccessJson(connection.prepare(accessSql))));
 }
 
-/** Reads persisted allowlist syntax for offline disable recovery even if an enabled legacy rule fails strict checks. */
-export function readRecoverableAdminAccess(connection: DatabaseSync): AdminAccess {
-  return inspectAdminAccess(connection, true);
-}
-
 export function createAdminAccessPolicy(cidrs: readonly string[]) {
   if (!cachedPolicy || !sameRules(cachedPolicy.cidrs, cidrs)) {
     cachedPolicy = createIpPolicy(cidrs, true);

@@ -149,7 +149,7 @@ function sessionRevocation(predicate: string) {
 const logout = sessionRevocation("s.revoked_at IS NULL AND s.session_id = $id AND s.token_digest = $digest");
 const revokeOne = sessionRevocation(`${activeSessionPredicate} AND s.session_id = $id`);
 const revokeOthers = sessionRevocation(`${activeSessionPredicate} AND s.session_id != $id`);
-const revokeAll = sessionRevocation("s.revoked_at IS NULL");
+export const revokeStoredSessions = sessionRevocation("s.revoked_at IS NULL");
 
 interface ClientRow {
   client_id: string;
@@ -377,7 +377,7 @@ export class IdentityTransaction extends IdentityReadTransaction {
       )
       .run(input.passwordHash, nextGeneration, input.now, input.now);
     if (Number(updated.changes) !== 1) throw new Error("administrator password was not updated");
-    revokeAll(this.connection, input.now, "password_changed");
+    revokeStoredSessions(this.connection, input.now, "password_changed");
     return nextGeneration;
   }
 
@@ -436,7 +436,7 @@ export class IdentityTransaction extends IdentityReadTransaction {
       WHERE singleton_key = 1 AND session_generation = ?
     `).run(now, current.generation);
     assertChangedOnce(result.changes, "session generation");
-    return revokeAll(this.connection, now, "admin_requested");
+    return revokeStoredSessions(this.connection, now, "admin_requested");
   }
 
   recordAuthFailure(sourceHash: string, now: number): AuthLimit {
