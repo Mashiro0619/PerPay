@@ -1,9 +1,9 @@
 import { StrictMode } from "react";
-import { render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, invalidateSessionRequests, queryClient, sessionKey } from "../src/api/client";
+import { api, getSessionRequestGeneration, invalidateSessionRequests, queryClient, sessionKey } from "../src/api/client";
 import { AuthProvider, useAuth } from "../src/context/auth";
 import { App } from "../src/App";
 import { exportOrdersCsv } from "../src/lib/site-api";
@@ -16,6 +16,16 @@ function setMeta(name: string, content: string) {
     document.head.append(meta);
   }
   meta.content = content;
+}
+
+function renderAuth() {
+  return renderHook(useAuth, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>{children}</AuthProvider>
+      </QueryClientProvider>
+    ),
+  });
 }
 
 afterEach(() => {
@@ -31,13 +41,7 @@ describe("admin auth & first-run setup flows", () => {
     const response = new Response(null, { headers: { "content-type": "application/json" } });
     const read = vi.spyOn(response, "text").mockReturnValue(body.promise);
     vi.stubGlobal("fetch", vi.fn(async () => response));
-    const { result } = renderHook(useAuth, {
-      wrapper: ({ children }) => (
-        <QueryClientProvider client={queryClient}>
-          <AuthProvider>{children}</AuthProvider>
-        </QueryClientProvider>
-      ),
-    });
+    const { result } = renderAuth();
 
     const login = result.current.login("test-password", false);
     const rejected = expect(login).rejects.toMatchObject({ name: "AbortError" });
@@ -55,6 +59,38 @@ describe("admin auth & first-run setup flows", () => {
     await rejected;
     expect(queryClient.getQueryData(sessionKey)).toBeUndefined();
     expect(queryClient.getQueryData(["new-session"])).toBe("current");
+  });
+
+  it("keeps the login form reachable after a late session response", async () => {
+    const pending = Promise.withResolvers<Response>();
+    const fetch = vi.fn(() => pending.promise);
+    vi.stubGlobal("fetch", fetch);
+    const { result } = renderAuth();
+    await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    act(() => { window.dispatchEvent(new Event("perpay:session-expired")); });
+    await act(async () => {
+      pending.resolve(new Response(null, { status: 401 }));
+      await pending.promise;
+    });
+    await waitFor(() => expect(queryClient.isFetching({ queryKey: sessionKey })).toBe(0));
+    expect(result.current.expiredNotice).toContain("请重新登录");
+    expect(result.current.session).toBeNull();
+    expect(result.current.sessionError).toBeNull();
+  });
+
+  it.each([401, 403])("drops the previous workspace when session revalidation returns %i", async (status) => {
+    queryClient.setQueryData(sessionKey, { username: "admin" });
+    queryClient.setQueryData(["orders", "site_a"], ["old"]);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status })));
+    const generation = getSessionRequestGeneration();
+    const { result } = renderAuth();
+    expect(result.current.session?.username).toBe("admin");
+    act(() => result.current.retrySession());
+    await waitFor(() => expect(result.current.session).toBeNull());
+    expect(queryClient.getQueryData(["orders", "site_a"])).toBeUndefined();
+    expect(getSessionRequestGeneration()).toBeGreaterThan(generation);
+    if (status === 403) expect(result.current.sessionError).toMatchObject({ status });
+    else expect(result.current.sessionError).toBeNull();
   });
 
   it("releases all router listeners after StrictMode replay and basename changes", async () => {

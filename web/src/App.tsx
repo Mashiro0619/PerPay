@@ -19,6 +19,8 @@ import {
   useRouteError,
 } from "react-router";
 import { RouterProvider } from "react-router/dom";
+import { useQueryClient } from "@tanstack/react-query";
+import { sessionKey } from "@/api/client";
 import { useSystemName } from "@/branding";
 import { AppShell } from "@/components/app-shell";
 import { ErrorState } from "@/components/error-state";
@@ -154,6 +156,11 @@ function SiteScopeGuard({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+function AuthRedirect() {
+  // Logout can reach /login before AdminLayout receives the session update.
+  return useQueryClient().getQueryData(sessionKey) ? <Navigate to="/" replace /> : null;
+}
+
 function AdminLayout() {
   const { initialized, session, sessionError, retrySession, loading, restoreHold } = useAuth();
 
@@ -248,8 +255,8 @@ function createAdminRouter(basename: string) {
         element: <AdminRoot />,
         ErrorBoundary: RouteErrorBoundary,
         children: [
-          { path: "/login", element: <Navigate to="/" replace /> },
-          { path: "/setup", element: <Navigate to="/" replace /> },
+          { path: "/login", element: <AuthRedirect /> },
+          { path: "/setup", element: <AuthRedirect /> },
 
           ...workspacePages,
           ...detailRoutes.map(({ kind, path }) => ({ path, element: detailPages[kind] })),
