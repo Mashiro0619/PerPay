@@ -16,6 +16,10 @@ const LOGO_LIMITS = {
 
 export type ParsedCheckoutLogoPng = StaticPng;
 
+export function parseCheckoutLogoBytes(bytes: Uint8Array): ParsedCheckoutLogoPng | null {
+  return parseStaticPng(bytes, LOGO_LIMITS);
+}
+
 /** Logos use canonical raw Base64. No data: prefix, whitespace or missing padding. */
 export function parseCheckoutLogoPngStructure(base64: string): ParsedCheckoutLogoPng | null {
   if (
@@ -37,7 +41,7 @@ export function parseCheckoutLogoPngStructure(base64: string): ParsedCheckoutLog
   }
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return parseStaticPng(bytes, LOGO_LIMITS);
+  return parseCheckoutLogoBytes(bytes);
 }
 
 export function decodeCheckoutLogoPng(base64: string): Uint8Array | null {

@@ -81,7 +81,7 @@ export function CheckoutAssetUploader({
       return;
     }
     const { bytes, mimeType } = change.asset;
-    const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mimeType }));
+    const url = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
     setLocalUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [change]);

@@ -7,10 +7,11 @@ import {
   type CheckoutAssetMimeType,
   type CheckoutAssetOwnerType,
 } from "../../../src/shared/checkout-asset";
+import { checkImageFileSize, decodeImage, imageCanvas } from "./image-canvas";
 
 export interface ProcessedCheckoutAsset {
   readonly mimeType: CheckoutAssetMimeType;
-  readonly bytes: Uint8Array;
+  readonly bytes: Uint8Array<ArrayBuffer>;
   readonly width: number;
   readonly height: number;
 }
@@ -34,106 +35,51 @@ export async function processCheckoutAssetFile(
   kind: CheckoutAssetKind,
 ): Promise<ProcessedCheckoutAsset> {
   const rule = CHECKOUT_ASSET_RULES[kind];
-  if (file.size === 0) throw new Error("图片为空，请重新选择。");
-  if (file.size > 10 * 1024 * 1024) throw new Error("原始图片不能超过 10 MB。");
+  checkImageFileSize(file, 10);
 
-  if (
-    (file.type === "image/png" || file.type === "image/webp") &&
-    file.size <= rule.maxBytes
-  ) {
-    const raw = new Uint8Array(await file.arrayBuffer());
-    const direct = parseCheckoutAssetBytes(raw, kind);
-    if (direct) {
-      return {
-        mimeType: direct.mimeType,
-        bytes: direct.bytes,
-        width: direct.width,
-        height: direct.height,
-      };
-    }
+  async function verified(blob: Blob | null, expectedType?: CheckoutAssetMimeType) {
+    if (!blob || blob.size > rule.maxBytes || (expectedType && blob.type !== expectedType)) return null;
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const parsed = parseCheckoutAssetBytes(bytes, kind);
+    if (!parsed) return null;
+    const { mimeType, width, height } = parsed;
+    return { mimeType, bytes, width, height };
   }
 
-  if (typeof createImageBitmap !== "function") {
-    throw new Error(
-      `请上传 ${rule.minWidth}–${rule.maxWidth}×${rule.minHeight}–${rule.maxHeight}px、不超过 ${Math.round(rule.maxBytes / 1024)} KB 的静态 PNG 或 WebP 图片。`,
-    );
+  if (file.type === "image/png" || file.type === "image/webp") {
+    const direct = await verified(file);
+    if (direct) return direct;
   }
 
-  let bitmap: ImageBitmap;
+  const bitmap = await decodeImage(
+    file,
+    `请上传 ${rule.minWidth}–${rule.maxWidth}×${rule.minHeight}–${rule.maxHeight}px、不超过 ${Math.round(rule.maxBytes / 1024)} KB 的静态 PNG 或 WebP 图片。`,
+  );
   try {
-    bitmap = await createImageBitmap(file);
-  } catch {
-    throw new Error("无法解析该图片，请使用 PNG、JPG 或 WebP 格式。");
-  }
-
-  try {
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("当前浏览器无法处理图片。");
-
+    const canvas = imageCanvas(bitmap);
     const scaleSteps = [1, 0.85, 0.72, 0.6, 0.5];
-    const webpQualities = [0.86, 0.76, 0.66, 0.56];
-
     for (const step of scaleSteps) {
       const targetMaxW = Math.round(rule.recommendedWidth * step);
       const targetMaxH = Math.round(rule.recommendedHeight * step);
       const ratio = Math.min(1, targetMaxW / bitmap.width, targetMaxH / bitmap.height);
-      let w = Math.round(bitmap.width * ratio);
-      let h = Math.round(bitmap.height * ratio);
-
-      // Fit cleanly inside the kind's allowed min/max bounds
-      if (w < rule.minWidth || h < rule.minHeight) {
-        const upRatio = Math.max(rule.minWidth / Math.max(1, w), rule.minHeight / Math.max(1, h));
-        w = Math.min(rule.maxWidth, Math.round(w * upRatio));
-        h = Math.min(rule.maxHeight, Math.round(h * upRatio));
-      }
-      w = Math.max(rule.minWidth, Math.min(rule.maxWidth, w));
-      h = Math.max(rule.minHeight, Math.min(rule.maxHeight, h));
-
-      canvas.width = w;
-      canvas.height = h;
-      ctx.clearRect(0, 0, w, h);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(bitmap, 0, 0, w, h);
-
-      // Try static WebP first (best size/quality for banners & backgrounds)
-      if (kind !== "support_qr") {
-        for (const q of webpQualities) {
-          const webpBlob = await new Promise<Blob | null>((resolve) =>
-            canvas.toBlob(resolve, "image/webp", q),
-          );
-          if (webpBlob && webpBlob.type === "image/webp" && webpBlob.size <= rule.maxBytes) {
-            const bytes = new Uint8Array(await webpBlob.arrayBuffer());
-            const parsed = parseCheckoutAssetBytes(bytes, kind);
-            if (parsed) {
-              return {
-                mimeType: parsed.mimeType,
-                bytes: parsed.bytes,
-                width: parsed.width,
-                height: parsed.height,
-              };
-            }
-          }
-        }
-      }
-
-      // PNG pass (crisp edges for QR codes or fallback when browser lacks WebP encoder)
-      const pngBlob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, "image/png"),
+      const w = Math.round(bitmap.width * ratio);
+      const h = Math.round(bitmap.height * ratio);
+      // Upscale small images to the minimum, then clamp extreme aspect ratios.
+      const scale = Math.max(1, rule.minWidth / Math.max(1, w), rule.minHeight / Math.max(1, h));
+      canvas.resize(
+        Math.max(rule.minWidth, Math.min(rule.maxWidth, Math.round(w * scale))),
+        Math.max(rule.minHeight, Math.min(rule.maxHeight, Math.round(h * scale))),
       );
-      if (pngBlob && pngBlob.type === "image/png" && pngBlob.size <= rule.maxBytes) {
-        const bytes = new Uint8Array(await pngBlob.arrayBuffer());
-        const parsed = parseCheckoutAssetBytes(bytes, kind);
-        if (parsed) {
-          return {
-            mimeType: parsed.mimeType,
-            bytes: parsed.bytes,
-            width: parsed.width,
-            height: parsed.height,
-          };
+
+      // Keep QR edges lossless. Other images try WebP first and then PNG.
+      if (kind !== "support_qr") {
+        for (const quality of [0.86, 0.76, 0.66, 0.56]) {
+          const webp = await verified(await canvas.encode("image/webp", quality), "image/webp");
+          if (webp) return webp;
         }
       }
+      const png = await verified(await canvas.encode("image/png"), "image/png");
+      if (png) return png;
     }
 
     throw new Error(
@@ -155,7 +101,7 @@ export async function uploadCheckoutAsset(
     path: { ownerType, ownerId, kind },
     query: { expected_version: expectedVersion ?? "none" },
     headers: { "Content-Type": asset.mimeType },
-    body: new Blob([new Uint8Array(asset.bytes)], { type: asset.mimeType }),
+    body: new Blob([asset.bytes], { type: asset.mimeType }),
   }));
   if (
     data?.owner_type !== ownerType || data.owner_id !== ownerId || data.asset_kind !== kind ||
