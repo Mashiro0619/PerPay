@@ -2,10 +2,9 @@ import { DEFAULT_BACKUP_INTERVAL_SECONDS } from "../settings/model.ts";
 import { fileIdentity } from "./catalog.ts";
 import { Worker } from "node:worker_threads";
 import type { verifyBackupRestoreReadiness } from "../database/maintenance.ts";
-import { LOCAL_BACKUP_NAME_PATTERN, parseBackupFilenameTimestamp } from "./repository.ts";
+import { LOCAL_BACKUP_NAME_PATTERN, parseBackupFilenameTimestamp, safeBackupPath } from "./files.ts";
 import { isFileSystemError, sha256FileStream } from "../infrastructure/storage/fs.ts";
 import { lstat } from "node:fs/promises";
-import { basename, dirname, resolve } from "node:path";
 
 import {
   inspectBackupHealth,
@@ -304,12 +303,6 @@ async function inspectAndVerify(
       : markUnavailable(metadata),
     verification,
   };
-}
-
-function safeBackupPath(directoryInput: string, name: string): string | null {
-  const directory = resolve(directoryInput);
-  const path = resolve(directory, name);
-  return basename(name) === name && dirname(path) === directory ? path : null;
 }
 
 async function verifyBackupDigest(

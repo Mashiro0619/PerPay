@@ -1,14 +1,15 @@
 import { createHash } from "node:crypto";
 import { constants as fsConstants, createReadStream } from "node:fs";
 import { lstat, open, opendir, type FileHandle } from "node:fs/promises";
-import { basename, dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { isFileSystemError } from "../infrastructure/storage/fs.ts";
 import { describeSnapshot } from "./metadata.ts";
 import {
   LOCAL_BACKUP_NAME_PATTERN,
   RESTORE_SAFETY_BACKUP_SUFFIX,
   parseBackupFilenameTimestamp,
-} from "./repository.ts";
+  safeBackupPath,
+} from "./files.ts";
 
 const MAXIMUM_BACKUP_FILES = 4_096;
 const MAXIMUM_DIRECTORY_ENTRIES = 16_384;
@@ -102,8 +103,8 @@ async function readCatalog(directory: string, fingerprints: Map<string, FileFing
       if (names.size > MAXIMUM_BACKUP_FILES) throw new Error("too many backup files");
       const createdAt = parseBackupFilenameTimestamp(match[1]);
       if (createdAt === null) continue;
-      const path = resolve(directory, entry.name);
-      if (basename(entry.name) !== entry.name || dirname(path) !== directory) {
+      const path = safeBackupPath(directory, entry.name);
+      if (!path) {
         throw new Error("backup path is outside the catalog directory");
       }
       let size: number | null = null;
@@ -190,12 +191,9 @@ export async function openBackupDownload(
   expectedSha256?: string,
 ): Promise<OpenedBackupDownload> {
   const match = LOCAL_BACKUP_NAME_PATTERN.exec(name);
-  if (match?.[1] === undefined || parseBackupFilenameTimestamp(match[1]) === null || basename(name) !== name) {
-    throw new BackupDownloadError(404, "backup_not_found", "备份文件不存在。");
-  }
   const directory = resolve(backupDirectory);
-  const path = resolve(directory, name);
-  if (dirname(path) !== directory) {
+  const path = match?.[1] && parseBackupFilenameTimestamp(match[1]) ? safeBackupPath(directory, name) : null;
+  if (!path) {
     throw new BackupDownloadError(404, "backup_not_found", "备份文件不存在。");
   }
   let dirIdentity: DirectoryIdentity;

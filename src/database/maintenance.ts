@@ -21,7 +21,6 @@ import { DATABASE_COMPATIBILITY } from "../version.ts";
 
 import { inspectFileLock } from "../infrastructure/storage/file-lock.ts";
 import {
-  isFileSystemError,
   loadMasterKeyFromEnvOrFile,
   removeSqliteArtifacts,
   sha256FileSync as sha256File,
@@ -54,23 +53,24 @@ import {
   hardenProcessFileCreation,
   hardenSqliteArtifacts,
 } from "../infrastructure/storage/permissions.ts";
+import {
+  artifactTimestamp, assertExpectedSha256, backupClock, compareCodeUnits, formatArtifactError, formatArtifactTimestamp,
+  inspectOrdinaryFile, pathEntryExists, sameFile, snapshotFile, sqliteSidecar,
+  INSTANCE_ID_PATTERN, LOCAL_BACKUP_NAME_PATTERN, MAXIMUM_ARTIFACT_ERROR_LENGTH, type FileIdentity,
+} from "../backup/files.ts";
 
 const DATABASE_NAME = "perpay.sqlite3";
 const BACKUP_NAME_PATTERN =
   /^perpay\.sqlite3\.pre-migration-v(0|[1-9]\d*)-to-v([1-9]\d*)\.sqlite3$/;
-const OPERATIONAL_BACKUP_NAME_PATTERN =
-  /^perpay\.sqlite3\.backup-((?:\d{4}|[+-]\d{6})-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.sqlite3$/u;
 const PRE_RESTORE_QUARANTINE_NAME_PATTERN =
   /^perpay\.sqlite3\.before-restore-((?:\d{4}|[+-]\d{6})-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const RESTORE_STAGING_NAME_PATTERN =
   /^\.perpay\.sqlite3\.restore-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/u;
 const UNREADABLE_QUARANTINE_NAME_PATTERN = /^perpay-unreadable-before-restore-/u;
-const SHA256_PATTERN = /^[0-9a-f]{64}$/u;
 const SQLITE_TIMEOUT_MILLISECONDS = 5_000;
 const BACKUP_PUBLICATION_LOCK_ANCHOR = ".perpay-source-publication";
 const RESTORE_CONFIRMATION_ARGUMENT = "--confirm-replace-current-database";
 const MAX_PRE_RESTORE_QUARANTINES = 4_096;
-const MAX_QUARANTINE_ERROR_LENGTH = 256;
 const CURRENT_SQLITE_SUFFIXES = ["", "-wal", "-shm", "-journal"] as const;
 
 class MaintenanceLeaseClaimedError extends Error {
@@ -209,13 +209,6 @@ export interface ClearStaleMaintenanceLockOptions {
   /** Explicit operator acknowledgement when clearing a lock beside quarantined/staging restore evidence with no active DB. */
   readonly allowMissingDatabase?: boolean | undefined;
   readonly now?: number | undefined;
-}
-
-interface FileIdentity {
-  readonly device: bigint;
-  readonly inode: bigint;
-  readonly size: bigint;
-  readonly modifiedAtNanoseconds: bigint;
 }
 
 interface CurrentSqliteArtifact {
@@ -453,11 +446,7 @@ export function prunePreRestoreQuarantines(
 export async function createOperationalBackup(
   options: CreateOperationalBackupOptions,
 ): Promise<OperationalBackupResult> {
-  const now = options.now ?? Date.now();
-  const timestamp = new Date(now);
-  if (!Number.isSafeInteger(now) || now < 0 || Number.isNaN(timestamp.getTime())) {
-    throw new RangeError("maintenance clock is invalid");
-  }
+  const now = inspectMaintenanceNow(options.now);
   const sourceReadOnly = options.backupDirectory !== undefined;
   const directory = inspectDataDirectory(options.dataDirectory, sourceReadOnly);
   const backupDirectory = options.backupDirectory === undefined
@@ -478,7 +467,7 @@ export async function createOperationalBackup(
     const sourceIdentity = inspectOrdinaryFile(source, "application database", !sourceReadOnly);
     assertDatabaseMaintenanceIdle(source);
 
-    const name = `${DATABASE_NAME}.backup-${timestamp.toISOString().replaceAll(":", "-")}-${randomUUID()}.sqlite3`;
+    const name = `${DATABASE_NAME}.backup-${formatArtifactTimestamp(now)}-${randomUUID()}.sqlite3`;
     const target = resolve(backupDirectory, name);
     const staging = resolve(backupDirectory, `.creating-${randomUUID()}.tmp`);
     const database = new DatabaseSync(source, {
@@ -763,11 +752,7 @@ export function restoreMigrationBackup(
       "restoring replaces the active database; explicit replacement confirmation is required",
     );
   }
-  const now = options.now ?? Date.now();
-  const timestamp = new Date(now);
-  if (!Number.isSafeInteger(now) || now < 0 || Number.isNaN(timestamp.getTime())) {
-    throw new RangeError("maintenance clock is invalid");
-  }
+  const now = inspectMaintenanceNow(options.now);
 
   const directory = inspectDataDirectory(options.dataDirectory);
   const parsedName = parseMigrationBackupName(options.backupName);
@@ -806,7 +791,7 @@ export function restoreMigrationBackup(
   const staging = join(directory, `.${DATABASE_NAME}.restore-${transactionId}.tmp`);
   const quarantine = join(
     directory,
-    `${DATABASE_NAME}.before-restore-${timestamp.toISOString().replaceAll(":", "-")}-${transactionId}`,
+    `${DATABASE_NAME}.before-restore-${formatArtifactTimestamp(now)}-${transactionId}`,
   );
   const quarantineStaging = `${quarantine}.staging`;
 
@@ -940,14 +925,8 @@ export function restoreOperationalBackup(
       "restoring replaces the active database; explicit replacement confirmation is required",
     );
   }
-  if (!SHA256_PATTERN.test(options.expectedSha256)) {
-    throw new TypeError("expected backup SHA-256 must be 64 lowercase hexadecimal characters");
-  }
-  const now = options.now ?? Date.now();
-  const timestamp = new Date(now);
-  if (!Number.isSafeInteger(now) || now < 0 || Number.isNaN(timestamp.getTime())) {
-    throw new RangeError("maintenance clock is invalid");
-  }
+  assertExpectedSha256(options.expectedSha256);
+  const now = inspectMaintenanceNow(options.now);
 
   // Do not chmod any current SQLite artifacts before probing and preserving
   // them. The restore-specific checks below validate files without mutation.
@@ -957,7 +936,7 @@ export function restoreOperationalBackup(
     : inspectBackupDirectory(options.backupDirectory);
   if (
     basename(options.backupName) !== options.backupName ||
-    !OPERATIONAL_BACKUP_NAME_PATTERN.test(options.backupName)
+    !LOCAL_BACKUP_NAME_PATTERN.test(options.backupName)
   ) {
     throw new TypeError("operational backup name is invalid");
   }
@@ -1015,7 +994,7 @@ export function restoreOperationalBackup(
   const staging = join(directory, `.${DATABASE_NAME}.restore-${transactionId}.tmp`);
   const quarantine = join(
     directory,
-    `${DATABASE_NAME}.before-restore-${timestamp.toISOString().replaceAll(":", "-")}-${transactionId}`,
+    `${DATABASE_NAME}.before-restore-${formatArtifactTimestamp(now)}-${transactionId}`,
   );
   const quarantineStaging = `${quarantine}.staging`;
   let quarantinedDatabaseName: string | null = null;
@@ -1130,7 +1109,7 @@ export function restoreOperationalBackup(
       assertCurrentSqliteArtifacts(target, unreadableArtifacts);
       const unreadableDirectory = createRestoreDirectory(
         directory,
-        `perpay-unreadable-before-restore-${timestamp.toISOString().replaceAll(":", "-")}-${transactionId}`,
+        `perpay-unreadable-before-restore-${formatArtifactTimestamp(now)}-${transactionId}`,
       );
       try {
         assertCurrentSqliteArtifacts(target, unreadableArtifacts);
@@ -1328,13 +1307,11 @@ function inspectCurrentSqliteArtifact(path: string): FileIdentity {
   if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1n) {
     throw new Error("application database and sidecars must be ordinary files with one link");
   }
-  return { device: stat.dev, inode: stat.ino, size: stat.size, modifiedAtNanoseconds: stat.mtimeNs };
+  return snapshotFile(stat);
 }
 
 function assertCurrentSqliteIdentity(path: string, expected: FileIdentity): void {
-  const actual = inspectCurrentSqliteArtifact(path);
-  if (actual.device !== expected.device || actual.inode !== expected.inode ||
-    actual.size !== expected.size || actual.modifiedAtNanoseconds !== expected.modifiedAtNanoseconds) {
+  if (!sameFile(inspectCurrentSqliteArtifact(path), expected)) {
     throw new Error("application database or sidecar identity changed during restore");
   }
 }
@@ -1467,7 +1444,7 @@ function inspectPreRestoreQuarantine(
       error: null,
     });
   } catch (error) {
-    errors.push(formatQuarantineError(error));
+    errors.push(formatArtifactError(error));
   }
 
   // A corrupt SQLite payload is still safely removable when it is an ordinary
@@ -1478,7 +1455,7 @@ function inspectPreRestoreQuarantine(
       sha256 = sha256File(path);
       assertFileIdentity(path, identity, "restore quarantine");
     } catch (error) {
-      errors.push(formatQuarantineError(error));
+      errors.push(formatArtifactError(error));
       sha256 = null;
     }
   }
@@ -1489,7 +1466,7 @@ function inspectPreRestoreQuarantine(
     sizeBytes,
     modifiedAt,
     sha256,
-    error: errors.join("; ").slice(0, MAX_QUARANTINE_ERROR_LENGTH),
+    error: errors.join("; ").slice(0, MAXIMUM_ARTIFACT_ERROR_LENGTH),
   });
 }
 
@@ -1526,7 +1503,7 @@ function inspectDeletablePreRestoreQuarantine(
     schemaVersion = inspectDatabase(path, now, false, "restore quarantine");
   } catch (inspectionError) {
     status = "invalid";
-    error = formatQuarantineError(inspectionError);
+    error = formatArtifactError(inspectionError);
   }
   return Object.freeze({
     name,
@@ -1572,45 +1549,19 @@ function comparePreRestoreQuarantinesNewestFirst(
     compareCodeUnits(right.name, left.name);
 }
 
-function formatQuarantineError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.replace(/\s+/gu, " ").slice(0, MAX_QUARANTINE_ERROR_LENGTH);
-}
-
 function parseFilenameTimestamp(value: string): number {
-  const iso = value.replace(
-    /T(\d{2})-(\d{2})-(\d{2})\.(\d{3})Z$/u,
-    "T$1:$2:$3.$4Z",
-  );
-  const timestamp = Date.parse(iso);
+  const timestamp = artifactTimestamp(value);
   if (!Number.isSafeInteger(timestamp) || timestamp < 0) {
     throw new Error("backup artifact timestamp is invalid");
   }
-  if (new Date(timestamp).toISOString().replaceAll(":", "-") !== value) {
+  if (formatArtifactTimestamp(timestamp) !== value) {
     throw new Error("backup artifact timestamp is not canonical");
   }
   return timestamp;
 }
 
-function compareCodeUnits(left: string, right: string): number {
-  if (left < right) return -1;
-  if (left > right) return 1;
-  return 0;
-}
-
 function inspectMaintenanceNow(input: number | undefined): number {
-  const now = input ?? Date.now();
-  const timestamp = new Date(now);
-  if (!Number.isSafeInteger(now) || now < 0 || Number.isNaN(timestamp.getTime())) {
-    throw new RangeError("maintenance clock is invalid");
-  }
-  return now;
-}
-
-function assertExpectedSha256(value: string): void {
-  if (!SHA256_PATTERN.test(value)) {
-    throw new TypeError("expected backup SHA-256 must be 64 lowercase hexadecimal characters");
-  }
+  return backupClock(input ?? Date.now(), "maintenance");
 }
 
 function inspectDataDirectory(input: string, readOnly = false, preserveCurrentEvidence = false): string {
@@ -1668,28 +1619,8 @@ function inspectBackupDirectory(input: string, harden = true): string {
   return directory;
 }
 
-function inspectOrdinaryFile(path: string, label: string, harden = true): FileIdentity {
-  const stat = lstatSync(path, { bigint: true });
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.size < 1n || stat.nlink !== 1n) {
-    throw new Error(`${label} must be a non-empty ordinary file with one link`);
-  }
-  if (harden) hardenExistingPrivateFile(path);
-  return Object.freeze({
-    device: stat.dev,
-    inode: stat.ino,
-    size: stat.size,
-    modifiedAtNanoseconds: stat.mtimeNs,
-  });
-}
-
 function assertFileIdentity(path: string, expected: FileIdentity, label: string): void {
-  const actual = inspectOrdinaryFile(path, label);
-  if (
-    actual.device !== expected.device ||
-    actual.inode !== expected.inode ||
-    actual.size !== expected.size ||
-    actual.modifiedAtNanoseconds !== expected.modifiedAtNanoseconds
-  ) {
+  if (!sameFile(inspectOrdinaryFile(path, label), expected)) {
     throw new Error(`${label} changed while it was being copied`);
   }
 }
@@ -1852,7 +1783,7 @@ function finalizeInterruptedFreshRestorePublication(
     throw new Error("maintenance lock does not describe a fresh operational backup restore");
   }
   const backupName = record.operation.slice(operationPrefix.length);
-  if (!OPERATIONAL_BACKUP_NAME_PATTERN.test(backupName)) {
+  if (!LOCAL_BACKUP_NAME_PATTERN.test(backupName)) {
     throw new Error("maintenance lock contains an invalid operational backup name");
   }
 
@@ -1936,12 +1867,7 @@ function inspectLinkedRestoreFile(path: string, label: string): FileIdentity {
   if (stat.isSymbolicLink() || !stat.isFile() || stat.size < 1n || stat.nlink !== 2n) {
     throw new Error(`${label} must be a non-empty ordinary file with exactly two links`);
   }
-  return Object.freeze({
-    device: stat.dev,
-    inode: stat.ino,
-    size: stat.size,
-    modifiedAtNanoseconds: stat.mtimeNs,
-  });
+  return snapshotFile(stat);
 }
 
 function assertLinkedRestoreIdentity(
@@ -1949,33 +1875,14 @@ function assertLinkedRestoreIdentity(
   expected: FileIdentity,
   label: string,
 ): void {
-  const actual = inspectLinkedRestoreFile(path, label);
-  if (
-    actual.device !== expected.device ||
-    actual.inode !== expected.inode ||
-    actual.size !== expected.size ||
-    actual.modifiedAtNanoseconds !== expected.modifiedAtNanoseconds
-  ) {
+  if (!sameFile(inspectLinkedRestoreFile(path, label), expected)) {
     throw new Error(`${label} changed while the interrupted restore was being finalized`);
   }
 }
 
 function assertSelfContainedSqlite(path: string, label: string): void {
-  for (const suffix of ["-wal", "-shm", "-journal"] as const) {
-    if (pathEntryExists(`${path}${suffix}`)) {
-      throw new Error(`${label} is not self-contained because ${suffix} exists`);
-    }
-  }
-}
-
-function pathEntryExists(path: string): boolean {
-  try {
-    lstatSync(path);
-    return true;
-  } catch (error) {
-    if (isFileSystemError(error, "ENOENT")) return false;
-    throw error;
-  }
+  const suffix = sqliteSidecar(path);
+  if (suffix) throw new Error(`${label} is not self-contained because ${suffix} exists`);
 }
 
 function parseMigrationBackupName(name: string): MigrationBackup | null {
@@ -2034,7 +1941,7 @@ export function verifyBackupRestoreReadiness(
       .prepare("SELECT value FROM system_metadata WHERE key = 'instance_id'")
       .get() as { value: unknown } | undefined;
     instanceId = typeof instance?.value === "string" ? instance.value : "";
-    if (!/^[0-9a-f]{32}$/u.test(instanceId)) {
+    if (!INSTANCE_ID_PATTERN.test(instanceId)) {
       throw new Error("backup application instance ID is invalid");
     }
     const lease = database.prepare("SELECT COUNT(*) AS count FROM app_lease").get() as
@@ -2085,7 +1992,7 @@ function assertBackupMasterKey(
     const instance = database.prepare(
       "SELECT value FROM system_metadata WHERE key = 'instance_id'",
     ).get() as { readonly value: string } | undefined;
-    if (instance === undefined || !/^[0-9a-f]{32}$/u.test(instance.value)) {
+    if (instance === undefined || !INSTANCE_ID_PATTERN.test(instance.value)) {
       throw new Error("selected backup is missing a valid instance identity");
     }
     const guard = database.prepare(
