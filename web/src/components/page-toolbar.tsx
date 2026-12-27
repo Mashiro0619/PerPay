@@ -1,6 +1,7 @@
 import {
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -62,13 +63,6 @@ export interface ToolbarSearchHandle {
   cancel: () => void;
 }
 
-function clearSearchTimer(ref: { current: number | null }) {
-  if (ref.current !== null) {
-    window.clearTimeout(ref.current);
-    ref.current = null;
-  }
-}
-
 export function ToolbarSearch({
   value,
   onChange,
@@ -88,61 +82,50 @@ export function ToolbarSearch({
 }) {
   const [draft, setDraft] = useState(value);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const timerRef = useRef<number | null>(null);
+  const timer = useRef<number | undefined>(undefined);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
-  useImperativeHandle(
-    searchRef,
-    () => ({
-      flush() {
-        clearSearchTimer(timerRef);
-        if (draft !== value) {
-          onChangeRef.current(draft);
-        }
-      },
-      cancel() {
-        clearSearchTimer(timerRef);
-        setDraft(value);
-      },
-    }),
-    [draft, value],
-  );
+  function cancelTimer() {
+    window.clearTimeout(timer.current);
+    timer.current = undefined;
+  }
 
-  useEffect(() => {
-    clearSearchTimer(timerRef);
-    setDraft(value);
-  }, [value]);
-
-  useEffect(() => {
-    if (draft === value) return;
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      onChangeRef.current(draft);
+  // Only typing starts a timer. Clearing, exporting or changing the URL supersedes it.
+  function update(next: string, debounce = false) {
+    cancelTimer();
+    setDraft(next);
+    if (next === value) return;
+    if (!debounce) {
+      onChangeRef.current(next);
+      return;
+    }
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined;
+      onChangeRef.current(next);
     }, 260);
-    return () => clearSearchTimer(timerRef);
-  }, [draft, value]);
+  }
+
+  useImperativeHandle(searchRef, () => ({
+    flush: () => update(draft),
+    cancel: () => update(value),
+  }), [draft, value]);
+
+  useLayoutEffect(() => {
+    setDraft(value);
+    return cancelTimer;
+  }, [value]);
 
   // Press `/` outside inputs/overlays to jump directly into the primary list search box.
   useEffect(() => {
     if (!enableSlashShortcut) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.isComposing) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target;
       if (
-        event.key !== "/" ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.isComposing
-      ) {
-        return;
-      }
-      const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
+        target instanceof HTMLElement &&
+        (target.matches("input, textarea, select") || target.isContentEditable)
       ) {
         return;
       }
@@ -180,24 +163,15 @@ export function ToolbarSearch({
         ref={inputRef}
         data-toolbar-search=""
         value={draft}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => update(event.target.value, true)}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-            clearSearchTimer(timerRef);
-            if (draft !== value) {
-              onChangeRef.current(draft);
-            }
-          } else if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === "Enter") {
+            update(draft);
+          } else if (event.key === "Escape") {
             event.preventDefault();
-            if (draft) {
-              clearSearchTimer(timerRef);
-              setDraft("");
-              if (value !== "") {
-                onChangeRef.current("");
-              }
-            } else {
-              inputRef.current?.blur();
-            }
+            if (draft) update("");
+            else inputRef.current?.blur();
           }
         }}
         placeholder={placeholder}
@@ -211,11 +185,7 @@ export function ToolbarSearch({
             aria-label="清空搜索"
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
-              clearSearchTimer(timerRef);
-              setDraft("");
-              if (value !== "") {
-                onChangeRef.current("");
-              }
+              update("");
               inputRef.current?.focus();
             }}
           >
