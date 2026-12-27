@@ -33,6 +33,7 @@ import {
   createVerifiedDatabaseBackup,
   assertDatabaseIntegrity,
 } from "./database.ts";
+import { assertChangedOnce } from "./statement.ts";
 import { openIntegrityDatabase } from "./connection.ts";
 import { inspectDatabaseStorage, readDatabaseStoragePages, type DatabaseStoragePages } from "./storage.ts";
 import { BACKUP_WRITE_RESERVE_BYTES, inspectStorageHeadroom, StorageCapacityError } from "../infrastructure/storage/capacity.ts";
@@ -1653,11 +1654,19 @@ function assertNoUnpublishedRestoreEvidence(directory: string): void {
   }
 }
 
+function hasUnrevokedCredentials(database: DatabaseSync): boolean {
+  return ["admin_api_tokens", "admin_sessions"].some(table =>
+    tableExists(database, table) &&
+    database.prepare(`SELECT 1 FROM ${table} WHERE revoked_at IS NULL LIMIT 1`).get() !== undefined
+  );
+}
+
 // Even a backup taken before the first API key can reuse later event positions.
 // Keep the transformation deterministic for interrupted publication verification.
 function hasNativeCursorScope(db: DatabaseSync): boolean {
   return tableExists(db, "native_event_log");
 }
+
 function needsRestoreReset(path: string, sessionsOnly = false): boolean {
   const probe = new DatabaseSync(path, {
     readOnly: true,
@@ -1666,14 +1675,7 @@ function needsRestoreReset(path: string, sessionsOnly = false): boolean {
     defensive: true,
   });
   try {
-    if (!sessionsOnly && hasNativeCursorScope(probe)) return true;
-    if (tableExists(probe, "admin_api_tokens") &&
-        probe.prepare("SELECT 1 FROM admin_api_tokens WHERE revoked_at IS NULL LIMIT 1").get()) return true;
-    if (!tableExists(probe, "admin_sessions")) return false;
-    const row = probe
-      .prepare("SELECT 1 AS present FROM admin_sessions WHERE revoked_at IS NULL LIMIT 1")
-      .get() as { present: number | bigint } | undefined;
-    return row !== undefined && Number(row.present) === 1;
+    return (!sessionsOnly && hasNativeCursorScope(probe)) || hasUnrevokedCredentials(probe);
   } finally {
     probe.close();
   }
@@ -1683,8 +1685,8 @@ function resetRestoredAccess(
   stagingPath: string,
   now: number,
   options: { readonly allowRecoverableAdminAccess?: boolean | undefined } = {},
-): boolean {
-  if (!needsRestoreReset(stagingPath)) return false;
+): void {
+  if (!needsRestoreReset(stagingPath)) return;
 
   const writable = new DatabaseSync(stagingPath, {
     enableForeignKeyConstraints: true,
@@ -1707,30 +1709,27 @@ function resetRestoredAccess(
         const previous = writable.prepare("SELECT value FROM system_metadata WHERE key='native_cursor_generation'").get();
         if (typeof previous?.value !== "string") throw new Error("invalid native cursor generation");
         const generation = createHash("sha256").update(`restore\n${previous.value}\n${now}`).digest("hex").slice(0, 32);
-        writable.prepare("UPDATE system_metadata SET value=?,updated_at=? WHERE key='native_cursor_generation'")
-          .run(generation, new Date(now).toISOString());
+        const rotated = writable.prepare(
+          "UPDATE system_metadata SET value=?,updated_at=? WHERE key='native_cursor_generation'",
+        ).run(generation, new Date(now).toISOString());
+        assertChangedOnce(rotated.changes, "restore cursor generation");
       }
       if (tableExists(writable, "admin_api_tokens")) {
         writable.prepare("UPDATE admin_api_tokens SET revoked_at=max(created_at,?) WHERE revoked_at IS NULL").run(now);
       }
-      const revoked = writable
-        .prepare(
-          `UPDATE admin_sessions
-              SET revoked_at = CASE WHEN created_at > ? THEN created_at ELSE ? END,
-                  revoke_reason = 'backup_restore'
-            WHERE revoked_at IS NULL`,
-        )
-        .run(now, now);
+      const revoked = writable.prepare(`
+        UPDATE admin_sessions
+           SET revoked_at = max(created_at, ?), revoke_reason = 'backup_restore'
+         WHERE revoked_at IS NULL`).run(now);
       if (Number(revoked.changes) > 0 && tableExists(writable, "admin_identity")) {
-        writable
-          .prepare(
-            `UPDATE admin_identity
-                SET session_generation = session_generation + 1,
-                    updated_at = CASE WHEN updated_at > ? THEN updated_at ELSE ? END
-              WHERE singleton_key = 1`,
-          )
-          .run(now, now);
+        const updated = writable.prepare(`
+          UPDATE admin_identity
+             SET session_generation = session_generation + 1, updated_at = max(updated_at, ?)
+           WHERE singleton_key = 1`).run(now);
+        assertChangedOnce(updated.changes, "restore session generation");
       }
+      // A nonzero change count cannot rule out partial revocation.
+      if (hasUnrevokedCredentials(writable)) throw new Error("restore credential reset is incomplete");
       writable.exec("COMMIT");
     } catch (error) {
       if (writable.isTransaction) writable.exec("ROLLBACK");
@@ -1740,7 +1739,6 @@ function resetRestoredAccess(
     writable.close();
   }
   inspectDatabase(stagingPath, now, true, "restored database staging file", options);
-  return true;
 }
 
 function expectedPublishedRestoreHash(

@@ -35,6 +35,8 @@ import {
   databaseMaintenanceLockPath,
 } from "../src/database/maintenance-lock.ts";
 import { DATABASE_COMPATIBILITY } from "../src/version.ts";
+import { AdminTokens } from "../src/identity/admin-tokens.ts";
+import { IdentityService } from "../src/identity/service.ts";
 import { RuntimeSettingsStore } from "../src/settings/store.ts";
 
 const directories: string[] = [];
@@ -545,6 +547,53 @@ describe("database migration backup maintenance", () => {
 
     const reopened = await openTestDatabase(join(targetDirectory, "perpay.sqlite3"));
     reopened.close();
+  });
+
+  it("does not publish a restore when credential revocation or generation changes are incomplete", async t => {
+    const source = temporaryDirectory();
+    const database = await openTestDatabase(join(source, "perpay.sqlite3"));
+    const password = "restore-credential-test";
+    let backup: Awaited<ReturnType<typeof createOperationalBackup>>;
+    try {
+      const identity = new IdentityService(database);
+      await identity.setupAdmin(password);
+      const tokens = new AdminTokens(database);
+      for (const name of ["first", "second"]) {
+        await identity.login(password);
+        assert.ok(tokens.create({
+          name, scopes: ["read"], expires_at: Date.now() + 60_000,
+        }, { actorId: "admin" }));
+      }
+      backup = await createOperationalBackup({ dataDirectory: source });
+    } finally {
+      database.close();
+    }
+
+    for (const table of ["system_metadata", "admin_sessions", "admin_api_tokens", "admin_identity"]) {
+      const target = temporaryDirectory();
+      const prepare = DatabaseSync.prototype.prepare;
+      const hook = t.mock.method(DatabaseSync.prototype, "prepare", function(this: DatabaseSync, sql: string) {
+        // Skip just one of the two sessions/tokens so a nonzero change count is insufficient.
+        if (sql.trim().replace(/\s+/gu, " ").startsWith(`UPDATE ${table} `)) {
+          sql += table === "admin_sessions" || table === "admin_api_tokens"
+            ? ` AND rowid != (SELECT MIN(rowid) FROM ${table})`
+            : " AND 0";
+        }
+        return prepare.call(this, sql);
+      });
+      try {
+        assert.throws(() => restoreOperationalBackup({
+          dataDirectory: target, backupDirectory: source, backupName: backup.name,
+          expectedSha256: backup.sha256, masterKey: TEST_MASTER_KEY,
+          confirmReplaceCurrentDatabase: true,
+          onBeforePublish: () => assert.fail("incomplete credential reset reached publication"),
+        }), /restore (cursor|session|credential)/u);
+      } finally {
+        hook.mock.restore();
+      }
+      assert.deepEqual(readdirSync(target), []);
+      assert.equal(sha256FileSync(join(source, backup.name)), backup.sha256);
+    }
   });
 
   it("refuses a fresh restore beside orphaned SQLite sidecars and preserves recovery state", async () => {
