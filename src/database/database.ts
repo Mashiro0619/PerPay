@@ -1,7 +1,7 @@
 import { HealthProbeCache } from "../infrastructure/health-probe-cache.ts";
 import { prepareWebhookBodyV2 } from "../orders/native.ts";
 import { webhookBodyFingerprint } from "../notifications/model.ts";
-import { readAdminAccess, readRecoverableAdminAccess } from "../settings/admin-access.ts";
+import { inspectAdminAccess } from "../settings/admin-access.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -1008,11 +1008,7 @@ export function inspectDatabaseIntegrity(
     stage = "access_settings";
     if (tableExists(connection, "schema_migrations") &&
         connection.prepare("SELECT 1 FROM schema_migrations WHERE version >= 32 LIMIT 1").get()) {
-      if (options.allowRecoverableAdminAccess) {
-        readRecoverableAdminAccess(connection);
-      } else {
-        readAdminAccess(connection);
-      }
+      inspectAdminAccess(connection, options.allowRecoverableAdminAccess);
     }
     stage = "domain";
     const domainCount = countDomainViolations(connection);

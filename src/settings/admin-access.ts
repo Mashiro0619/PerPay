@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { z } from "zod";
 
 import { statementFor } from "../database/statement.ts";
@@ -35,10 +35,11 @@ export type AdminAccessInput = z.infer<typeof adminAccessInputSchema>;
 
 let cachedRawAccess: { raw: string; value: AdminAccess } | null = null;
 let cachedPolicy: ReturnType<typeof createIpPolicy> | undefined;
-const getAccess = statementFor("SELECT admin_access FROM runtime_configuration WHERE singleton_key = 1");
+const accessSql = "SELECT admin_access FROM runtime_configuration WHERE singleton_key = 1";
+const currentAccess = statementFor(accessSql);
 
-function storedAccessJson(connection: DatabaseSync): string {
-  const row = getAccess(connection).get() as { admin_access: string } | undefined;
+function storedAccessJson(statement: StatementSync): string {
+  const row = statement.get() as { admin_access: string } | undefined;
   if (!row) throw new Error("runtime configuration singleton is missing");
   return row.admin_access;
 }
@@ -52,12 +53,18 @@ export function parseStoredAdminAccess(raw: string): AdminAccess {
 }
 
 export function readAdminAccess(connection: DatabaseSync): AdminAccess {
-  return parseStoredAdminAccess(storedAccessJson(connection));
+  return parseStoredAdminAccess(storedAccessJson(currentAccess(connection)));
+}
+
+/** Integrity checks must exercise both SQL preparation and parsing independently of runtime caches. */
+export function inspectAdminAccess(connection: DatabaseSync, recoverable = false): AdminAccess {
+  const schema = recoverable ? recoverableAdminAccessSchema : storedAdminAccessSchema;
+  return schema.parse(JSON.parse(storedAccessJson(connection.prepare(accessSql))));
 }
 
 /** Reads persisted allowlist syntax for offline disable recovery even if an enabled legacy rule fails strict checks. */
 export function readRecoverableAdminAccess(connection: DatabaseSync): AdminAccess {
-  return recoverableAdminAccessSchema.parse(JSON.parse(storedAccessJson(connection)));
+  return inspectAdminAccess(connection, true);
 }
 
 export function createAdminAccessPolicy(cidrs: readonly string[]) {
