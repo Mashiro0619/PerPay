@@ -1,6 +1,7 @@
-import { ApiError, readCsrfToken, type CheckoutAssetMetadata } from "@/api/client";
+import { api, result, type CheckoutAssetMetadata } from "@/api/client";
 import {
   CHECKOUT_ASSET_RULES,
+  CHECKOUT_ASSET_VERSION_PATTERN,
   parseCheckoutAssetBytes,
   type CheckoutAssetKind,
   type CheckoutAssetMimeType,
@@ -150,29 +151,20 @@ export async function uploadCheckoutAsset(
   asset: ProcessedCheckoutAsset,
   expectedVersion: string | null,
 ): Promise<CheckoutAssetMetadata> {
-  const headers = new Headers();
-  headers.set("Content-Type", asset.mimeType);
-  const csrf = readCsrfToken();
-  if (csrf) headers.set("X-CSRF-Token", csrf);
-
-  const bodyBytes = new Uint8Array(asset.bytes.byteLength);
-  bodyBytes.set(asset.bytes);
-
-  const response = await fetch(
-    `/api/admin/v1/checkout-assets/${encodeURIComponent(ownerType)}/${encodeURIComponent(ownerId)}/${encodeURIComponent(kind)}?expected_version=${expectedVersion ?? "none"}`,
-    {
-      method: "PUT",
-      credentials: "same-origin",
-      cache: "no-store",
-      headers,
-      body: new Blob([bodyBytes], { type: asset.mimeType }),
-    },
-  );
-  const payload = await response.json().catch(() => null);
-  if (!response.ok) {
-    throw new ApiError(response, payload);
+  const { data } = await result(api.uploadAdminCheckoutAsset({
+    path: { ownerType, ownerId, kind },
+    query: { expected_version: expectedVersion ?? "none" },
+    headers: { "Content-Type": asset.mimeType },
+    body: new Blob([new Uint8Array(asset.bytes)], { type: asset.mimeType }),
+  }));
+  if (
+    data?.owner_type !== ownerType || data.owner_id !== ownerId || data.asset_kind !== kind ||
+    data.mime_type !== asset.mimeType || data.byte_size !== asset.bytes.byteLength ||
+    !CHECKOUT_ASSET_VERSION_PATTERN.test(data.version)
+  ) {
+    throw new Error("未收到对应的素材信息，请刷新后核实发布结果。");
   }
-  return (payload as { data: CheckoutAssetMetadata }).data;
+  return data;
 }
 
 export async function deleteCheckoutAsset(
@@ -181,21 +173,8 @@ export async function deleteCheckoutAsset(
   kind: CheckoutAssetKind,
   expectedVersion: string,
 ): Promise<void> {
-  const headers = new Headers();
-  const csrf = readCsrfToken();
-  if (csrf) headers.set("X-CSRF-Token", csrf);
-
-  const response = await fetch(
-    `/api/admin/v1/checkout-assets/${encodeURIComponent(ownerType)}/${encodeURIComponent(ownerId)}/${encodeURIComponent(kind)}?expected_version=${expectedVersion}`,
-    {
-      method: "DELETE",
-      credentials: "same-origin",
-      cache: "no-store",
-      headers,
-    },
-  );
-  if (!response.ok && response.status !== 204) {
-    const payload = await response.json().catch(() => null);
-    throw new ApiError(response, payload);
-  }
+  await result(api.deleteAdminCheckoutAsset({
+    path: { ownerType, ownerId, kind },
+    query: { expected_version: expectedVersion },
+  }));
 }

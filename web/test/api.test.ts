@@ -4,6 +4,7 @@ import { waitFor } from "@testing-library/react";
 import { api, ApiError, csvResult, invalidateSessionRequests, queryClient, readCsrfToken, result } from "../src/api/client";
 import { client } from "../src/api/generated/client.gen";
 import { apiError, json } from "./fixtures";
+import { deleteCheckoutAsset, uploadCheckoutAsset } from "../src/lib/checkout-asset-upload";
 
 describe("administrator API boundary", () => {
   it("cancels old session requests without preventing requests from the next session", async () => {
@@ -201,6 +202,20 @@ describe("administrator API boundary", () => {
     await expect(csvResult(Promise.resolve({ data, response }))).rejects.toMatchObject({
       code: "invalid_response",
     });
+  });
+
+  it("applies the session write barrier to binary asset changes", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const asset = { bytes: new Uint8Array([1, 2, 3]), mimeType: "image/webp", width: 400, height: 160 } as const;
+    const upload = uploadCheckoutAsset("site", "store", "banner", asset, null);
+    const remove = deleteCheckoutAsset("site", "store", "banner", "0123456789ab");
+    invalidateSessionRequests();
+
+    await Promise.all([upload, remove].map((pending) =>
+      expect(pending).rejects.toMatchObject({ name: "AbortError" }),
+    ));
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("prevents configured cross-origin requests before fetch", async () => {
