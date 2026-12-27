@@ -305,7 +305,7 @@ export class SiteStore {
       WHERE site.deleted_at IS NULL ORDER BY s.client_id, s.secret_name`).all() as unknown as
       Array<SecretRow & {client_id: string; secret_name: SiteSecretPurpose}>;
     for (const row of rows) {
-      this.#decrypt(row.client_id, row.secret_name, row);
+      decryptSiteSecret(this.#cipher, row.client_id, row.secret_name, row);
       const current = requiredSite(connection, row.client_id);
       this.#replaceSecret(connection, current, row.secret_name, now, 0);
       appendAuditEvent(connection, { actorType: "SYSTEM", action: "site.native_key_upgraded", outcome: "SUCCESS",
@@ -380,7 +380,7 @@ export class SiteStore {
       requiredSite(connection, clientId);
       const row = readSecret(connection, clientId, purpose);
       if (!row) throw new SiteError("site_secret_missing", "尚未生成该网站的密钥。");
-      const secret = this.#decrypt(clientId, purpose, row);
+      const secret = decryptSiteSecret(this.#cipher, clientId, purpose, row);
       auditSite(connection, audit, "site.secret_viewed", clientId, now, { purpose });
       return secret;
     });
@@ -398,11 +398,11 @@ export class SiteStore {
         const previous = readPrevious(connection, clientId, "api_secret", now);
         if (!previous || previous.key_id !== keyId || apiKeyId(previous.secret_fingerprint) !== keyId) return null;
         return { clientId, apiClientId, keyVersion: integer(previous.key_version), secretFingerprint: previous.secret_fingerprint,
-          secret: this.#decrypt(clientId, "api_secret", previous) };
+          secret: decryptSiteSecret(this.#cipher, clientId, "api_secret", previous) };
       }
       const row = readSecret(connection, clientId, "api_secret");
       if (!row || row.secret_fingerprint !== active.secretFingerprint) throw new Error("website API credential is inconsistent");
-      return { clientId, apiClientId, keyVersion: active.keyVersion, secretFingerprint: active.secretFingerprint, secret: this.#decrypt(clientId, "api_secret", row) };
+      return { clientId, apiClientId, keyVersion: active.keyVersion, secretFingerprint: active.secretFingerprint, secret: decryptSiteSecret(this.#cipher, clientId, "api_secret", row) };
     });
   }
 
@@ -447,27 +447,56 @@ export class SiteStore {
     return this.#database.read(connection => {
       if (!readSite(connection, clientId)) return null;
       const row = readSecret(connection, clientId, "webhook_secret");
-      return row ? this.#decrypt(clientId, "webhook_secret", row) : null;
+      return row ? decryptSiteSecret(this.#cipher, clientId, "webhook_secret", row) : null;
     });
   }
 
   previousNotificationSecret(clientId: string, now: number) {
     return this.#database.read(connection => {
       const row = readPrevious(connection, clientId, "webhook_secret", now);
-      return row ? { keyId: row.key_id, secret: this.#decrypt(clientId, "webhook_secret", row), expiresAt: integer(row.expires_at) } : null;
+      return row ? { keyId: row.key_id, secret: decryptSiteSecret(this.#cipher, clientId, "webhook_secret", row), expiresAt: integer(row.expires_at) } : null;
     });
   }
+}
 
-  #decrypt(clientId: string, purpose: SiteSecretPurpose, row: SecretRow): string {
-    const plaintext = this.#cipher.decrypt(clientId, purpose, integer(row.secret_version), {
-      cipherVersion: integer(row.cipher_version) as 1, nonce: Buffer.from(row.nonce), ciphertext: Buffer.from(row.ciphertext), authenticationTag: Buffer.from(row.authentication_tag),
-    });
-    try {
-      const value = plaintext.toString("utf8");
-      if (!isCanonicalSecret(value) || secretFingerprint(purpose, value) !== row.secret_fingerprint) throw new Error("website secret fingerprint is invalid");
-      return merchantSecret(purpose, value);
-    } finally { plaintext.fill(0); }
+function decryptSiteSecret(
+  cipher: SiteSecretCipher, clientId: string, purpose: SiteSecretPurpose, row: SecretRow,
+): string {
+  const plaintext = cipher.decrypt(clientId, purpose, integer(row.secret_version), {
+    cipherVersion: integer(row.cipher_version) as 1,
+    nonce: Buffer.from(row.nonce),
+    ciphertext: Buffer.from(row.ciphertext),
+    authenticationTag: Buffer.from(row.authentication_tag),
+  });
+  try {
+    const value = plaintext.toString("utf8");
+    if (!isCanonicalSecret(value) || secretFingerprint(purpose, value) !== row.secret_fingerprint) {
+      throw new Error("website secret fingerprint is invalid");
+    }
+    return merchantSecret(purpose, value);
+  } finally {
+    plaintext.fill(0);
   }
+}
+
+/** Export only a current key, in the transaction that checks site revision and audits the download. */
+export function exportSiteSecret(
+  connection: DatabaseSync, cipher: SiteSecretCipher, clientId: string, purpose: SiteSecretPurpose,
+): string {
+  const row = readSecret(connection, clientId, purpose);
+  if (!row) throw new SiteError("site_secret_missing", "请先生成网站 API 和通知密钥。");
+  const active = purpose === "api_secret"
+    ? connection.prepare(`
+        SELECT 1 FROM api_client_keys AS key JOIN api_client_config AS config
+          ON config.client_id = key.client_id AND config.key_version = key.key_version
+          AND config.secret_fingerprint = key.secret_fingerprint
+        WHERE key.client_id = ? AND key.secret_fingerprint = ? AND key.retired_at IS NULL AND config.enabled = 1
+      `)
+    : connection.prepare(`
+        SELECT 1 FROM webhook_signing_keys WHERE client_id = ? AND secret_fingerprint = ? AND retired_at IS NULL
+      `);
+  if (!active.get(clientId, row.secret_fingerprint)) throw new Error("website export secret does not match the active signing key");
+  return decryptSiteSecret(cipher, clientId, purpose, row);
 }
 
 // Replaying a successful command must also find a site deleted since the command.
@@ -496,7 +525,7 @@ export function assertSiteCanCreate(
   }
   return site.configuration;
 }
-function requiredSite(connection: DatabaseSync, clientId: string): SiteSnapshot {
+export function requiredSite(connection: DatabaseSync, clientId: string): SiteSnapshot {
   const site = readSite(connection, clientId);
   if (!site) throw new SiteError("site_not_found", "业务网站不存在。");
   return site;

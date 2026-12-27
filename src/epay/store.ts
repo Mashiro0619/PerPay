@@ -7,12 +7,10 @@ import { assertChangedOnce, statementFor } from "../database/statement.ts";
 import { auditSiteContext, redactedAuditChange } from "../audit/context.ts";
 import { RuntimeSecretCipher } from "../settings/crypto.ts";
 import { ensureRuntimeMasterKeyGuard } from "../settings/master-key-guard.ts";
-import { fingerprintSecret, isCanonicalSecret } from "../settings/model.ts";
-import { fingerprintApiSecret } from "../identity/service.ts";
 import type { SettingsAuditContext } from "../settings/store.ts";
-import { SiteSecretCipher, merchantSecret } from "../sites/crypto.ts";
+import { SiteSecretCipher } from "../sites/crypto.ts";
 import { siteClientIdSchema, type SiteSnapshot } from "../sites/model.ts";
-import { readSite, SiteError } from "../sites/store.ts";
+import { exportSiteSecret, readSite, requiredSite, SiteError } from "../sites/store.ts";
 import {
   epayConfigurationInputSchema,
   type EpayCredentialPurpose,
@@ -43,11 +41,17 @@ interface OrderRow {
   protocol: EpayProtocol; param: string | null; request_fingerprint: string;
   return_url: string | null; created_at: number | bigint;
 }
-interface NativeSecretRow {
-  secret_version: number | bigint; cipher_version: number | bigint;
-  secret_fingerprint: string;
-  nonce: Uint8Array; ciphertext: Uint8Array; authentication_tag: Uint8Array;
-}
+
+const purposes = ["v1_key", "v2_merchant", "v2_platform"] as const;
+const byPid = statementFor("SELECT * FROM epay_sites WHERE pid = ?");
+const bySite = statementFor("SELECT * FROM epay_sites WHERE site_id = ?");
+const activeKeys = statementFor("SELECT * FROM epay_credentials WHERE site_id = ? AND retired_at IS NULL");
+const activeKey = statementFor(`
+  SELECT * FROM epay_credentials WHERE site_id = ? AND purpose = ? AND retired_at IS NULL
+`);
+const currentSigningKey = statementFor(`
+  SELECT 1 FROM epay_credentials WHERE credential_id = ? AND site_id = ? AND purpose = ? AND retired_at IS NULL
+`);
 
 export type EpayErrorCode = "epay_revision_conflict" | "epay_secret_missing" | "epay_not_configured";
 export class EpayError extends Error {
@@ -87,9 +91,7 @@ export class EpayStore {
     if (safeInteger(current.revision) !== 0 || connection.prepare("SELECT 1 FROM epay_credentials WHERE site_id = ? LIMIT 1").get(siteId)) return false;
     const writtenAt = Math.max(safeInteger(current.updated_at), safeInteger(now));
     ensureRuntimeMasterKeyGuard(connection, this.#cipher, writtenAt);
-    for (const purpose of ["v1_key", "v2_merchant", "v2_platform"] as const) {
-      this.#rotateCredential(connection, siteId, purpose, audit, writtenAt);
-    }
+    for (const purpose of purposes) this.#issueCredential(connection, siteId, purpose, audit, writtenAt);
     updateConfiguration(connection, current, writtenAt, true, true);
     recordAudit(connection, audit, siteId, "epay.configuration_updated", writtenAt,
       { revision: 1, v1_enabled: true, v2_enabled: true, defaults_initialized: true });
@@ -98,7 +100,7 @@ export class EpayStore {
 
   get(siteId: string): EpaySiteSnapshot {
     siteClientIdSchema.parse(siteId);
-    return this.#database.read(connection => snapshot(connection, requiredSite(connection, siteId)));
+    return this.#database.read(connection => snapshot(connection, requiredSite(connection, siteId)).configuration);
   }
 
   update(siteId: string, input: unknown, audit: SettingsAuditContext, now = Date.now()): EpaySiteSnapshot {
@@ -109,18 +111,15 @@ export class EpayStore {
       const current = requiredConfiguration(connection, siteId);
       checkRevision(current, parsed.revision);
       const writtenAt = Math.max(safeInteger(current.updated_at), safeInteger(now));
-      if (parsed.v1_enabled && !readCredential(connection, siteId, "v1_key")) {
-        this.#rotateCredential(connection, siteId, "v1_key", audit, writtenAt);
-      }
-      if (parsed.v2_enabled) {
-        for (const purpose of ["v2_merchant", "v2_platform"] as const) {
-          if (!readCredential(connection, siteId, purpose)) this.#rotateCredential(connection, siteId, purpose, audit, writtenAt);
-        }
+      const keys = readKeys(connection, siteId);
+      for (const purpose of purposes) {
+        const enabled = purpose === "v1_key" ? parsed.v1_enabled : parsed.v2_enabled;
+        if (enabled && !keys.has(purpose)) this.#issueCredential(connection, siteId, purpose, audit, writtenAt);
       }
       updateConfiguration(connection, current, writtenAt, parsed.v1_enabled, parsed.v2_enabled);
       recordAudit(connection, audit, siteId, "epay.configuration_updated", writtenAt,
         { revision: parsed.revision + 1, v1_enabled: parsed.v1_enabled, v2_enabled: parsed.v2_enabled });
-      return snapshot(connection, site);
+      return snapshot(connection, site).configuration;
     });
   }
 
@@ -134,9 +133,11 @@ export class EpayStore {
       const current = requiredConfiguration(connection, siteId);
       checkRevision(current, revision);
       const writtenAt = Math.max(safeInteger(current.updated_at), safeInteger(now));
-      this.#rotateCredential(connection, siteId, purpose, audit, writtenAt);
+      const previous = activeKey(connection).get(siteId, purpose) as CredentialRow | undefined;
+      this.#issueCredential(connection, siteId, purpose, audit, writtenAt, previous);
       updateConfiguration(connection, current, writtenAt);
-      return { configuration: snapshot(connection, site), credentials: this.#credentials(connection, site) };
+      const state = snapshot(connection, site);
+      return { configuration: state.configuration, credentials: this.#credentials(state) };
     });
   }
 
@@ -147,7 +148,7 @@ export class EpayStore {
     requirePurpose(purpose);
     return this.#database.write(connection => {
       requiredSite(connection, siteId);
-      const row = readCredential(connection, siteId, purpose);
+      const row = activeKey(connection).get(siteId, purpose) as CredentialRow | undefined;
       if (!row) throw new EpayError("epay_secret_missing", "尚未生成该易支付密钥。");
       const secret = this.#decrypt(row);
       recordAudit(connection, audit, siteId, "epay.secret_viewed", safeInteger(now), { purpose, key_version: safeInteger(row.key_version) });
@@ -158,15 +159,17 @@ export class EpayStore {
   credential(pid: string, options: { protocol?: EpayProtocol; forCreation?: boolean } = {}): EpayCredentials | null {
     if (!canonicalNumber(pid)) return null;
     return this.#database.read(connection => {
-      const row = connection.prepare("SELECT site_id FROM epay_sites WHERE pid = ?").get(pid) as { site_id: string } | undefined;
-      const site = row ? readSite(connection, row.site_id) : null;
+      const row = byPid(connection).get(pid) as EpaySiteRow | undefined;
+      if (!row) return null;
+      const site = readSite(connection, row.site_id);
       if (!site) return null;
-      const configuration = snapshot(connection, site);
+      const state = snapshot(connection, site, row);
+      const { configuration } = state;
       if (options.forCreation && options.protocol === "epay_v1" && !configuration.v1Enabled) return null;
       if (options.forCreation && options.protocol === "epay_v2" && !configuration.v2Enabled) return null;
       if (options.protocol === "epay_v1" && configuration.v1KeyVersion === 0) return null;
       if (options.protocol === "epay_v2" && (configuration.merchantKeyVersion === 0 || configuration.platformKeyVersion === 0)) return null;
-      return this.#credentials(connection, site);
+      return this.#credentials(state);
     });
   }
 
@@ -174,14 +177,13 @@ export class EpayStore {
     siteClientIdSchema.parse(siteId);
     return this.#database.read(connection => {
       const site = readSite(connection, siteId);
-      return site ? this.#credentials(connection, site) : null;
+      return site ? this.#credentials(snapshot(connection, site)) : null;
     });
   }
 
   isCurrentSigningKey(siteId: string, protocol: EpayProtocol, keyId: string): boolean {
-    return this.#database.read(db => Boolean(db.prepare(
-      "SELECT 1 FROM epay_credentials WHERE credential_id = ? AND site_id = ? AND purpose = ? AND retired_at IS NULL",
-    ).get(keyId, siteId, protocol === "epay_v1" ? "v1_key" : "v2_platform")));
+    const purpose = protocol === "epay_v1" ? "v1_key" : "v2_platform";
+    return this.#database.read(db => currentSigningKey(db).get(keyId, siteId, purpose) !== undefined);
   }
 
   exportConfiguration(siteId: string, input: EpayExportInput, audit: SettingsAuditContext, now = Date.now()): EpayExportSnapshot {
@@ -191,18 +193,17 @@ export class EpayStore {
       const site = requiredSite(connection, siteId);
       if (site.revision !== input.siteRevision) throw new SiteError("site_revision_conflict", "网站配置已变更，请刷新后重新下载。");
       const current = requiredConfiguration(connection, siteId);
-      if (input.protocol !== "native") {
-        checkRevision(current, input.epayRevision);
-      }
-      const configuration = snapshot(connection, site);
+      if (input.protocol !== "native") checkRevision(current, input.epayRevision);
+      const state = snapshot(connection, site, current);
+      const { configuration } = state;
       let apiSecret: string | null = null;
       let webhookSecret: string | null = null;
       let credentials: EpayCredentials | null = null;
       if (input.protocol === "native") {
-        apiSecret = this.#nativeSecret(connection, siteId, "api_secret");
-        webhookSecret = this.#nativeSecret(connection, siteId, "webhook_secret");
+        apiSecret = exportSiteSecret(connection, this.#siteCipher, siteId, "api_secret");
+        webhookSecret = exportSiteSecret(connection, this.#siteCipher, siteId, "webhook_secret");
       } else {
-        credentials = this.#credentials(connection, site);
+        credentials = this.#credentials(state);
         if (input.protocol === "epay_v1" && !credentials.v1Key ||
             input.protocol === "epay_v2" && (!credentials.merchantPrivateKey || !credentials.platformPublicKey)) {
           throw new EpayError("epay_secret_missing", "请先生成所选易支付协议的密钥。");
@@ -268,11 +269,9 @@ export class EpayStore {
     });
   }
 
-  #credentials(connection: DatabaseSync, site: SiteSnapshot): EpayCredentials {
-    const v1 = readCredential(connection, site.clientId, "v1_key");
-    const merchant = readCredential(connection, site.clientId, "v2_merchant");
-    const platform = readCredential(connection, site.clientId, "v2_platform");
-    return { ...snapshot(connection, site), site,
+  #credentials(state: ReturnType<typeof snapshot>): EpayCredentials {
+    const { site, configuration, v1, merchant, platform } = state;
+    return { ...configuration, site,
       v1Key: v1 ? this.#decrypt(v1) : null,
       merchantPrivateKey: merchant ? this.#decrypt(merchant) : null,
       platformPrivateKey: platform ? this.#decrypt(platform) : null,
@@ -280,8 +279,10 @@ export class EpayStore {
       v1Fingerprint: v1?.fingerprint ?? null, merchantFingerprint: merchant?.fingerprint ?? null, platformFingerprint: platform?.fingerprint ?? null };
   }
 
-  #rotateCredential(connection: DatabaseSync, siteId: string, purpose: EpayCredentialPurpose, audit: SettingsAuditContext | undefined, now: number): void {
-    const previous = readCredential(connection, siteId, purpose);
+  #issueCredential(
+    connection: DatabaseSync, siteId: string, purpose: EpayCredentialPurpose,
+    audit: SettingsAuditContext | undefined, now: number, previous?: CredentialRow,
+  ): void {
     const version = previous ? safeInteger(previous.key_version) + 1 : 1;
     const createdAt = Math.max(now, previous ? safeInteger(previous.created_at) : 0);
     let secret: string;
@@ -319,24 +320,6 @@ export class EpayStore {
         throw new Error("epay public key does not match its encrypted private key");
       }
       return secret;
-    } finally { plaintext.fill(0); }
-  }
-
-  #nativeSecret(connection: DatabaseSync, siteId: string, purpose: "api_secret" | "webhook_secret"): string {
-    const row = connection.prepare("SELECT * FROM site_secrets WHERE client_id = ? AND secret_name = ?").get(siteId, purpose) as unknown as NativeSecretRow | undefined;
-    if (!row) throw new SiteError("site_secret_missing", "请先生成网站 API 和通知密钥。");
-    const plaintext = this.#siteCipher.decrypt(siteId, purpose, safeInteger(row.secret_version), encryptedSecret(row));
-    try {
-      const secret = plaintext.toString("utf8");
-      const fingerprint = purpose === "api_secret" ? fingerprintApiSecret(secret) : fingerprintSecret(secret, "webhook-signing-key");
-      if (!isCanonicalSecret(secret) || fingerprint !== row.secret_fingerprint) throw new Error("website export secret fingerprint mismatch");
-      const active = purpose === "api_secret"
-        ? connection.prepare(`SELECT key.key_version FROM api_client_keys AS key JOIN api_client_config AS config ON config.client_id = key.client_id
-            AND config.key_version = key.key_version AND config.secret_fingerprint = key.secret_fingerprint
-            WHERE key.client_id = ? AND key.secret_fingerprint = ? AND key.retired_at IS NULL AND config.enabled = 1`).get(siteId, fingerprint)
-        : connection.prepare("SELECT key_version FROM webhook_signing_keys WHERE client_id = ? AND secret_fingerprint = ? AND retired_at IS NULL").get(siteId, fingerprint);
-      if (!active) throw new Error("website export secret does not match the active signing key");
-      return merchantSecret(purpose, secret);
     } finally { plaintext.fill(0); }
   }
 }
@@ -400,33 +383,38 @@ export function credentialFingerprint(purpose: EpayCredentialPurpose, secret: st
 
 export function publicKeyFingerprint(key: string): string { return createHash("sha256").update(key).digest("hex"); }
 
-function requiredSite(connection: DatabaseSync, siteId: string): SiteSnapshot {
-  const site = readSite(connection, siteId);
-  if (!site) throw new SiteError("site_not_found", "业务网站不存在。");
-  return site;
-}
-
 function requiredConfiguration(connection: DatabaseSync, siteId: string): EpaySiteRow {
-  const row = connection.prepare("SELECT * FROM epay_sites WHERE site_id = ?").get(siteId) as unknown as EpaySiteRow | undefined;
+  const row = bySite(connection).get(siteId) as EpaySiteRow | undefined;
   if (!row) throw new EpayError("epay_not_configured", "易支付网站配置尚未初始化。");
   return row;
 }
 
-function readCredential(connection: DatabaseSync, siteId: string, purpose: EpayCredentialPurpose): CredentialRow | undefined {
-  return connection.prepare("SELECT * FROM epay_credentials WHERE site_id = ? AND purpose = ? AND retired_at IS NULL")
-    .get(siteId, purpose) as unknown as CredentialRow | undefined;
+function readKeys(connection: DatabaseSync, siteId: string) {
+  const rows = activeKeys(connection).all(siteId) as unknown as CredentialRow[];
+  return new Map(rows.map(row => [row.purpose, row]));
 }
 
-function snapshot(connection: DatabaseSync, site: SiteSnapshot): EpaySiteSnapshot {
-  const row = requiredConfiguration(connection, site.clientId);
-  const v1 = readCredential(connection, site.clientId, "v1_key");
-  const merchant = readCredential(connection, site.clientId, "v2_merchant");
-  const platform = readCredential(connection, site.clientId, "v2_platform");
-  return { siteId: site.clientId, clientId: site.apiClientId, pid: String(row.pid), revision: safeInteger(row.revision),
-    v1Enabled: Number(row.v1_enabled) === 1, v2Enabled: Number(row.v2_enabled) === 1,
-    v1KeyVersion: v1 ? safeInteger(v1.key_version) : 0, merchantKeyVersion: merchant ? safeInteger(merchant.key_version) : 0,
+// Keep encrypted rows private to the operation. Only the public projection
+// may be serialized or returned by settings reads.
+function snapshot(connection: DatabaseSync, site: SiteSnapshot, row = requiredConfiguration(connection, site.clientId)) {
+  const keys = readKeys(connection, site.clientId);
+  const v1 = keys.get("v1_key");
+  const merchant = keys.get("v2_merchant");
+  const platform = keys.get("v2_platform");
+  const configuration: EpaySiteSnapshot = {
+    siteId: site.clientId,
+    clientId: site.apiClientId,
+    pid: String(row.pid),
+    revision: safeInteger(row.revision),
+    v1Enabled: Number(row.v1_enabled) === 1,
+    v2Enabled: Number(row.v2_enabled) === 1,
+    v1KeyVersion: v1 ? safeInteger(v1.key_version) : 0,
+    merchantKeyVersion: merchant ? safeInteger(merchant.key_version) : 0,
     platformKeyVersion: platform ? safeInteger(platform.key_version) : 0,
-    merchantPublicKey: merchant?.public_key ?? null, platformPublicKey: platform?.public_key ?? null };
+    merchantPublicKey: merchant?.public_key ?? null,
+    platformPublicKey: platform?.public_key ?? null,
+  };
+  return { site, configuration, v1, merchant, platform };
 }
 
 function mapOrder(row: OrderRow): EpayOrderMetadata {
@@ -434,13 +422,13 @@ function mapOrder(row: OrderRow): EpayOrderMetadata {
     param: row.param, requestFingerprint: row.request_fingerprint, returnUrl: row.return_url, createdAt: safeInteger(row.created_at) };
 }
 
-function encryptedSecret(row: NativeSecretRow | CredentialRow) {
+function encryptedSecret(row: CredentialRow) {
   return { cipherVersion: safeInteger(row.cipher_version) as 1, nonce: Buffer.from(row.nonce),
     ciphertext: Buffer.from(row.ciphertext), authenticationTag: Buffer.from(row.authentication_tag) };
 }
 
 function requirePurpose(purpose: EpayCredentialPurpose): void {
-  if (!["v1_key", "v2_merchant", "v2_platform"].includes(purpose)) throw new RangeError("invalid epay credential purpose");
+  if (!purposes.includes(purpose)) throw new RangeError("invalid epay credential purpose");
 }
 
 function safeInteger(value: number | bigint): number {
