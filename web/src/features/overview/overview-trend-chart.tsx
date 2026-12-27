@@ -11,11 +11,7 @@ import {
 } from "recharts";
 import { cn } from "cn";
 import type { DashboardChartType } from "@/api/client";
-import {
-  ChartContainer,
-  ChartTooltip,
-  type ChartConfig,
-} from "@/components/ui/chart";
+import { ChartContainer, ChartTooltip } from "@/components/ui/chart";
 import { count, money } from "@/lib/format";
 
 export type OverviewMetricMode = "amount" | "orders" | "webhooks";
@@ -57,12 +53,6 @@ const series = {
     { day: "notifications_failed", total: "cumFailed", label: "通知失败", style: colors.danger },
   ],
 } as const;
-
-const chartConfig: ChartConfig = {};
-for (const { day, total, label, style } of Object.values(series).flat()) {
-  chartConfig[day] = { label, color: style.color };
-  chartConfig[total] = { label: `累计${label}`, color: style.color };
-}
 
 const detailClass = "flex items-center justify-between gap-4 text-[11px] text-muted-foreground";
 
@@ -196,7 +186,7 @@ function OverviewTrendChart({
   );
 
   return (
-    <ChartContainer config={chartConfig} className="aspect-auto h-[220px] w-full sm:h-[250px]">
+    <ChartContainer className="aspect-auto h-[220px] w-full sm:h-[250px]">
       <Chart data={chartData} margin={{ left: 2, right: 8, top: 8, bottom: 0 }}>
         {!bars && (
           <defs>
