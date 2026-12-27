@@ -148,6 +148,29 @@ describe("website transactional store", () => {
       assert.equal(f.store.credential(a.clientId)?.secret, rotated.secret);
     } finally { f.close(); }
   });
+  it("rolls back rotation when the required history or grace change is skipped", () => {
+    const f = prepared();
+    try {
+      const { clientId } = f.store.create(f.input(), audit, 10);
+      const first = f.store.rotateSecret(clientId, "api_secret", 0, audit, 20);
+      const second = f.store.rotateSecret(clientId, "api_secret", 1, audit, 30);
+      const before = f.store.get(clientId);
+      const rotate = () => f.store.rotateSecret(clientId, "api_secret", 2, audit, 40, 0);
+      for (const operation of ["DELETE ON site_secret_grace", "UPDATE ON api_client_config"]) {
+        f.connection.exec(`CREATE TEMP TRIGGER skip_key BEFORE ${operation} BEGIN SELECT RAISE(IGNORE); END`);
+        assert.throws(rotate, /changed 0 rows/);
+        f.connection.exec("DROP TRIGGER skip_key");
+        assert.deepEqual(f.store.get(clientId), before);
+        assert.equal(f.store.credential(clientId, first.keyId!, 40)?.secret, first.secret);
+        assert.equal(f.store.credential(clientId)?.secret, second.secret);
+      }
+      const latest = rotate();
+      assert.equal(f.store.credential(clientId)?.secret, latest.secret);
+      assert.equal(f.store.credential(clientId, first.keyId!, 41), null);
+      assert.equal(f.store.credential(clientId, second.keyId!, 41), null);
+    } finally { f.close(); }
+  });
+
   it("keeps global key references and independent website notification versions", () => {
     const f = prepared();
     try {

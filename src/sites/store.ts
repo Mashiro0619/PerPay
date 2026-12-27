@@ -5,6 +5,7 @@ import { prepareDispatchIndex } from "../notifications/dispatch-index.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent, IdentityTransaction } from "../database/identity-store.ts";
+import { assertChangedOnce, statementFor } from "../database/statement.ts";
 import { auditChanges, auditSiteContext, redactedAuditChange, type AuditChange } from "../audit/context.ts";
 import { fingerprintApiSecret } from "../identity/service.ts";
 import { fingerprintSecret, isCanonicalSecret } from "../settings/model.ts";
@@ -89,6 +90,40 @@ export class SiteError extends Error {
   }
 }
 
+const advanceRevision = statementFor(`
+  UPDATE sites SET revision = revision + 1, updated_at = ?
+   WHERE client_id = ? AND revision = ? AND deleted_at IS NULL
+`);
+const clearGrace = statementFor("DELETE FROM site_secret_grace WHERE client_id = ? AND secret_name = ?");
+const keepGrace = statementFor(`
+  INSERT INTO site_secret_grace(
+    client_id, secret_name, secret_version, key_version, key_id, cipher_version,
+    nonce, ciphertext, authentication_tag, secret_fingerprint, expires_at
+  )
+  SELECT client_id, secret_name, secret_version, ?, ?, cipher_version,
+         nonce, ciphertext, authentication_tag, secret_fingerprint, ?
+    FROM site_secrets WHERE client_id = ? AND secret_name = ?
+`);
+const storeSecret = statementFor(`
+  INSERT INTO site_secrets(
+    client_id, secret_name, secret_version, cipher_version, nonce, ciphertext,
+    authentication_tag, secret_fingerprint, updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(client_id, secret_name) DO UPDATE SET
+    secret_version = excluded.secret_version, cipher_version = excluded.cipher_version,
+    nonce = excluded.nonce, ciphertext = excluded.ciphertext,
+    authentication_tag = excluded.authentication_tag,
+    secret_fingerprint = excluded.secret_fingerprint, updated_at = excluded.updated_at
+`);
+
+function clearPrevious(connection: DatabaseSync, site: SiteSnapshot, purpose: SiteSecretPurpose): boolean {
+  const expires = purpose === "api_secret" ? site.apiPreviousExpiresAt : site.webhookPreviousExpiresAt;
+  const { changes } = clearGrace(connection).run(site.clientId, purpose);
+  if (expires === null && !changes) return false;
+  assertChangedOnce(changes, "site secret grace removal");
+  return true;
+}
+
 export class SiteStore {
   readonly #database: DatabaseOwner;
   readonly #cipher: SiteSecretCipher;
@@ -168,7 +203,11 @@ export class SiteStore {
         "INSERT INTO site_api_client_ids(api_client_id, client_id, is_current, created_at) VALUES (?, ?, 1, ?)",
       ).run(clientId, clientId, now);
       this.epay.initializeSite(connection, clientId, audit, now);
-      connection.prepare("INSERT INTO site_creation_requests(operation_id, request_fingerprint, client_id, created_at) VALUES (?, ?, ?, ?)").run(parsed.operation_id, fingerprint, clientId, now);
+      const recorded = connection.prepare(`
+        INSERT INTO site_creation_requests(operation_id, request_fingerprint, client_id, created_at)
+        VALUES (?, ?, ?, ?)
+      `).run(parsed.operation_id, fingerprint, clientId, now);
+      assertChangedOnce(recorded.changes, "site creation request");
       const created = requiredSite(connection, clientId);
       auditSite(connection, audit, "site.created", clientId, now, { revision: 0 },
         auditChanges(null, summarizeConfigurationForAudit(created.configuration), SITE_AUDIT_FIELDS));
@@ -202,12 +241,12 @@ export class SiteStore {
           .run(writtenAt, clientId).changes);
         connection.prepare("INSERT INTO site_api_client_ids(api_client_id, client_id, is_current, created_at) VALUES (?, ?, 1, ?)")
           .run(parsed.client_id, clientId, writtenAt);
-        changed(connection.prepare("UPDATE sites SET revision = revision + 1, updated_at = ? WHERE client_id = ? AND revision = ? AND deleted_at IS NULL")
-          .run(writtenAt, clientId, parsed.revision).changes);
+        changed(advanceRevision(connection).run(writtenAt, clientId, parsed.revision).changes);
       }
-      connection.prepare(`INSERT INTO site_client_id_changes(operation_id, client_id, request_fingerprint,
+      const recorded = connection.prepare(`INSERT INTO site_client_id_changes(operation_id, client_id, request_fingerprint,
         previous_api_client_id, next_api_client_id, revision, changed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(parsed.operation_id, clientId, fingerprint, current.apiClientId, parsed.client_id, parsed.revision, Number(didChange), writtenAt);
+      assertChangedOnce(recorded.changes, "site client ID change");
       auditSite(connection, audit, "site.client_id_changed", clientId, writtenAt, {
         operation_id: parsed.operation_id, request_fingerprint: fingerprint,
         previous_api_client_id: current.apiClientId, next_api_client_id: parsed.client_id,
@@ -251,7 +290,9 @@ export class SiteStore {
          UNION ALL SELECT 1 FROM archived_order_keys WHERE api_client_id = ? LIMIT 1`,
       ).get(clientId, clientId);
       if (history) throw new SiteError("site_has_history", "有历史订单的网站不能删除，请使用暂停接单。");
-      connection.prepare("UPDATE api_client_config SET enabled = 0, updated_at = max(updated_at, ?) WHERE client_id = ?").run(now, clientId);
+      const disabled = connection.prepare("UPDATE api_client_config SET enabled = 0, updated_at = max(updated_at, ?) WHERE client_id = ?")
+        .run(now, clientId);
+      assertChangedOnce(disabled.changes, "site credential deactivation");
       changed(connection.prepare("UPDATE site_api_client_ids SET retired_at = max(created_at, ?) WHERE client_id = ? AND is_current = 1 AND retired_at IS NULL")
         .run(now, clientId).changes);
       if (connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'checkout_assets'").get()) {
@@ -277,7 +318,8 @@ export class SiteStore {
         subjectType: "website", subjectId: row.client_id, occurredAt: Math.max(current.updatedAt, now),
         details: { purpose: row.secret_name, version: integer(row.secret_version) + 1 } });
     }
-    connection.exec("DELETE FROM system_metadata WHERE key='native_key_upgrade_pending'");
+    const cleared = connection.prepare("DELETE FROM system_metadata WHERE key='native_key_upgrade_pending'").run();
+    assertChangedOnce(cleared.changes, "native key upgrade completion");
   }
 
   rotateSecret(clientId: string, purpose: SiteSecretPurpose, revision: number, audit: SettingsAuditContext, now = Date.now(), graceSeconds = 86_400) {
@@ -302,7 +344,7 @@ export class SiteStore {
     const fingerprint = secretFingerprint(purpose, secret);
     const encrypted = this.#cipher.encrypt(clientId, purpose, version, secret);
     const writtenAt = Math.max(now, current.updatedAt);
-    connection.prepare("DELETE FROM site_secret_grace WHERE client_id=? AND secret_name=?").run(clientId, purpose);
+    clearPrevious(connection, current, purpose);
     if (previous && graceSeconds > 0) {
       const prior = purpose === "api_secret"
         ? new IdentityTransaction(connection).activeApiClient(clientId)
@@ -310,19 +352,17 @@ export class SiteStore {
           .get(clientId) as { keyVersion: number | bigint } | undefined;
       const priorId = purpose === "api_secret" ? current.apiKeyId : current.webhookKeyId;
       if (!prior || !priorId) throw new Error("missing active site key");
-      connection.prepare(`INSERT INTO site_secret_grace(
-        client_id, secret_name, secret_version, key_version, key_id, cipher_version, nonce, ciphertext,
-        authentication_tag, secret_fingerprint, expires_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(clientId, purpose, previous.secret_version,
-        prior.keyVersion, priorId, previous.cipher_version, previous.nonce, previous.ciphertext,
-        previous.authentication_tag, previous.secret_fingerprint, writtenAt + graceSeconds * 1000);
+      const retained = keepGrace(connection).run(prior.keyVersion, priorId, writtenAt + graceSeconds * 1000, clientId, purpose);
+      assertChangedOnce(retained.changes, "site secret grace insertion");
     }
-    connection.prepare(
-      "INSERT INTO site_secrets(client_id, secret_name, secret_version, cipher_version, nonce, ciphertext, authentication_tag, secret_fingerprint, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(client_id, secret_name) DO UPDATE SET secret_version = excluded.secret_version, cipher_version = excluded.cipher_version, nonce = excluded.nonce, ciphertext = excluded.ciphertext, authentication_tag = excluded.authentication_tag, secret_fingerprint = excluded.secret_fingerprint, updated_at = excluded.updated_at",
-    ).run(clientId, purpose, version, encrypted.cipherVersion, encrypted.nonce, encrypted.ciphertext, encrypted.authenticationTag, fingerprint, writtenAt);
+    const saved = storeSecret(connection).run(
+      clientId, purpose, version, encrypted.cipherVersion, encrypted.nonce,
+      encrypted.ciphertext, encrypted.authenticationTag, fingerprint, writtenAt,
+    );
+    assertChangedOnce(saved.changes, "site secret replacement");
     if (purpose === "api_secret") new IdentityTransaction(connection).syncApiClient(clientId, fingerprint, writtenAt);
     else syncSiteSigningKey(connection, clientId, fingerprint, writtenAt);
-    changed(connection.prepare("UPDATE sites SET revision = revision + 1, updated_at = ? WHERE client_id = ? AND revision = ? AND deleted_at IS NULL").run(writtenAt, clientId, revision).changes);
+    changed(advanceRevision(connection).run(writtenAt, clientId, revision).changes);
     const updated = requiredSite(connection, clientId);
     return { site: updated, secret: merchantSecret(purpose, secret), version,
       keyId: purpose === "webhook_secret" ? updated.webhookKeyId : updated.apiKeyId };
@@ -332,10 +372,9 @@ export class SiteStore {
     return this.#database.write(connection => {
       const current = requiredSite(connection, clientId);
       checkRevision(current.revision, revision);
-      const result = connection.prepare("DELETE FROM site_secret_grace WHERE client_id=? AND secret_name=?").run(clientId, purpose);
-      if (!result.changes) return current;
+      if (!clearPrevious(connection, current, purpose)) return current;
       const at = Math.max(now, current.updatedAt);
-      changed(connection.prepare("UPDATE sites SET revision=revision+1,updated_at=? WHERE client_id=? AND revision=?").run(at, clientId, revision).changes);
+      changed(advanceRevision(connection).run(at, clientId, revision).changes);
       auditSite(connection, audit, "site.secret_previous_revoked", clientId, at, { purpose, revision: revision + 1 });
       return requiredSite(connection, clientId);
     });
@@ -603,9 +642,20 @@ export function syncSiteSigningKey(connection: DatabaseSync, clientId: string, f
   const active = connection.prepare("SELECT key_version, site_key_version, key_id, secret_fingerprint, activated_at FROM webhook_signing_keys WHERE client_id = ? AND retired_at IS NULL").get(clientId) as { key_version: number | bigint; site_key_version: number | bigint; key_id: string; secret_fingerprint: string; activated_at: number | bigint } | undefined;
   if (active?.secret_fingerprint === fingerprint) return active.key_id;
   const timestamp = Math.max(now, active ? integer(active.activated_at) : now);
-  if (active) connection.prepare("UPDATE webhook_signing_keys SET retired_at = ? WHERE key_version = ? AND client_id = ? AND retired_at IS NULL").run(timestamp, active.key_version, clientId);
+  if (active) {
+    const retired = connection.prepare(`
+      UPDATE webhook_signing_keys SET retired_at = ?
+       WHERE key_version = ? AND client_id = ? AND retired_at IS NULL
+    `).run(timestamp, active.key_version, clientId);
+    assertChangedOnce(retired.changes, "site signing key retirement");
+  }
   const next = connection.prepare("SELECT coalesce(max(key_version), 0) + 1 AS version FROM webhook_signing_keys").get() as { version: number | bigint };
   const keyId = randomUUID();
-  connection.prepare("INSERT INTO webhook_signing_keys(client_id, site_key_version, key_version, key_id, secret_fingerprint, activated_at, retired_at) VALUES (?, ?, ?, ?, ?, ?, NULL)").run(clientId, active ? integer(active.site_key_version) + 1 : 1, next.version, keyId, fingerprint, timestamp);
+  const inserted = connection.prepare(`
+    INSERT INTO webhook_signing_keys(
+      client_id, site_key_version, key_version, key_id, secret_fingerprint, activated_at, retired_at
+    ) VALUES (?, ?, ?, ?, ?, ?, NULL)
+  `).run(clientId, active ? integer(active.site_key_version) + 1 : 1, next.version, keyId, fingerprint, timestamp);
+  assertChangedOnce(inserted.changes, "site signing key activation");
   return keyId;
 }
