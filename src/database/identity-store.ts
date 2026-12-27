@@ -3,6 +3,7 @@ import { API_NONCE_PATTERN } from "../security/api-signature.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "./database.ts";
+import { statementFor } from "./statement.ts";
 import { currentAuditContext, serializeAuditContext, type AuditContextInput } from "../audit/context.ts";
 
 const MAX_AUDIT_DETAILS_BYTES = 8 * 1024;
@@ -731,6 +732,19 @@ export class IdentityTransaction extends IdentityReadTransaction {
   }
 }
 
+const writeAuditContext = statementFor(`
+  INSERT INTO audit_event_context(
+    event_id, activity_id, source_address, user_agent, site_id, site_name,
+    context_json, context_fingerprint
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+`);
+const writeAuditEvent = statementFor(`
+  INSERT INTO audit_events(
+    event_id, occurred_at, actor_type, actor_id, action, outcome,
+    subject_type, subject_id, request_id, remote_address_hash, details_json
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`);
+
 /**
  * Appends one core audit entry inside an existing database transaction.
  * Domain stores use this helper when their state change and its audit fact
@@ -749,32 +763,21 @@ export function appendAuditEvent(
   });
   const detailsJson = serializeAuditDetails({ ...input.details, context_fingerprint: context.fingerprint });
   // All writable schemas require a context. Prepare it before inserting the event.
-  const insertContext = connection.prepare(`
-    INSERT INTO audit_event_context(event_id, activity_id, source_address, user_agent, site_id, site_name,
-                                    context_json, context_fingerprint)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+  const insertContext = writeAuditContext(connection);
   const eventId = randomUUID();
-  const result = connection
-    .prepare(
-      `INSERT INTO audit_events(
-         event_id, occurred_at, actor_type, actor_id, action, outcome,
-         subject_type, subject_id, request_id, remote_address_hash,
-         details_json
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      eventId,
-      input.occurredAt,
-      input.actorType,
-      input.actorId ?? null,
-      input.action,
-      input.outcome,
-      input.subjectType ?? null,
-      input.subjectId ?? null,
-      requestId ?? null,
-      input.remoteAddressHash ?? null,
-      detailsJson,
-    );
+  const result = writeAuditEvent(connection).run(
+    eventId,
+    input.occurredAt,
+    input.actorType,
+    input.actorId ?? null,
+    input.action,
+    input.outcome,
+    input.subjectType ?? null,
+    input.subjectId ?? null,
+    requestId ?? null,
+    input.remoteAddressHash ?? null,
+    detailsJson,
+  );
   if (Number(result.changes) !== 1) throw new Error("audit event was not appended");
   const { value } = context;
   const inserted = insertContext.run(

@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { statementFor } from "../database/statement.ts";
 import { normalizeIpAddress } from "../infrastructure/network/ip-policy.ts";
 import type { AuditActorType, AuditChange, AuditJsonValue } from "../shared/audit.ts";
 
@@ -74,12 +75,17 @@ export function runWithAuditContext<T>(context: AuditScope, operation: () => T):
   return scopeStorage.run(context, operation);
 }
 
+const orderSnapshot = statementFor(`
+  SELECT o.api_client_id, json_extract(s.configuration, '$.name') AS site_name,
+         o.requested_amount_cents, o.payable_amount_cents, o.checkout_status
+    FROM payment_orders o LEFT JOIN sites s ON s.client_id = o.api_client_id
+   WHERE o.order_id = ?
+`);
+const hasSites = statementFor("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'");
+const siteName = statementFor("SELECT json_extract(configuration, '$.name') AS name FROM sites WHERE client_id = ?");
+
 export function auditOrderSnapshot(connection: DatabaseSync, orderId: string) {
-  const row = connection.prepare(`
-    SELECT o.api_client_id, json_extract(s.configuration, '$.name') AS site_name,
-           o.requested_amount_cents, o.payable_amount_cents, o.checkout_status
-      FROM payment_orders o LEFT JOIN sites s ON s.client_id = o.api_client_id
-     WHERE o.order_id = ?`).get(orderId);
+  const row = orderSnapshot(connection).get(orderId);
   if (!row) return;
   return {
     context: { siteId: String(row.api_client_id), siteName: typeof row.site_name === "string" ? row.site_name : null },
@@ -92,9 +98,7 @@ export function auditOrderSnapshot(connection: DatabaseSync, orderId: string) {
 }
 
 export function auditSiteContext(connection: DatabaseSync, siteId: string | null): Pick<AuditContextInput, "siteId" | "siteName"> {
-  if (siteId === null) return { siteId: null, siteName: null };
-  const available = connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'").get();
-  const row = available ? connection.prepare("SELECT json_extract(configuration, '$.name') AS name FROM sites WHERE client_id = ?").get(siteId) : undefined;
+  const row = siteId !== null && hasSites(connection).get() ? siteName(connection).get(siteId) : undefined;
   return { siteId, siteName: typeof row?.name === "string" ? row.name : null };
 }
 
