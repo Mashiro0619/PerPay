@@ -10,6 +10,7 @@ import {
   readdirSync,
   unlinkSync,
   writeSync,
+  type BigIntStats,
   type Stats,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -46,11 +47,7 @@ export interface FileLockHandle {
   release(): void;
 }
 
-export interface FileLockIdentity {
-  readonly device: bigint;
-  readonly inode: bigint;
-  readonly modifiedAtMilliseconds: number;
-}
+export type FileLockIdentity = Readonly<Pick<BigIntStats, "dev" | "ino" | "mtimeNs" | "mtimeMs">>;
 
 export interface AcquireFileLockOptions {
   readonly label: string;
@@ -85,13 +82,7 @@ export function validateFileLockClock(now: number, label: string): void {
 }
 
 export function hasFileLock(path: string): boolean {
-  try {
-    lstatSync(path);
-    return true;
-  } catch (error) {
-    if (isFileSystemError(error, "ENOENT")) return false;
-    throw error;
-  }
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 }
 
 export function inspectOrdinaryLockFile(path: string, message: string): FileLockIdentity {
@@ -99,15 +90,11 @@ export function inspectOrdinaryLockFile(path: string, message: string): FileLock
   if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1n) {
     throw new Error(message);
   }
-  return Object.freeze({
-    device: stat.dev,
-    inode: stat.ino,
-    modifiedAtMilliseconds: Number(stat.mtimeMs),
-  });
+  return Object.freeze(stat);
 }
 
-function sameInode(left: { readonly dev: bigint; readonly ino: bigint }, right: { readonly device: bigint; readonly inode: bigint }): boolean {
-  return left.dev === right.device && left.ino === right.inode;
+function sameInode(left: FileLockIdentity, right: FileLockIdentity): boolean {
+  return left.dev === right.dev && left.ino === right.ino;
 }
 
 function writeAllSync(handle: number, bytes: Buffer, label: string): void {
@@ -242,6 +229,16 @@ export function inspectFileLock(path: string, now: number, options: InspectFileL
   }
 }
 
+function reportLockConflict(path: string, options: AcquireFileLockOptions): never {
+  let existing: FileLockRecord;
+  try {
+    existing = readFileLock(path, options.label, options.maxOperationLength);
+  } catch (error) {
+    return options.onExists(null, error);
+  }
+  return options.onExists(existing, undefined);
+}
+
 export function acquireFileLock(
   path: string,
   operation: string,
@@ -252,6 +249,8 @@ export function acquireFileLock(
   validateFileLockOperation(operation, options.operationErrorLabel ?? `${options.label} operation`, options.maxOperationLength);
   validateFileLockClock(now, options.clockErrorLabel ?? `${options.label} clock`);
   options.beforeAcquire?.();
+  // Avoid flushing a staging file for an occupied lock. linkSync still decides ownership.
+  if (options.stagedPrefix && hasFileLock(path)) reportLockConflict(path, options);
 
   const token = randomUUID();
   const record: FileLockRecord = Object.freeze({
@@ -261,21 +260,13 @@ export function acquireFileLock(
     createdAt: new Date(now).toISOString(),
   });
   const bytes = Buffer.from(`${JSON.stringify(record)}\n`, "utf8");
+  const owner = { token, label: options.label, maxOperationLength: options.maxOperationLength };
   let identity: FileLockIdentity;
   try {
-    identity = options.stagedPrefix
-      ? publishStagedLock(path, bytes, token, options.stagedPrefix, options.label, options.maxOperationLength)
-      : publishExclusiveLock(path, bytes, options.label);
+    identity = publishFileLock(path, bytes, owner, options.stagedPrefix);
   } catch (error) {
     if (!isFileSystemError(error, "EEXIST")) throw error;
-    let existing: FileLockRecord | null = null;
-    let readError: unknown;
-    try {
-      existing = readFileLock(path, options.label, options.maxOperationLength);
-    } catch (caught) {
-      readError = caught;
-    }
-    options.onExists(existing, readError);
+    return reportLockConflict(path, options);
   }
 
   let released = false;
@@ -285,17 +276,7 @@ export function acquireFileLock(
     record,
     release(): void {
       if (released) return;
-      const before = lstatSync(path, { bigint: true });
-      if (before.isSymbolicLink() || !before.isFile() || before.nlink !== 1n || !sameInode(before, identity)) {
-        throw new Error(`${options.label} identity changed while it was held`);
-      }
-      if (parseLockFileContents(path, options.label, options.maxOperationLength).token !== token) {
-        throw new Error(`${options.label} token changed while it was held`);
-      }
-      const after = lstatSync(path, { bigint: true });
-      if (after.isSymbolicLink() || !after.isFile() || after.nlink !== 1n || !sameInode(after, identity)) {
-        throw new Error(`${options.label} identity changed while it was released`);
-      }
+      verifyLockOwner(path, identity, owner, "held");
       unlinkSync(path);
       syncDirectory(dirname(path));
       released = true;
@@ -303,91 +284,58 @@ export function acquireFileLock(
   });
 }
 
-function publishExclusiveLock(path: string, bytes: Buffer, label: string): FileLockIdentity {
-  const handle = openSync(path, "wx", 0o600);
-  let closed = false;
-  try {
-    writeAllSync(handle, bytes, label);
-    fsyncSync(handle);
-    const stat = fstatSync(handle, { bigint: true });
-    closeSync(handle);
-    closed = true;
-    hardenExistingPrivateFile(path);
-    syncDirectory(dirname(path));
-    return { device: stat.dev, inode: stat.ino, modifiedAtMilliseconds: Number(stat.mtimeMs) };
-  } catch (error) {
-    if (!closed) {
-      try { closeSync(handle); } catch { /* Already closed. */ }
-    }
-    try {
-      unlinkSync(path);
-      syncDirectory(dirname(path));
-    } catch { /* Preserve original failure. */ }
-    throw error;
-  }
-}
-
-function publishStagedLock(
+function publishFileLock(
   path: string,
   bytes: Buffer,
-  token: string,
-  stagedPrefix: string,
-  label: string,
-  maxOperationLength: number,
+  owner: LockOwner,
+  stagedPrefix: string | undefined,
 ): FileLockIdentity {
-  const temporary = join(dirname(path), `${stagedPrefix}${randomUUID()}.tmp`);
-  const handle = openSync(temporary, "wx", 0o600);
-  let closed = false;
-  let staged: FileLockIdentity;
+  const directory = dirname(path);
+  const target = stagedPrefix ? join(directory, `${stagedPrefix}${randomUUID()}.tmp`) : path;
+  const handle = openSync(target, "wx", 0o600);
+  let identity: FileLockIdentity | undefined;
   try {
-    writeAllSync(handle, bytes, label);
-    fsyncSync(handle);
-    closeSync(handle);
-    closed = true;
-    hardenExistingPrivateFile(temporary);
-    staged = inspectOrdinaryLockFile(temporary, `${label} must be an ordinary file`);
-    linkSync(temporary, path);
-    syncDirectory(dirname(path));
     try {
-      unlinkSync(temporary);
-    } catch (error) {
-      if (!isFileSystemError(error, "ENOENT")) throw error;
-      verifyPublishedOwner(path, staged, token, label, maxOperationLength);
+      identity = fstatSync(handle, { bigint: true });
+      writeAllSync(handle, bytes, owner.label);
+      fsyncSync(handle);
+    } finally {
+      closeSync(handle);
     }
-    syncDirectory(dirname(path));
+    if (stagedPrefix) verifyLockOwner(target, identity, owner, "being published");
+    else if (!sameInode(lstatSync(target, { bigint: true }), identity)) {
+      throw new Error(`${owner.label} identity changed while it was being published`);
+    }
+    hardenExistingPrivateFile(target);
+    if (stagedPrefix) {
+      linkSync(target, path);
+      syncDirectory(directory);
+      // Recovery may have removed our private link after publication.
+      try {
+        if (sameInode(lstatSync(target, { bigint: true }), identity)) unlinkSync(target);
+      } catch (error) {
+        if (!isFileSystemError(error, "ENOENT")) throw error;
+      }
+    }
+    syncDirectory(directory);
+    verifyLockOwner(path, identity, owner, "being published");
+    return identity;
   } catch (error) {
-    if (!closed) closeSync(handle);
+    // A failed write can leave a prefix. Never discard a replacement by name.
     try {
-      unlinkSync(temporary);
-      syncDirectory(dirname(path));
-    } catch { /* Preserve original failure. */ }
+      const stat = lstatSync(target, { bigint: true });
+      if (identity && sameInode(stat, identity) && stat.size <= bytes.length &&
+          readFileSync(target).equals(bytes.subarray(0, Number(stat.size))) &&
+          sameInode(lstatSync(target, { bigint: true }), identity)) {
+        unlinkSync(target);
+        syncDirectory(directory);
+      }
+    } catch { /* Preserve the publication failure. */ }
     throw error;
   }
-  return verifyPublishedOwner(path, staged, token, label, maxOperationLength);
 }
 
-function verifyPublishedOwner(
-  path: string,
-  expected: FileLockIdentity,
-  expectedToken: string,
-  label: string,
-  maxOperationLength: number,
-): FileLockIdentity {
-  const before = inspectOrdinaryLockFile(path, `${label} must be an ordinary file`);
-  if (before.device !== expected.device || before.inode !== expected.inode) {
-    throw new Error(`${label} identity changed while it was being published`);
-  }
-  if (parseLockFileContents(path, label, maxOperationLength).token !== expectedToken) {
-    throw new Error(`${label} token changed while it was being published`);
-  }
-  const after = inspectOrdinaryLockFile(path, `${label} must be an ordinary file`);
-  if (after.device !== expected.device || after.inode !== expected.inode) {
-    throw new Error(`${label} identity changed while it was being published`);
-  }
-  return after;
-}
-
-interface LockRemoval {
+interface LockOwner {
   readonly label: string;
   readonly maxOperationLength: number;
   readonly reclaimPrefix?: string;
@@ -395,8 +343,9 @@ interface LockRemoval {
   readonly token: string | null;
 }
 
-function readLockForRemoval(path: string, size: bigint, options: LockRemoval): FileLockRecord | null {
+function readOwnedLock(path: string, size: bigint, options: LockOwner): FileLockRecord | null {
   if (size > MAX_LOCK_BYTES) return null;
+  if (options.token !== null) return parseLockFileContents(path, options.label, options.maxOperationLength);
   // An I/O failure does not establish that the record is corrupt.
   const text = readFileSync(path, "utf8");
   try {
@@ -406,38 +355,47 @@ function readLockForRemoval(path: string, size: bigint, options: LockRemoval): F
   }
 }
 
-export function unlinkLockWithIdentity(path: string, expected: FileLockIdentity, options: LockRemoval): void {
-  const directory = dirname(path);
-  const tombstone = options.reclaimPrefix && join(directory, `${options.reclaimPrefix}${randomUUID()}.tmp`);
-  const changed = `${options.label} identity changed while it was being cleared`;
-  const inspect = (file: string, links: bigint) => {
+function verifyLockOwner(
+  path: string,
+  expected: FileLockIdentity,
+  options: LockOwner,
+  phase: "being published" | "held" | "being cleared",
+  tombstone?: string,
+): void {
+  const changed = `${options.label} identity changed while it was ${phase}`;
+  const inspect = (file: string) => {
     const stat = lstatSync(file, { bigint: true });
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== links || !sameInode(stat, expected)) {
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== (tombstone ? 2n : 1n) || !sameInode(stat, expected)) {
       throw new Error(changed);
     }
     return stat;
   };
+  const before = inspect(path);
+  if (tombstone) inspect(tombstone);
+  const record = readOwnedLock(path, before.size, options);
+  if (options.token === null) {
+    if (record) throw new Error(`${options.label} is readable; use its exact token to clear it`);
+    if (before.mtimeNs !== expected.mtimeNs) throw new Error(changed);
+  } else if (record?.token !== options.token) {
+    throw new Error(`${options.label} token changed while it was ${phase}`);
+  }
+  const after = inspect(path);
+  if (before.mtimeNs !== after.mtimeNs || before.size !== after.size) throw new Error(changed);
+}
+
+export function unlinkLockWithIdentity(path: string, expected: FileLockIdentity, options: LockOwner): void {
+  const directory = dirname(path);
+  const tombstone = options.reclaimPrefix && join(directory, `${options.reclaimPrefix}${randomUUID()}.tmp`);
   const removeTombstone = () => {
     if (!tombstone) return;
     const held = lstatSync(tombstone, { bigint: true });
-    if (!sameInode(held, expected)) throw new Error(changed);
+    if (!sameInode(held, expected)) throw new Error(`${options.label} cleanup link changed`);
     unlinkSync(tombstone);
     syncDirectory(directory);
   };
-  const links = tombstone ? 2n : 1n;
   if (tombstone) linkSync(path, tombstone);
   try {
-    const before = inspect(path, links);
-    if (tombstone) inspect(tombstone, links);
-    const record = readLockForRemoval(path, before.size, options);
-    if (options.token === null) {
-      if (record) throw new Error(`${options.label} is readable; use its exact token to clear it`);
-      if (Number(before.mtimeMs) !== expected.modifiedAtMilliseconds) throw new Error(changed);
-    } else if (record?.token !== options.token) {
-      throw new Error(`${options.label} token changed while reclaiming it`);
-    }
-    const after = inspect(path, links);
-    if (before.mtimeNs !== after.mtimeNs || before.size !== after.size) throw new Error(changed);
+    verifyLockOwner(path, expected, options, "being cleared", tombstone);
     unlinkSync(path);
     syncDirectory(directory);
   } catch (error) {
@@ -460,33 +418,29 @@ export function recoverInterruptedLockArtifacts(
     const isReclaim = reclaimPattern.test(name);
     if (!isCreate && !isReclaim) continue;
     const temporary = join(directory, name);
-    const temporaryStat = lstatSync(temporary, { bigint: true });
-    if (temporaryStat.isSymbolicLink() || !temporaryStat.isFile() || (temporaryStat.nlink !== 1n && temporaryStat.nlink !== 2n)) {
+    const stat = lstatSync(temporary, { bigint: true, throwIfNoEntry: false });
+    if (!stat) continue;
+    if (stat.isSymbolicLink() || !stat.isFile() || (stat.nlink !== 1n && stat.nlink !== 2n)) {
       throw new Error(`${label} temporary artifact must be an ordinary file`);
     }
-    let publicStat: ReturnType<typeof lstatSync> | null = null;
+    // A single creation link belongs to a writer that hasn't published yet.
+    if (isCreate && stat.nlink === 1n) continue;
+    const published = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    const current = lstatSync(temporary, { bigint: true, throwIfNoEntry: false });
+    if (!current || !sameInode(stat, current)) continue;
+    if (published && sameInode(published, current)) {
+      if (published.nlink !== 2n || current.nlink !== 2n) {
+        throw new Error(`${label} temporary link count is invalid`);
+      }
+    } else if (isCreate) {
+      throw new Error(`${label} creation artifact has an unexpected hard link`);
+    }
     try {
-      publicStat = lstatSync(path, { bigint: true });
+      unlinkSync(temporary);
+      changed = true;
     } catch (error) {
       if (!isFileSystemError(error, "ENOENT")) throw error;
     }
-    if (publicStat !== null && publicStat.isFile() && !publicStat.isSymbolicLink() &&
-        publicStat.dev === temporaryStat.dev && publicStat.ino === temporaryStat.ino) {
-      if (publicStat.nlink !== 2n || temporaryStat.nlink !== 2n) {
-        throw new Error(`${label} temporary link count is invalid`);
-      }
-      unlinkSync(temporary);
-      changed = true;
-      continue;
-    }
-    if (isCreate) {
-      if (temporaryStat.nlink !== 1n) {
-        throw new Error(`${label} creation artifact has an unexpected hard link`);
-      }
-      continue;
-    }
-    unlinkSync(temporary);
-    changed = true;
   }
   if (changed) syncDirectory(directory);
 }

@@ -100,7 +100,8 @@ export function clearStaleBackupLock(config: BackupConfig, options: ClearBackupL
       throw new Error("an unreadable backup lock cannot be cleared with a token");
     }
     const identity = inspectOrdinaryLockFile(path, "backup lock must be an ordinary file");
-    const age = options.now - identity.modifiedAtMilliseconds;
+    const modifiedAt = Number(identity.mtimeMs);
+    const age = options.now - modifiedAt;
     if (age < 0) throw new Error("backup lock clock is ahead of the file clock");
     if (age <= BACKUP_LOCK_STALE_MILLISECONDS) {
       throw new Error("an unreadable backup lock must be older than seven hours before clearing");
@@ -110,7 +111,7 @@ export function clearStaleBackupLock(config: BackupConfig, options: ClearBackupL
       formatVersion: 1,
       token: "unreadable-lock-cleared",
       operation: "unreadable-lock-cleared",
-      createdAt: new Date(identity.modifiedAtMilliseconds).toISOString(),
+      createdAt: new Date(modifiedAt).toISOString(),
     });
   }
 

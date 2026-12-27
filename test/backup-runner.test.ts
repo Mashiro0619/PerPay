@@ -1386,6 +1386,33 @@ describe("local backup lock", () => {
     assert.equal(readBackupLock(config).token, lock.record.token);
   });
 
+  for (const kind of ["backup", "maintenance"] as const) {
+    it(`preserves a replacement ${kind} lock when publishing the original file fails`, (context) => {
+      const config = configuration();
+      const directory = kind === "backup" ? config.backupDirectory : config.dataDirectory;
+      let replacement = "";
+      context.mock.method(fs, "fsyncSync", () => {
+        if (!replacement) {
+          replacement = join(directory, readdirSync(directory)[0]!);
+          fs.renameSync(replacement, join(directory, "interrupted"));
+          writeFileSync(replacement, "other owner", { mode: 0o600 });
+        }
+        throw new Error("failed lock sync");
+      });
+      syncBuiltinESMExports();
+      try {
+        assert.throws(() => {
+          if (kind === "backup") acquireBackupLock(config, "backup", Date.now());
+          else acquireDatabaseMaintenanceLock(join(directory, "db"), "restore", Date.now());
+        }, /failed lock sync/u);
+        assert.equal(readFileSync(replacement, "utf8"), "other owner");
+      } finally {
+        context.mock.restoreAll();
+        syncBuiltinESMExports();
+      }
+    });
+  }
+
   it("does not remove a live one-link creation artifact before publication", () => {
     const config = configuration();
     const originalFsyncSync = fs.fsyncSync;
