@@ -81,6 +81,7 @@ npm run dev:admin
 ## 组件与样式维护
 
 - **Base UI / shadcn 规范**：生产与构建直接消费仓库内组件，Props、键盘与焦点行为以 `web/src/components/ui/` 为准；维护时对齐 [components.json](../components.json) 的 `base-nova` 预设，不得破坏 Base UI 的焦点管理、键盘导航和弹窗语义。
+- 仓库只维护 PerPay 用到的组件接口。更新上游组件时按差异合入，保留本地控件高度、键盘行为和焦点管理。图表由数据系列直接设置颜色，避免由配置注入内联样式。按钮组的样式变体位于 [toggle-group.tsx](src/components/ui/toggle-group.tsx)。
 - **Vendored 样式**：`web/src/vendor/shadcn-tailwind.css` 锁定上游样式（版本、校验和与许可记录于 [NOTICE](../NOTICE)），升级时需同步更新记录及样式校验；shadcn CLI 仅作离线维护工具，不进入运行/构建依赖。
 - **收银台样式隔离**：`web/src/checkout/styles.css` 独立编译，仅扫描收银台目录及显式列出的共享组件。向收银台新增共享组件时**必须同步更新该文件中的 `@source`**；公共 Token 与基础样式改在 `web/src/styles/` 并同时回归后台与收银台。
 
