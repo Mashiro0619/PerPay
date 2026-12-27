@@ -556,6 +556,18 @@ describe("checkout controller", () => {
       "付款结果同步中，页面会自动刷新，请勿重复付款。",
     );
   });
+  it("requires a fresh order before starting payment in a background tab", async () => {
+    hidden = true;
+    const pending = pendingFetch();
+    const view = controller();
+    hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(pending.fetch).toHaveBeenCalledOnce();
+    expect(view.getSnapshot().qrAvailable).toBe(false);
+    pending.finish(response());
+    await view.ensureLatest();
+    expect(view.getSnapshot().qrAvailable).toBe(true);
+  });
   it.each(["offline", "hidden", "pagehide"])(
     "aborts an active request and rejects its late result on %s",
     async (event) => {
@@ -1208,6 +1220,8 @@ describe("manual verification versus background refresh", () => {
     await check;
     expect(view.getSnapshot().busy).toBe(true);
     expect(view.getSnapshot().feedback).toContain("正在排队查询");
+    void view.refresh(true);
+    expect(pending.fetch).toHaveBeenCalledTimes(2);
     const progress = view.refresh();
     pending.finish(
       response({
@@ -2160,75 +2174,95 @@ describe("checkout zero-noise UX upgrades", () => {
     }
   });
 
-  it("waits for fresh order verification after BFCache restore before starting auto-return", async () => {
-    const navSpy = vi.spyOn(alipayLaunch, "navigateToReturnUrl").mockImplementation(() => undefined);
-    try {
-      const paid = initial().checkout!;
-      paid.payment_instructions = null;
-      paid.payment = { status: "CONFIRMED", basis: "INFERRED", received_amount_cents: 1001 };
-      paid.display = {
-        name: "星辰商店",
-        help_url: null,
-        show_product_name: true,
-        auto_return_seconds: 3,
-      };
-      const disputed = {
-        ...paid,
-        payment: { status: "DISPUTED" as const, basis: "INFERRED" as const, received_amount_cents: 1001 },
-      };
+  it.each(["BFCache restore", "tab switch", "reconnect", "scheduled poll"])(
+    "checks the latest payment before auto-return after %s",
+    async (cause) => {
+      async function revisit() {
+        await act(async () => {
+          if (cause === "scheduled poll") {
+            await vi.advanceTimersByTimeAsync(30000);
+            return;
+          }
+          await vi.advanceTimersByTimeAsync(1000);
+          if (cause === "BFCache restore") {
+            window.dispatchEvent(new Event("pagehide"));
+            window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+          } else if (cause === "tab switch") {
+            hidden = true;
+            document.dispatchEvent(new Event("visibilitychange"));
+            hidden = false;
+            document.dispatchEvent(new Event("visibilitychange"));
+          } else {
+            online = false;
+            window.dispatchEvent(new Event("offline"));
+            await vi.advanceTimersByTimeAsync(4000);
+            online = true;
+            window.dispatchEvent(new Event("online"));
+          }
+        });
+      }
+      const seconds = cause === "scheduled poll" ? 30 : 3;
+      const navSpy = vi.spyOn(alipayLaunch, "navigateToReturnUrl").mockImplementation(() => undefined);
+      try {
+        const paid = initial().checkout!;
+        paid.payment_instructions = null;
+        paid.payment = { status: "CONFIRMED", basis: "INFERRED", received_amount_cents: 1001 };
+        paid.display = {
+          name: "星辰商店",
+          help_url: null,
+          show_product_name: true,
+          auto_return_seconds: seconds,
+        };
+        const disputed = {
+          ...paid,
+          payment: { status: "DISPUTED" as const, basis: "INFERRED" as const, received_amount_cents: 1001 },
+        };
 
-      const pending = pendingFetch();
-      const { unmount } = render(createElement(CheckoutApp, { initial: initial({ checkout: paid }) }));
-      expect(screen.getByRole("link", { name: "返回商家 (3s)" })).toBeInTheDocument();
+        const pending = pendingFetch();
+        const { unmount } = render(createElement(CheckoutApp, { initial: initial({ checkout: paid }) }));
+        expect(screen.getByRole("link", { name: `返回商家 (${seconds}s)` })).toBeInTheDocument();
 
-      // Leave mid-countdown via browser navigation (without cancelling) and restore from BFCache.
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-        window.dispatchEvent(new Event("pagehide"));
-        const persistedShow = new Event("pageshow") as PageTransitionEvent;
-        Object.defineProperty(persistedShow, "persisted", { value: true });
-        window.dispatchEvent(persistedShow);
-      });
+        await revisit();
 
-      // Even if refresh takes longer than auto_return_seconds (3s), stale CONFIRMED state must NOT navigate.
-      expect(screen.getByRole("link", { name: "返回商家" })).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "留在当前页" })).not.toBeInTheDocument();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(4000);
-      });
-      expect(navSpy).not.toHaveBeenCalled();
+        // Never navigate on a stale confirmation while the refresh is pending.
+        if (cause !== "scheduled poll") {
+          expect(screen.getByRole("link", { name: "返回商家" })).toBeInTheDocument();
+          expect(screen.queryByRole("button", { name: "留在当前页" })).not.toBeInTheDocument();
+        }
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(4000);
+        });
+        expect(navSpy).not.toHaveBeenCalled();
 
-      // Server confirms order has transitioned to DISPUTED -> stay on disputed view without navigating.
-      await act(async () => {
-        pending.finish(response(disputed));
-        await Promise.resolve();
-      });
-      expect(screen.getByRole("heading", { name: "付款待商家核实" })).toBeInTheDocument();
-      expect(navSpy).not.toHaveBeenCalled();
-      unmount();
+        // Server confirms order has transitioned to DISPUTED -> stay on disputed view without navigating.
+        await act(async () => {
+          pending.finish(response(disputed));
+          await Promise.resolve();
+        });
+        expect(screen.getByRole("heading", { name: "付款待商家核实" })).toBeInTheDocument();
+        expect(navSpy).not.toHaveBeenCalled();
+        unmount();
 
-      // When server confirms order is STILL CONFIRMED after BFCache restore, countdown resumes safely.
-      const pendingStillPaid = pendingFetch();
-      render(createElement(CheckoutApp, { initial: initial({ checkout: paid }) }));
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-        window.dispatchEvent(new Event("pagehide"));
-        const persistedShow = new Event("pageshow") as PageTransitionEvent;
-        Object.defineProperty(persistedShow, "persisted", { value: true });
-        window.dispatchEvent(persistedShow);
-      });
-      expect(screen.queryByRole("button", { name: "留在当前页" })).not.toBeInTheDocument();
-      await act(async () => {
-        pendingStillPaid.finish(response(paid));
-        await Promise.resolve();
-      });
-      expect(screen.getByRole("link", { name: "返回商家 (3s)" })).toBeInTheDocument();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(3000);
-      });
-      expect(navSpy).toHaveBeenCalledTimes(1);
-    } finally {
-      navSpy.mockRestore();
-    }
-  });
+        // A fresh confirmation must still allow the countdown to finish.
+        const pendingStillPaid = pendingFetch();
+        render(createElement(CheckoutApp, { initial: initial({ checkout: paid }) }));
+        await revisit();
+        if (cause !== "scheduled poll") {
+          expect(screen.queryByRole("button", { name: "留在当前页" })).not.toBeInTheDocument();
+        }
+        await act(async () => {
+          pendingStillPaid.finish(response(paid));
+          await Promise.resolve();
+        });
+        const remaining = cause === "scheduled poll" ? 1 : seconds;
+        expect(screen.getByRole("link", { name: `返回商家 (${remaining}s)` })).toBeInTheDocument();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3000);
+        });
+        expect(navSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        navSpy.mockRestore();
+      }
+    },
+  );
 });

@@ -336,6 +336,7 @@ export function CheckoutApp({
   } = display;
   const awaitingStartup =
     state.visual === "UNPAID" &&
+    !state.suspended &&
     (!state.initialized || state.revalidatingAfterRestore);
   const isPreviewLoadingQr = Boolean(
     isPreview &&
@@ -566,63 +567,39 @@ export function CheckoutApp({
   ].includes(state.visual)
     ? merchantReturnUrl(order?.return_url, initial.internalReturnUrl)
     : null;
-  const autoReturnSeconds = display.auto_return_seconds;
+  const autoReturnSeconds = state.visual === "CONFIRMED" && returnUrl &&
+    state.initialized && !state.revalidatingAfterRestore && !state.message && !autoReturnCancelled
+    ? display.auto_return_seconds
+    : null;
   useEffect(() => {
-    if (state.visual !== "CONFIRMED") {
-      setAutoReturnLeft(null);
-      if (state.visual !== "UNAVAILABLE" && state.visual !== "RATE_LIMITED") {
-        setAutoReturnCancelled(false);
-      }
+    if (!["CONFIRMED", "UNAVAILABLE", "RATE_LIMITED"].includes(state.visual)) {
+      setAutoReturnCancelled(false);
     }
   }, [state.visual]);
   useEffect(() => {
-    if (
-      isPreview ||
-      !state.initialized ||
-      state.revalidatingAfterRestore ||
-      state.visual !== "CONFIRMED" ||
-      !returnUrl ||
-      autoReturnSeconds === null ||
-      autoReturnCancelled
-    ) {
+    if (isPreview || !returnUrl || autoReturnSeconds === null) {
       setAutoReturnLeft(null);
       return;
     }
     let seconds = autoReturnSeconds;
     setAutoReturnLeft(seconds);
     const timer = window.setInterval(() => {
-      if (document.hidden) return;
+      // The 30s countdown can finish while the scheduled status read is pending.
+      if (document.hidden || !navigator.onLine || (seconds === 1 && !controller.canAutoReturn())) return;
       seconds -= 1;
-      if (seconds <= 0) {
+      setAutoReturnLeft(seconds);
+      if (!seconds) {
         window.clearInterval(timer);
-        setAutoReturnLeft(0);
         setAutoReturnCancelled(true);
         navigateToReturnUrl(returnUrl);
-        return;
       }
-      setAutoReturnLeft(seconds);
     }, 1000);
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [
-    isPreview,
-    state.initialized,
-    state.revalidatingAfterRestore,
-    state.visual,
-    returnUrl,
-    autoReturnSeconds,
-    autoReturnCancelled,
-  ]);
+    return () => window.clearInterval(timer);
+  }, [controller, isPreview, returnUrl, autoReturnSeconds]);
 
-  const returnCountdown =
-    state.visual !== "CONFIRMED" || !returnUrl || autoReturnSeconds === null
-      ? null
-      : isPreview
-        ? autoReturnSeconds
-        : !state.revalidatingAfterRestore && !autoReturnCancelled && autoReturnLeft && autoReturnLeft > 0
-          ? autoReturnLeft
-          : null;
+  const returnCountdown = isPreview || autoReturnSeconds === null
+    ? autoReturnSeconds
+    : autoReturnLeft || null;
 
   const helpUrl = checkoutHelpUrl(display.help_url);
   const retryAllowed =
