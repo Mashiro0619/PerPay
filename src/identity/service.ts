@@ -14,7 +14,6 @@ import {
   SESSION_IDLE_TTL_MS,
   type AdminSession,
   type ApiNonceConsumeOutcome,
-  type AuthLimit,
   type IdentityReadTransaction,
 } from "../database/identity-store.ts";
 import {
@@ -118,7 +117,9 @@ export interface ApiAuditInput {
 export class IdentityService {
   readonly #store: IdentityStore;
   readonly #clock: () => number;
-  readonly #passwordGate = new PasswordWorkGate();
+  #passwordTail = Promise.resolve();
+  #passwordJobs = 0;
+  #anonymousJobs = 0;
 
   constructor(
     database: AppDatabase,
@@ -154,10 +155,12 @@ export class IdentityService {
     if (this.isInitialized()) throw identityAlreadyInitialized();
     assertNewPasswordLength(password);
 
-    const sourceHash = this.sourceHash(context.sourceAddress);
-    const authSourceHash = this.authSourceHash(context.sourceAddress);
+    const { authSourceHash, sourceHash } = this.#passwordSources(context.sourceAddress);
     const attemptedAt = this.#clock();
-    const setupAttempt = this.#recordSetupAttempt(authSourceHash, sourceHash, attemptedAt);
+    const setupAttempt = this.#store.transaction((tx) => {
+      this.#checkLimits(tx, authSourceHash, sourceHash, attemptedAt);
+      return tx.recordAuthFailure(authSourceHash, attemptedAt);
+    });
     try {
       // Another process may have completed setup after the initial fast-path
       // check. Preserve this request's persisted attempt, but avoid needless
@@ -208,40 +211,7 @@ export class IdentityService {
     context: IdentityContext = {},
     options: { remember?: boolean } = {},
   ): Promise<LoginResult> {
-    const now = this.#clock();
-    const sourceHash = this.sourceHash(context.sourceAddress);
-    const authSourceHash = this.authSourceHash(context.sourceAddress);
-    this.#assertAuthAttemptAllowed(authSourceHash, sourceHash, now);
-
-    const identity = this.#store.read((transaction) => transaction.adminIdentity());
-    if (!identity) throw new IdentityError("identity_not_initialized", "管理员身份尚未初始化");
-
-    const valid = await this.#verifyCredentialPassword(
-      password,
-      identity.passwordHash,
-      "anonymous",
-    );
-
-    if (!valid) {
-      const failureAt = this.#clock();
-      this.#store.transaction((transaction) => {
-        const next = transaction.recordAuthFailure(authSourceHash, failureAt);
-        transaction.appendAudit({
-          occurredAt: failureAt,
-          actorType: "ANONYMOUS",
-          action: "admin.login",
-          outcome: "FAILURE",
-          context,
-          subjectType: "admin_identity",
-          requestId: context.requestId,
-          remoteAddressHash: sourceHash,
-          details: {
-            reason: next.failureCount >= AUTH_FAILURE_THRESHOLD ? "throttled" : "invalid_credentials",
-          },
-        });
-      });
-      throw new IdentityError("invalid_credentials", "用户名或密码错误");
-    }
+    const { identity, sourceHash, authSourceHash } = await this.#verifyAdministrator(password, context);
 
     const sessionToken = issueSessionToken();
     const csrfToken = issueCsrfToken();
@@ -443,49 +413,10 @@ export class IdentityService {
     nextPassword: string,
     context: IdentityContext = {},
   ): Promise<void> {
-    const now = this.#clock();
-    const sourceHash = this.sourceHash(context.sourceAddress);
-    const authSourceHash = this.authSourceHash(context.sourceAddress);
-    this.#assertAuthAttemptAllowed(authSourceHash, sourceHash, now);
-    const sessionBeforeWork = this.#store.read((transaction) =>
-      transaction.activeSession(session.session.tokenDigest, now),
-    );
-    if (!sessionBeforeWork || sessionBeforeWork.sessionId !== session.session.sessionId) {
-      throw new IdentityError("session_invalid", "会话不存在或已过期");
-    }
-    assertNewPasswordLength(nextPassword);
-    const identity = this.#store.read((transaction) => transaction.adminIdentity());
-    if (!identity) throw new IdentityError("identity_not_initialized", "管理员身份尚未初始化");
-    const verified = await this.#verifyCredentialPassword(
-      currentPassword,
-      identity.passwordHash,
-      "authenticated",
-    );
-    if (!verified) {
-      const failureAt = this.#clock();
-      this.#store.transaction((transaction) => {
-        const current = transaction.activeSession(session.session.tokenDigest, failureAt);
-        if (!current || current.sessionId !== session.session.sessionId) {
-          throw new IdentityError("session_invalid", "会话不存在或已过期");
-        }
-        const next = transaction.recordAuthFailure(authSourceHash, failureAt);
-        transaction.appendAudit({
-          occurredAt: failureAt,
-          actorType: "ADMIN",
-          actorId: identity.username,
-          action: "admin.password_changed",
-          context,
-          outcome: "FAILURE",
-          subjectType: "admin_identity",
-          requestId: context.requestId,
-          remoteAddressHash: sourceHash,
-          details: {
-            reason: next.failureCount >= AUTH_FAILURE_THRESHOLD ? "throttled" : "current_password_incorrect",
-          },
-        });
-      });
-      throw new IdentityError("current_password_incorrect", "当前密码不正确");
-    }
+    const { identity, sourceHash } = await this.#verifyAdministrator(currentPassword, context, {
+      session,
+      nextPassword,
+    });
     if (currentPassword === nextPassword) {
       throw new IdentityError("password_unchanged", "新密码不能与当前密码相同");
     }
@@ -601,36 +532,29 @@ export class IdentityService {
   }
 
   sourceHash(sourceAddress: string | undefined): string {
-    const normalized = normalizeSource(sourceAddress);
-    return createHash("sha256")
-      .update(this.#store.instanceSalt(), "utf8")
-      .update("\0", "ascii")
-      .update(normalized, "utf8")
-      .digest("hex");
+    return hashSource(this.#store.instanceSalt(), normalizeSource(sourceAddress));
   }
 
   authSourceHash(sourceAddress: string | undefined): string {
-    return this.sourceHash(aggregateRateLimitSource(normalizeSource(sourceAddress)));
+    return this.#passwordSources(sourceAddress).authSourceHash;
   }
 
-  #assertAuthAttemptAllowed(sourceHash: string, legacySourceHash: string, now: number): void {
-    this.#store.read((transaction) => {
-      this.#assertAuthLimitAllowed(transaction.authLimit(sourceHash), now);
-      // Existing /128 bans cannot be reverse-mapped to /64; honor them until expiry.
-      if (legacySourceHash !== sourceHash) {
-        this.#assertAuthLimitAllowed(transaction.authLimit(legacySourceHash), now);
-      }
-    });
+  #passwordSources(sourceAddress: string | undefined) {
+    const address = normalizeSource(sourceAddress);
+    const bucket = normalizeSource(aggregateRateLimitSource(address));
+    const salt = this.#store.instanceSalt();
+    const sourceHash = hashSource(salt, address);
+    return { sourceHash, authSourceHash: bucket === address ? sourceHash : hashSource(salt, bucket) };
   }
 
-  #recordSetupAttempt(sourceHash: string, legacySourceHash: string, now: number): AuthLimit {
-    return this.#store.transaction((transaction) => {
-      this.#assertAuthLimitAllowed(transaction.authLimit(sourceHash), now);
-      if (legacySourceHash !== sourceHash) {
-        this.#assertAuthLimitAllowed(transaction.authLimit(legacySourceHash), now);
+  #checkLimits(tx: IdentityReadTransaction, bucket: string, address: string, now: number): void {
+    // Check the shared budget first. Older /128 bans apply until they expire.
+    for (const key of bucket === address ? [bucket] : [bucket, address]) {
+      const limit = tx.authLimit(key);
+      if (limit && limit.blockedUntil > now) {
+        throw rateLimited(Math.max(1, Math.ceil((limit.blockedUntil - now) / 1000)));
       }
-      return transaction.recordAuthFailure(sourceHash, now);
-    });
+    }
   }
 
   #retainSetupAttempt(sourceHash: string, now: number): void {
@@ -639,19 +563,6 @@ export class IdentityService {
         transaction.recordAuthFailure(sourceHash, now);
       }
     });
-  }
-
-  #assertAuthLimitAllowed(
-    limit: { readonly blockedUntil: number } | undefined,
-    now: number,
-  ): void {
-    if (limit && limit.blockedUntil > now) {
-      throw new IdentityError(
-        "auth_rate_limited",
-        "密码验证请求过于频繁，请稍后重试",
-        Math.max(1, Math.ceil((limit.blockedUntil - now) / 1000)),
-      );
-    }
   }
 
   #currentSession(
@@ -676,37 +587,77 @@ export class IdentityService {
     return current;
   }
 
-  async #verifyCredentialPassword(
+  async #verifyAdministrator(
     password: string,
-    encodedHash: string,
-    lane: PasswordWorkLane,
-  ): Promise<boolean> {
+    context: IdentityContext,
+    change?: { session: AuthenticatedSession; nextPassword: string },
+  ) {
+    const now = this.#clock();
+    const { authSourceHash, sourceHash } = this.#passwordSources(context.sourceAddress);
+    const identity = this.#store.read((tx) => {
+      this.#checkLimits(tx, authSourceHash, sourceHash, now);
+      if (change) {
+        this.#requireCurrentSession(tx, change.session, now);
+        assertNewPasswordLength(change.nextPassword);
+      }
+      return tx.adminIdentity();
+    });
+    if (!identity) throw new IdentityError("identity_not_initialized", "管理员身份尚未初始化");
+
     try {
-      return await this.#runPasswordWork(lane, () => verifyPassword(password, encodedHash));
+      const valid = await this.#runPasswordWork(change ? "authenticated" : "anonymous", () =>
+        verifyPassword(password, identity.passwordHash),
+      );
+      if (valid) return { identity, authSourceHash, sourceHash };
     } catch (error) {
-      if (error instanceof PasswordInputError) return false;
-      throw error;
+      if (!(error instanceof PasswordInputError)) throw error;
     }
+
+    const failureAt = this.#clock();
+    const reason = change ? "current_password_incorrect" : "invalid_credentials";
+    this.#store.transaction((tx) => {
+      if (change) this.#requireCurrentSession(tx, change.session, failureAt);
+      const next = tx.recordAuthFailure(authSourceHash, failureAt);
+      tx.appendAudit({
+        occurredAt: failureAt,
+        actorType: change ? "ADMIN" : "ANONYMOUS",
+        actorId: change ? identity.username : undefined,
+        action: change ? "admin.password_changed" : "admin.login",
+        outcome: "FAILURE",
+        context,
+        subjectType: "admin_identity",
+        requestId: context.requestId,
+        remoteAddressHash: sourceHash,
+        details: { reason: next.failureCount >= AUTH_FAILURE_THRESHOLD ? "throttled" : reason },
+      });
+    });
+    throw new IdentityError(reason, change ? "当前密码不正确" : "用户名或密码错误");
   }
 
-  async #runPasswordWork<T>(lane: PasswordWorkLane, operation: () => Promise<T>): Promise<T> {
+  async #runPasswordWork<T>(lane: "authenticated" | "anonymous", operation: () => Promise<T>): Promise<T> {
+    const anonymous = lane === "anonymous";
+    if (
+      this.#passwordJobs >= PASSWORD_WORK_TOTAL_LIMIT ||
+      (anonymous && this.#anonymousJobs >= PASSWORD_WORK_ANONYMOUS_LIMIT)
+    ) {
+      throw new IdentityError("password_work_busy", "密码验证服务当前繁忙，请稍后重试", 1);
+    }
+    const previous = this.#passwordTail;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.#passwordTail = promise;
+    this.#passwordJobs++;
+    if (anonymous) this.#anonymousJobs++;
+    await previous;
     try {
-      return await this.#passwordGate.run(lane, () => {
-        if (lane === "anonymous") {
-          const retryAfter = this.#store.transaction((transaction) =>
-            transaction.takeAnonymousPasswordBudget(this.#clock()),
-          );
-          if (retryAfter !== undefined) {
-            throw new IdentityError("auth_rate_limited", "密码验证请求过于频繁，请稍后重试", retryAfter);
-          }
-        }
-        return operation();
-      });
-    } catch (error) {
-      if (error instanceof PasswordWorkBusyError) {
-        throw new IdentityError("password_work_busy", "密码验证服务当前繁忙，请稍后重试", 1);
+      if (anonymous) {
+        const delay = this.#store.transaction((tx) => tx.takeAnonymousPasswordBudget(this.#clock()));
+        if (delay !== undefined) throw rateLimited(delay);
       }
-      throw error;
+      return await operation();
+    } finally {
+      this.#passwordJobs--;
+      if (anonymous) this.#anonymousJobs--;
+      resolve();
     }
   }
 }
@@ -740,42 +691,16 @@ function normalizeSource(sourceAddress: string | undefined): string {
   return normalized.slice(0, SOURCE_MAX_LENGTH);
 }
 
-class PasswordWorkBusyError extends Error {
-  constructor() {
-    super("password verification capacity is full");
-  }
+function hashSource(salt: string, address: string): string {
+  return createHash("sha256")
+    .update(salt, "utf8")
+    .update("\0", "ascii")
+    .update(address, "utf8")
+    .digest("hex");
 }
 
-type PasswordWorkLane = "anonymous" | "authenticated";
-
-class PasswordWorkGate {
-  #tail: Promise<void> = Promise.resolve();
-  #outstanding = 0;
-  #anonymousOutstanding = 0;
-
-  async run<T>(lane: PasswordWorkLane, operation: () => Promise<T>): Promise<T> {
-    if (
-      this.#outstanding >= PASSWORD_WORK_TOTAL_LIMIT ||
-      (lane === "anonymous" && this.#anonymousOutstanding >= PASSWORD_WORK_ANONYMOUS_LIMIT)
-    ) {
-      throw new PasswordWorkBusyError();
-    }
-    this.#outstanding += 1;
-    if (lane === "anonymous") this.#anonymousOutstanding += 1;
-    let release!: () => void;
-    const previous = this.#tail;
-    this.#tail = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await previous;
-    try {
-      return await operation();
-    } finally {
-      this.#outstanding -= 1;
-      if (lane === "anonymous") this.#anonymousOutstanding -= 1;
-      release();
-    }
-  }
+function rateLimited(seconds: number): IdentityError {
+  return new IdentityError("auth_rate_limited", "密码验证请求过于频繁，请稍后重试", seconds);
 }
 
 export const IDENTITY_LIMITS = Object.freeze({
