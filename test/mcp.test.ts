@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 import { serve } from "@hono/node-server";
 import { createApp } from "../src/http/app.ts";
 import { AdminTokens } from "../src/identity/admin-tokens.ts";
+import { adminTools } from "../src/mcp/admin.ts";
 import { MODERN_VERSION } from "../src/mcp/protocol.ts";
 import { createSitePaymentFixture } from "./site-payment-fixture.ts";
 
@@ -45,6 +46,19 @@ async function fixture() {
 }
 
 describe("PerPay MCP", () => {
+  it("keeps each request and cancellation signal local to its scoped tool calls", async () => {
+    const requests = ["first", "second"].map(actor => {
+      const controller = new AbortController();
+      const tools = adminTools(["read"], async (_path, init) => {
+        assert.equal(init.signal, controller.signal);
+        return Response.json({ actor });
+      });
+      return { controller, tool: tools.find(tool => tool.name === "list_sites")! };
+    });
+    const results = await Promise.all(requests.map(({ tool, controller }) => tool.call({}, controller.signal)));
+    assert.deepEqual(results.map(result => result.data), [{ actor: "first" }, { actor: "second" }]);
+  });
+
   it("exposes no instance data in integration documents and requires a valid administrative token on HTTP", async () => {
     const f = await fixture();
     try {

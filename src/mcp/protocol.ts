@@ -13,28 +13,28 @@ type JsonObject = Record<string, unknown>;
 export type RpcId = number | string;
 export type RpcReply = { status: number; message: JsonObject | null };
 export type ToolResult = { data: unknown; isError?: boolean };
-export interface McpTool {
+export interface McpTool<Context = void> {
   name: string;
   description: string;
   inputSchema: JsonObject;
   annotations: { readOnlyHint: boolean; destructiveHint: boolean };
-  call: (input: unknown, signal: AbortSignal) => Promise<ToolResult>;
+  call: (input: unknown, signal: AbortSignal, context: Context) => Promise<ToolResult>;
 }
 
-export function tool<T extends z.ZodObject>(
+export function tool<T extends z.ZodObject, Context = void>(
   name: string, description: string, schema: T, readOnly: boolean,
-  run: (input: z.output<T>, signal: AbortSignal) => ToolResult | Promise<ToolResult>,
-): McpTool {
+  run: (input: z.output<T>, signal: AbortSignal, context: Context) => ToolResult | Promise<ToolResult>,
+): McpTool<Context> {
   const { $schema: _, ...inputSchema } = z.toJSONSchema(schema, { io: "input", unrepresentable: "any" });
   return {
     name, description, inputSchema, annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly },
-    async call(input, signal) {
+    async call(input, signal, context) {
       const parsed = schema.safeParse(input);
       if (!parsed.success) {
         const fields = parsed.error.issues.slice(0, 10).map(issue => issue.path.join(".") || "arguments");
         return { isError: true, data: { code: "invalid_arguments", fields } };
       }
-      return run(parsed.data, signal);
+      return run(parsed.data, signal, context);
     },
   };
 }

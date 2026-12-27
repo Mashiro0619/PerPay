@@ -7,6 +7,8 @@ import { appendAuditEvent } from "../database/identity-store.ts";
 import type { SettingsAuditContext } from "../settings/store.ts";
 
 export const adminScopes = ["read", "operate", "secrets"] as const;
+export const nativeTokenSecrets = ["api_secret", "webhook_secret"] as const;
+export const epayTokenSecrets = ["epay_v1", "epay_merchant", "epay_platform"] as const;
 export type AdminScope = typeof adminScopes[number];
 export interface AdminPrincipal {
   readonly tokenId: string;
@@ -47,20 +49,14 @@ export const adminTokenRoutes: Record<AdminScope, readonly string[]> = {
   ],
   secrets: [
     "POST /sites/{clientId}/integration/export",
-    "POST /sites/{clientId}/secrets/api_secret/actions/view",
-    "POST /sites/{clientId}/secrets/api_secret/actions/rotate",
-    "POST /sites/{clientId}/secrets/api_secret/actions/revoke-previous",
-    "POST /sites/{clientId}/secrets/webhook_secret/actions/view",
-    "POST /sites/{clientId}/secrets/webhook_secret/actions/rotate",
-    "POST /sites/{clientId}/secrets/webhook_secret/actions/revoke-previous",
-    "POST /sites/{clientId}/secrets/epay_v1/actions/view",
-    "POST /sites/{clientId}/secrets/epay_v1/actions/rotate",
-    "POST /sites/{clientId}/secrets/epay_merchant/actions/view",
-    "POST /sites/{clientId}/secrets/epay_merchant/actions/rotate",
-    "POST /sites/{clientId}/secrets/epay_platform/actions/view",
-    "POST /sites/{clientId}/secrets/epay_platform/actions/rotate",
+    ...nativeTokenSecrets.flatMap(purpose => secretRoutes(purpose, ["view", "rotate", "revoke-previous"])),
+    ...epayTokenSecrets.flatMap(purpose => secretRoutes(purpose, ["view", "rotate"])),
   ],
 };
+
+function secretRoutes(purpose: string, actions: readonly string[]) {
+  return actions.map(action => `POST /sites/{clientId}/secrets/${purpose}/actions/${action}`);
+}
 
 const routeMatchers = adminScopes.flatMap(scope => adminTokenRoutes[scope].map(route => ({
   scope,
