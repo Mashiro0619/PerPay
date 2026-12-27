@@ -274,9 +274,9 @@ function normalizeQuery(query: AdminLedgerQuery) {
   if (!ADMIN_LEDGER_SORT_FIELDS.includes(sortBy)) throw new ListQueryError("流水排序方式无效");
   const keyword = normalizeKeyword(query.q ?? "");
   const search = listSearch([
-    "entry.ledger_entry_id", "entry.external_provider_event_id", "entry.alipay_order_no",
+    "entry.ledger_entry_id", "entry.external_event_id", "entry.alipay_order_no",
     "entry.merchant_order_no", "entry.other_account", "entry.trans_memo",
-    "entry.provider_account_key", "binding.external_account_id",
+    "entry.provider_account_key", "entry.app_id",
   ], keyword);
   const orderSearch = listSearch([
     "linked_match.payment_match_id", "linked_order.order_id", "linked_order.merchant_order_no", "linked_order.product_name",
@@ -326,7 +326,7 @@ function normalizeQuery(query: AdminLedgerQuery) {
   if (associated.where) {
     groupWhere.push(`EXISTS (SELECT 1 FROM members AS associated_member
       CROSS JOIN payment_matches AS associated_match
-      WHERE associated_member.external_event_id = anchor.external_event_id
+      WHERE associated_member.group_id = anchor.group_id
         AND associated_match.ledger_entry_id = associated_member.ledger_entry_id AND ${associated.where})`);
     groupParameters.push(...associated.parameters);
   }
@@ -371,27 +371,25 @@ function groupedQuery(
 ) {
   const { endpoint, where: predicates, parameters: filterParameters, order, sortBy, cursor,
     includeDuplicateVariants, groupWhere, groupParameters, includeMatchMetrics } = options;
-  const environment = endpoint === null ? "1 = 1" : "binding.provider_endpoint = ?";
+  const environment = endpoint === null ? "1 = 1" : "entry.provider_endpoint = ?";
   const bindings = endpoint === null ? [] : [endpoint];
   const conflictSources = accounts ? siblingProviderAccountKeysSql(connection, "entry") : "SELECT entry.provider_account_key";
   const scopedEntries = `account_entries AS NOT MATERIALIZED (
-    SELECT scoped_ledger.ledger_entry_id, scoped_ledger.provider_account_key, scoped_ledger.raw_event_id,
-           ${accounts ? paymentGroupSql(connection) : "scoped_ledger.external_event_id"} AS external_event_id,
-           scoped_ledger.external_event_id AS external_provider_event_id,
+    SELECT scoped_ledger.*, identity.external_account_id AS app_id, identity.provider_endpoint, identity.bound_at,
+           ${accounts ? paymentGroupSql(connection) : "scoped_ledger.external_event_id"} AS group_id,
            ${accounts ? "generation.account_id" : "NULL"} AS alipay_account_id,
            ${accounts ? "account.name" : "NULL"} AS alipay_account_name,
-           ${accounts ? "generation.created_at" : "NULL"} AS account_generation_created_at,
-           scoped_ledger.semantic_fingerprint, scoped_ledger.occurred_at, scoped_ledger.occurred_at_precision_ms, scoped_ledger.amount_cents,
-           scoped_ledger.direction, scoped_ledger.currency, scoped_ledger.alipay_order_no, scoped_ledger.merchant_order_no,
-           scoped_ledger.trans_memo, scoped_ledger.other_account, scoped_ledger.state, scoped_ledger.created_at, scoped_ledger.updated_at
+           ${accounts ? "generation.created_at" : "NULL"} AS account_generation_created_at
       FROM ledger_entries AS scoped_ledger
-      ${accounts ? "LEFT JOIN alipay_account_generations AS generation ON generation.provider_account_key = scoped_ledger.provider_account_key LEFT JOIN alipay_accounts AS account ON account.account_id = generation.account_id JOIN provider_account_bindings AS identity ON identity.provider_account_key = scoped_ledger.provider_account_key" : ""}
+      JOIN provider_account_bindings AS identity ON identity.provider_account_key = scoped_ledger.provider_account_key
+      ${accounts ? `LEFT JOIN alipay_account_generations AS generation ON generation.provider_account_key = scoped_ledger.provider_account_key
+        LEFT JOIN alipay_accounts AS account ON account.account_id = generation.account_id` : ""}
   ), `;
-  const seek = listKeyset("sort_at", ["external_event_id"], order, cursor ? {
+  const seek = listKeyset("sort_at", ["group_id"], order, cursor ? {
     value: "sort_value" in cursor ? cursor.sort_value! : cursor.occurred_at_ms!, keys: [cursor.external_event_id],
   } : null, sortBy !== "occurred_at");
   const matchMetrics = includeMatchMetrics ? `match_metrics AS MATERIALIZED (
-    SELECT member.external_event_id,
+    SELECT member.group_id,
            SUM(match.status = 'SETTLED') AS active_match_count,
            SUM(match.status = 'REVERSED') AS reversed_match_count,
            MAX(match.created_at) AS last_associated_at,
@@ -401,20 +399,20 @@ function groupedQuery(
       LEFT JOIN payment_match_events AS match_event
         ON match_event.payment_match_id = match.payment_match_id AND match_event.status = match.status
      WHERE match.ledger_entry_id = member.ledger_entry_id
-     GROUP BY member.external_event_id
+     GROUP BY member.group_id
   ), ` : "";
   // A numerical sort must use the same agreed fact exposed in the response.
   // Invalid or disagreeing duplicate versions belong in the explicit null bucket.
   const amountMetrics = sortBy === "amount_cents" ? `amount_metrics AS MATERIALIZED (
-    SELECT external_event_id,
+    SELECT group_id,
            CASE WHEN COUNT(amount_cents) = COUNT(*) AND MIN(amount_cents) = MAX(amount_cents)
                 THEN MIN(amount_cents) ELSE NULL END AS amount_cents
       FROM (
-        SELECT external_event_id, amount_cents FROM members
+        SELECT group_id, amount_cents FROM members
         UNION ALL
-        SELECT duplicate.external_event_id, json_extract(duplicate.facts, '$.amount_cents') AS amount_cents
+        SELECT duplicate.group_id, json_extract(duplicate.facts, '$.amount_cents') AS amount_cents
           FROM duplicate_inputs AS duplicate
-      ) GROUP BY external_event_id
+      ) GROUP BY group_id
   ), ` : "";
   const sortExpression = {
     occurred_at: "anchor.occurred_at", associated_at: "match_metrics.last_associated_at",
@@ -424,12 +422,9 @@ function groupedQuery(
   // Eligibility selects event identities only. Hydration always includes every
   // source member, even when just one variant matched a date, amount or state.
   const duplicateCandidates = includeDuplicateVariants ? `duplicate_sources AS MATERIALIZED (
-    SELECT source.ledger_entry_id, source.provider_account_key, source.external_event_id, source.external_provider_event_id,
-           source.alipay_account_id, source.alipay_account_name, source.state
-      FROM provider_account_bindings AS binding
-      CROSS JOIN account_entries AS source
-     WHERE source.provider_account_key = binding.provider_account_key
-       AND ${environment}
+    SELECT entry.ledger_entry_id, entry.provider_account_key, entry.group_id, entry.external_event_id,
+           entry.alipay_account_id, entry.app_id, entry.provider_endpoint, entry.state
+      FROM account_entries AS entry WHERE ${environment}
   ), duplicate_links AS MATERIALIZED (
     SELECT source.*, conflict.raw_event_id
       FROM duplicate_sources AS source CROSS JOIN ledger_conflicts AS conflict
@@ -439,11 +434,10 @@ function groupedQuery(
     SELECT entry.*, conflict.raw_event_id
       FROM duplicate_sources AS entry CROSS JOIN ledger_conflicts AS conflict
      WHERE conflict.provider_account_key IN (${conflictSources})
-       AND conflict.external_event_id = entry.external_provider_event_id
+       AND conflict.external_event_id = entry.external_event_id
        AND conflict.conflict_type = 'DUPLICATE_EXTERNAL_ID'
   ), duplicate_inputs AS MATERIALIZED (
-    SELECT source.ledger_entry_id, source.provider_account_key, source.external_event_id, source.external_provider_event_id,
-           source.alipay_account_id, source.alipay_account_name, source.state,
+    SELECT source.*,
            raw.alipay_order_no, raw.merchant_order_no, raw.other_account, raw.trans_memo,
            perpay_admin_ledger_duplicate_facts(raw.amount_text, raw.occurred_at_text, raw.direction_text) AS facts
       FROM duplicate_links AS source
@@ -460,15 +454,14 @@ function groupedQuery(
   const filterSources = predicates.length === 0 ? [] :
     includeDuplicateVariants ? ["account_entries", "duplicate_variants"] : ["account_entries"];
   const eligibility = filterSources.map(source => `
-    SELECT DISTINCT entry.external_provider_event_id, entry.external_event_id
-      FROM provider_account_bindings AS binding CROSS JOIN ${source} AS entry
-     WHERE entry.provider_account_key = binding.provider_account_key
-       AND ${environment} AND ${predicates.join(" AND ")}`).join(" UNION ");
+    SELECT DISTINCT entry.external_event_id, entry.group_id
+      FROM ${source} AS entry
+     WHERE ${environment} AND ${predicates.join(" AND ")}`).join(" UNION ");
   const eligible = eligibility ? `eligible_ids AS MATERIALIZED (${eligibility}), ` : "";
   const members = eligibility ? `eligible_ids AS eligible CROSS JOIN account_entries AS entry
-        ON entry.external_provider_event_id = eligible.external_provider_event_id
-       AND entry.external_event_id = eligible.external_event_id` : "account_entries AS entry";
-  const newAccountSource = `binding.provider_account_key GLOB '${ALIPAY_ACCOUNT_GENERATION_PREFIX}*'`;
+        ON entry.external_event_id = eligible.external_event_id
+       AND entry.group_id = eligible.group_id` : "account_entries AS entry";
+  const newAccountSource = `entry.provider_account_key GLOB '${ALIPAY_ACCOUNT_GENERATION_PREFIX}*'`;
   // Preserve the complete legacy comparator, including unactivated bindings.
   // Native account generations follow that historical prefix and use their
   // persisted logical creation time, independent of the currently active app.
@@ -477,35 +470,36 @@ function groupedQuery(
        CASE WHEN NOT (${newAccountSource}) THEN activation.sequence IS NOT NULL END,
        CASE WHEN NOT (${newAccountSource}) THEN activation.sequence END,
        CASE WHEN ${newAccountSource} THEN entry.account_generation_created_at END,
-       binding.bound_at, binding.provider_account_key`
-    : "activation.sequence IS NOT NULL, activation.sequence, binding.bound_at, binding.provider_account_key";
+       entry.bound_at, entry.provider_account_key`
+    : "activation.sequence IS NOT NULL, activation.sequence, entry.bound_at, entry.provider_account_key";
   const sql = `WITH ${scopedEntries}${duplicateCandidates}${eligible}members AS MATERIALIZED (
-    SELECT entry.*, binding.external_account_id AS app_id, binding.provider_endpoint,
+    SELECT entry.ledger_entry_id, entry.group_id, entry.occurred_at, entry.amount_cents,
            ROW_NUMBER() OVER (
-             PARTITION BY entry.external_event_id
+             PARTITION BY entry.group_id
               ORDER BY ${sourceOrder}
            ) AS source_rank
       FROM ${members}
-      JOIN provider_account_bindings AS binding ON binding.provider_account_key = entry.provider_account_key
-      LEFT JOIN provider_account_activations AS activation ON activation.provider_account_key = binding.provider_account_key
+      LEFT JOIN provider_account_activations AS activation ON activation.provider_account_key = entry.provider_account_key
      WHERE ${environment}
   ), ${matchMetrics}${amountMetrics}event_groups AS (
     -- Unactivated legacy bindings precede recorded generations. Generations
     -- activate once in append-only sequence order. A later source
     -- may dispute transaction facts but cannot move an existing group's anchor.
-    SELECT anchor.external_event_id, ${sortExpression} AS sort_at FROM members AS anchor
-      ${includeMatchMetrics ? "LEFT JOIN match_metrics ON match_metrics.external_event_id = anchor.external_event_id" : ""}
-      ${sortBy === "amount_cents" ? "LEFT JOIN amount_metrics ON amount_metrics.external_event_id = anchor.external_event_id" : ""}
+    SELECT anchor.group_id, ${sortExpression} AS sort_at FROM members AS anchor
+      ${includeMatchMetrics ? "LEFT JOIN match_metrics ON match_metrics.group_id = anchor.group_id" : ""}
+      ${sortBy === "amount_cents" ? "LEFT JOIN amount_metrics ON amount_metrics.group_id = anchor.group_id" : ""}
      WHERE anchor.source_rank = 1${groupWhere.length ? " AND " + groupWhere.join(" AND ") : ""}
   ), selected_groups AS MATERIALIZED (
     SELECT * FROM event_groups ${seek.where ? "WHERE " + seek.where : ""}
      ORDER BY ${seek.orderBy} LIMIT ?
   ), selected_members AS MATERIALIZED (
-    SELECT member.* FROM members AS member
-      JOIN selected_groups AS selected ON selected.external_event_id = member.external_event_id
+    SELECT entry.*, member.source_rank
+      FROM members AS member
+      JOIN selected_groups AS selected ON selected.group_id = member.group_id
+      CROSS JOIN account_entries AS entry ON entry.ledger_entry_id = member.ledger_entry_id
   ), source_payloads AS (
-    SELECT external_event_id, json_group_array(json_object(
-      'ledger_entry_id', ledger_entry_id, 'external_event_id', external_provider_event_id,
+    SELECT group_id, json_group_array(json_object(
+      'ledger_entry_id', ledger_entry_id, 'external_event_id', external_event_id,
       'provider_account_key', provider_account_key, 'app_id', app_id,
       'provider_endpoint', provider_endpoint,
       'alipay_account_id', alipay_account_id, 'alipay_account_name', alipay_account_name,
@@ -516,9 +510,9 @@ function groupedQuery(
       'other_account', other_account, 'trans_memo', trans_memo, 'created_at', created_at, 'updated_at', updated_at
     ) ORDER BY source_rank) AS sources_json
       FROM selected_members
-     GROUP BY external_event_id
+     GROUP BY group_id
   ), match_payloads AS (
-    SELECT member.external_event_id, json_group_array(json_object(
+    SELECT member.group_id, json_group_array(json_object(
       'payment_match_id', match.payment_match_id, 'ledger_entry_id', match.ledger_entry_id,
       'order_id', match.order_id, 'merchant_order_no', orders.merchant_order_no, 'product_name', orders.product_name,
       'api_client_id', orders.api_client_id, 'site_name', json_extract(site.configuration, '$.name'),
@@ -530,20 +524,20 @@ function groupedQuery(
       JOIN payment_orders AS orders ON orders.order_id = match.order_id
       LEFT JOIN sites AS site ON site.client_id = orders.api_client_id
      WHERE match.ledger_entry_id = member.ledger_entry_id
-     GROUP BY member.external_event_id
+     GROUP BY member.group_id
   ), conflict_links AS MATERIALIZED (
-    SELECT entry.external_event_id, conflict.conflict_id
+    SELECT entry.group_id, conflict.conflict_id
       FROM selected_members AS entry
       CROSS JOIN ledger_conflicts AS conflict
      WHERE conflict.provider_account_key IN (${conflictSources})
-       AND conflict.external_event_id = entry.external_provider_event_id
+       AND conflict.external_event_id = entry.external_event_id
     UNION
-    SELECT member.external_event_id, conflict.conflict_id
+    SELECT member.group_id, conflict.conflict_id
       FROM selected_members AS member
       CROSS JOIN ledger_conflicts AS conflict
      WHERE conflict.existing_ledger_entry_id = member.ledger_entry_id
   ), conflict_payloads AS (
-    SELECT link.external_event_id, json_group_array(json_object(
+    SELECT link.group_id, json_group_array(json_object(
       'conflict_id', conflict.conflict_id, 'conflict_type', conflict.conflict_type, 'status', conflict.status,
       'existing_ledger_entry_id', conflict.existing_ledger_entry_id, 'created_at', conflict.created_at, 'resolved_at', conflict.resolved_at,
       'incoming_semantic_fingerprint', conflict.incoming_semantic_fingerprint,
@@ -554,16 +548,16 @@ function groupedQuery(
       FROM conflict_links AS link CROSS JOIN ledger_conflicts AS conflict
       LEFT JOIN provider_raw_events AS raw ON raw.raw_event_id = conflict.raw_event_id
      WHERE conflict.conflict_id = link.conflict_id
-     GROUP BY link.external_event_id
+     GROUP BY link.group_id
   )
-  SELECT selected.external_event_id, selected.sort_at, sources.sources_json,
+  SELECT selected.group_id AS external_event_id, selected.sort_at, sources.sources_json,
          COALESCE(matches.matches_json, '[]') AS matches_json,
          COALESCE(conflicts.conflicts_json, '[]') AS conflicts_json
     FROM selected_groups AS selected
-    JOIN source_payloads AS sources ON sources.external_event_id = selected.external_event_id
-    LEFT JOIN match_payloads AS matches ON matches.external_event_id = selected.external_event_id
-    LEFT JOIN conflict_payloads AS conflicts ON conflicts.external_event_id = selected.external_event_id
-   ORDER BY selected.sort_at ${order === "asc" ? "ASC" : "DESC"} NULLS LAST, selected.external_event_id ${order === "asc" ? "ASC" : "DESC"}`;
+    JOIN source_payloads AS sources ON sources.group_id = selected.group_id
+    LEFT JOIN match_payloads AS matches ON matches.group_id = selected.group_id
+    LEFT JOIN conflict_payloads AS conflicts ON conflicts.group_id = selected.group_id
+   ORDER BY selected.sort_at ${order === "asc" ? "ASC" : "DESC"} NULLS LAST, selected.group_id ${order === "asc" ? "ASC" : "DESC"}`;
   return { sql, parameters: [
     ...(includeDuplicateVariants ? bindings : []),
     ...filterSources.flatMap(() => [...bindings, ...filterParameters]),
