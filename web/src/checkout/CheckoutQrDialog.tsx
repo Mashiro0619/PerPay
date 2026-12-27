@@ -68,6 +68,19 @@ export default function CheckoutQrDialog({
   onLogoError?: () => void;
 }) {
   const showActions = !pauseMessage && Boolean(onCopy || onSave);
+  const actionBusy = copying || saving;
+  const qrImage = (
+    <img
+      src={qrSource}
+      width={640}
+      height={640}
+      fetchPriority="low"
+      className="rounded-lg bg-white"
+      alt={qrMessages.dialogAlt}
+      data-qr-dialog-image
+      onError={onImageError}
+    />
+  );
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -102,31 +115,13 @@ export default function CheckoutQrDialog({
               </div>
             ) : logoCenterUrl ? (
               <div className="checkout-qr-stage-box">
-                <img
-                  src={qrSource}
-                  width={640}
-                  height={640}
-                  fetchPriority="low"
-                  className="rounded-lg bg-white"
-                  alt={qrMessages.dialogAlt}
-                  data-qr-dialog-image
-                  onError={onImageError}
-                />
+                {qrImage}
                 <span className="checkout-qr-logo-badge checkout-qr-logo-badge-lg" aria-hidden="true">
                   <img src={logoCenterUrl} alt="" onError={onLogoError} />
                 </span>
               </div>
             ) : (
-              <img
-                src={qrSource}
-                width={640}
-                height={640}
-                fetchPriority="low"
-                className="rounded-lg bg-white"
-                alt={qrMessages.dialogAlt}
-                data-qr-dialog-image
-                onError={onImageError}
-              />
+              qrImage
             )}
           </div>
           <div className="checkout-qr-information">
@@ -158,7 +153,7 @@ export default function CheckoutQrDialog({
                     variant="outline"
                     size="sm"
                     className="min-w-[7.5rem]"
-                    disabled={copying || saving}
+                    disabled={actionBusy}
                     aria-busy={copying || undefined}
                     onClick={onCopy}
                   >
@@ -178,7 +173,7 @@ export default function CheckoutQrDialog({
                     variant="default"
                     size="sm"
                     className="min-w-[7.5rem]"
-                    disabled={saving || copying}
+                    disabled={actionBusy}
                     aria-busy={saving || undefined}
                     onClick={onSave}
                   >

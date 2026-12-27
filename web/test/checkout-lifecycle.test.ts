@@ -955,6 +955,21 @@ describe("checkout shadcn view and PNG lifecycle", () => {
     fireEvent.click(screen.getByRole("button", { name: "保存二维码" }));
     expect(view.callbacks).toHaveLength(2);
   });
+  it.each(["pagehide", "blocked"])("cleans up if the browser interrupts the download click with %s", (cause) => {
+    const view = prepareDownload();
+    view.click.mockImplementationOnce(() => {
+      if (cause === "blocked") throw new Error("download blocked");
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    fireEvent.click(document.querySelector("[data-qr-trigger]")!);
+    fireEvent.click(screen.getByRole("button", { name: "保存二维码" }));
+    act(() => view.callbacks[0]!(new Blob(["png"], { type: "image/png" })));
+    expect(view.revoke).toHaveBeenCalledOnce();
+    expect(document.querySelector("a[download]")).toBeNull();
+    expect(screen.queryByText(/二维码已开始下载/)).toBeNull();
+    if (cause === "blocked") expect(screen.getByText(/二维码图片保存失败/)).toBeVisible();
+  });
+
   it("prevents duplicate conversions and revokes an existing object URL when hidden", () => {
     const view = prepareDownload();
     fireEvent.click(document.querySelector("[data-qr-trigger]")!);

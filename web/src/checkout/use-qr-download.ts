@@ -13,6 +13,90 @@ import {
 
 const DEFAULT_QR_MESSAGES = getCheckoutMessages("zh-CN").qr;
 
+type TransferState = "idle" | "saving" | "copying" | "copied";
+
+interface Transfer {
+  pending: boolean;
+  canvas?: HTMLCanvasElement;
+  url?: string;
+  revokeTimer?: number;
+  copiedTimer?: number;
+  messageTimer?: number;
+}
+
+function readyImage(image: HTMLImageElement | null): image is HTMLImageElement {
+  return Boolean(image?.complete && image.naturalWidth > 0 &&
+    isSameOriginUrl(image.currentSrc || image.src, location.href));
+}
+
+function releaseCanvas(work: Transfer) {
+  if (!work.canvas) return;
+  work.canvas.width = 0;
+  work.canvas.height = 0;
+  work.canvas = undefined;
+}
+
+function revoke(work: Transfer) {
+  if (work.url) URL.revokeObjectURL(work.url);
+  work.url = undefined;
+}
+
+function dispose(work: Transfer | null) {
+  if (!work) return;
+  releaseCanvas(work);
+  revoke(work);
+  clearTimeout(work.revokeTimer);
+  clearTimeout(work.copiedTimer);
+  clearTimeout(work.messageTimer);
+}
+
+function drawQr(target: HTMLCanvasElement, img: HTMLImageElement, logoImg: HTMLImageElement | null) {
+  const size =
+    img.naturalWidth * Math.max(1, Math.ceil(960 / img.naturalWidth));
+  target.width = size;
+  target.height = size;
+  const context = target.getContext("2d");
+  if (!context) throw new Error("qr_render_failed");
+  context.imageSmoothingEnabled = false;
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, size, size);
+  context.drawImage(img, 0, 0, size, size);
+  if (readyImage(logoImg)) {
+    const badgeSize = Math.round(size * 0.16);
+    const pad = Math.round(badgeSize * 0.14);
+    const boxSize = badgeSize + pad * 2;
+    const boxX = Math.round((size - boxSize) / 2);
+    const radius = Math.round(boxSize * 0.22);
+    context.save();
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = "high";
+    context.fillStyle = "#ffffff";
+    context.beginPath();
+    context.roundRect(boxX, boxX, boxSize, boxSize, radius);
+    context.fill();
+    context.beginPath();
+    context.roundRect(boxX + pad, boxX + pad, badgeSize, badgeSize, Math.round(badgeSize * 0.18));
+    context.clip();
+    context.drawImage(logoImg, boxX + pad, boxX + pad, badgeSize, badgeSize);
+    context.restore();
+  }
+}
+
+function downloadPng(work: Transfer, blob: Blob, systemName: string) {
+  const link = document.createElement("a");
+  work.url = URL.createObjectURL(blob);
+  link.href = work.url;
+  link.download =
+    systemName.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_") +
+    "-collection-code.png";
+  try {
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+  }
+}
+
 export function useQrDownload(
   image: RefObject<HTMLImageElement | null>,
   available: boolean,
@@ -23,40 +107,20 @@ export function useQrDownload(
     readonly image: RefObject<HTMLImageElement | null>;
   },
 ) {
-  const [busy, setBusy] = useState(false),
-    [copying, setCopying] = useState(false),
-    [copied, setCopied] = useState(false),
-    [message, setMessage] = useState("");
-  const generation = useRef(0),
-    canvas = useRef<HTMLCanvasElement | null>(null),
-    url = useRef<string | null>(null),
-    timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
-    copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
-    messageTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [status, setStatus] = useState<TransferState>("idle");
+  const [message, setMessage] = useState("");
+  const active = useRef<Transfer | null>(null);
   const allowed = useRef(available);
   allowed.current = available;
-  const resetWork = useCallback(() => {
-    generation.current++;
-    if (canvas.current) {
-      canvas.current.width = 0;
-      canvas.current.height = 0;
-      canvas.current = null;
-    }
-    if (url.current) URL.revokeObjectURL(url.current);
-    url.current = null;
-    clearTimeout(timer.current);
-    clearTimeout(copiedTimer.current);
-    clearTimeout(messageTimer.current);
-    setBusy(false);
-    setCopying(false);
-    setCopied(false);
-  }, []);
+
   const cancel = useCallback(() => {
-    resetWork();
+    dispose(active.current);
+    active.current = null;
+    setStatus("idle");
     setMessage("");
-  }, [resetWork]);
+  }, []);
   const clearMessage = useCallback(() => {
-    clearTimeout(messageTimer.current);
+    clearTimeout(active.current?.messageTimer);
     setMessage("");
   }, []);
   useEffect(() => {
@@ -75,186 +139,75 @@ export function useQrDownload(
     };
   }, [cancel]);
 
-  function renderPngBlob(
-    valid: () => boolean,
-    onBlob: (blob: Blob) => void,
-    onFail: () => void,
-    onCancel?: () => void,
-  ) {
-    const img = image.current;
-    if (
-      !img ||
-      !img.complete ||
-      img.naturalWidth < 1 ||
-      !isSameOriginUrl(img.currentSrc || img.src, location.href)
-    ) {
-      onFail();
-      return;
+  function transfer(mode: "copying" | "saving") {
+    if (active.current?.pending || !allowed.current || document.hidden) return;
+    dispose(active.current);
+    const work: Transfer = { pending: true };
+    active.current = work;
+    setStatus(mode);
+    const copying = mode === "copying";
+    const valid = () => active.current === work && work.pending && allowed.current && !document.hidden;
+
+    function finish(success: boolean, text: string) {
+      if (!valid()) return;
+      work.pending = false;
+      if (!success) dispose(work);
+      setStatus(success && copying ? "copied" : "idle");
+      setMessage(text);
+      work.messageTimer = window.setTimeout(() => setMessage(""), success ? 3000 : 3500);
+      if (success && copying) work.copiedTimer = window.setTimeout(() => setStatus("idle"), 2000);
+      if (work.url) work.revokeTimer = window.setTimeout(() => revoke(work), 60000);
     }
+    const failed = () => finish(false, copying ? qrMessages.copyFailed : qrMessages.saveFailed);
+
     try {
+      if (copying && (typeof navigator === "undefined" ||
+          typeof navigator.clipboard?.write !== "function" || typeof ClipboardItem === "undefined")) {
+        return finish(false, qrMessages.copyUnsupported);
+      }
+      const img = image.current;
+      if (!readyImage(img)) return failed();
       const target = document.createElement("canvas");
-      canvas.current = target;
-      const size =
-        img.naturalWidth * Math.max(1, Math.ceil(960 / img.naturalWidth));
-      target.width = size;
-      target.height = size;
-      const context = target.getContext("2d");
-      if (!context) {
-        onFail();
-        return;
-      }
-      context.imageSmoothingEnabled = false;
-      context.fillStyle = "#ffffff";
-      context.fillRect(0, 0, size, size);
-      context.drawImage(img, 0, 0, size, size);
-      const logoImg = logoOverlay?.enabled ? logoOverlay.image.current : null;
-      if (
-        logoImg &&
-        logoImg.complete &&
-        logoImg.naturalWidth > 0 &&
-        isSameOriginUrl(logoImg.currentSrc || logoImg.src, location.href)
-      ) {
-        const badgeSize = Math.round(size * 0.16);
-        const pad = Math.round(badgeSize * 0.14);
-        const boxSize = badgeSize + pad * 2;
-        const boxX = Math.round((size - boxSize) / 2);
-        const radius = Math.round(boxSize * 0.22);
-        context.save();
-        context.imageSmoothingEnabled = true;
-        context.imageSmoothingQuality = "high";
-        context.fillStyle = "#ffffff";
-        context.beginPath();
-        context.roundRect(boxX, boxX, boxSize, boxSize, radius);
-        context.fill();
-        context.beginPath();
-        context.roundRect(boxX + pad, boxX + pad, badgeSize, badgeSize, Math.round(badgeSize * 0.18));
-        context.clip();
-        context.drawImage(logoImg, boxX + pad, boxX + pad, badgeSize, badgeSize);
-        context.restore();
-      }
-      target.toBlob((blob) => {
-        if (!valid()) {
-          onCancel?.();
-          return;
-        }
-        if (!blob || blob.type !== "image/png") {
-          onFail();
-          return;
-        }
-        target.width = 0;
-        target.height = 0;
-        canvas.current = null;
-        onBlob(blob);
-      }, "image/png");
-    } catch {
-      onFail();
-    }
-  }
+      work.canvas = target;
+      drawQr(target, img, logoOverlay?.enabled ? logoOverlay.image.current : null);
 
-  function save() {
-    if (busy || copying || !allowed.current || document.hidden) return;
-    resetWork();
-    const current = ++generation.current;
-    const valid = () =>
-      current === generation.current && allowed.current && !document.hidden;
-    const failed = () => {
-      if (!valid()) return;
-      cancel();
-      const failureGen = generation.current;
-      setMessage(qrMessages.saveFailed);
-      messageTimer.current = setTimeout(() => {
-        if (generation.current === failureGen) setMessage("");
-      }, 3500);
-    };
-    setBusy(true);
-    renderPngBlob(
-      valid,
-      (blob) => {
-        try {
-          url.current = URL.createObjectURL(blob);
-          const link = document.createElement("a");
-          link.href = url.current;
-          link.download =
-            systemName.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_") +
-            "-collection-code.png";
-          document.body.append(link);
-          link.click();
-          link.remove();
-          setBusy(false);
-          setMessage(qrMessages.saveSuccess);
-          messageTimer.current = setTimeout(() => {
-            if (valid()) setMessage("");
-          }, 3000);
-          timer.current = setTimeout(() => {
-            if (url.current) URL.revokeObjectURL(url.current);
-            url.current = null;
-          }, 60000);
-        } catch {
-          failed();
-        }
-      },
-      failed,
-    );
-  }
-
-  function copy() {
-    if (busy || copying || !allowed.current || document.hidden) return;
-    resetWork();
-    const current = ++generation.current;
-    const valid = () =>
-      current === generation.current && allowed.current && !document.hidden;
-    const failed = (detail?: string) => {
-      if (!valid()) return;
-      cancel();
-      const failureGen = generation.current;
-      setMessage(detail ?? qrMessages.copyFailed);
-      messageTimer.current = setTimeout(() => {
-        if (generation.current === failureGen) setMessage("");
-      }, 3500);
-    };
-    if (
-      typeof navigator === "undefined" ||
-      typeof navigator.clipboard?.write !== "function" ||
-      typeof ClipboardItem === "undefined"
-    ) {
-      failed(qrMessages.copyUnsupported);
-      return;
-    }
-    setCopying(true);
-    // Invoke clipboard.write synchronously with a Promise<Blob> so Safari/WebKit preserves transient user activation.
-    const blobPromise = new Promise<Blob>((resolve, reject) => {
-      renderPngBlob(
-        valid,
-        resolve,
-        () => reject(new Error("qr_render_failed")),
-        () => reject(new Error("qr_render_cancelled")),
-      );
-    });
-    // Prevent unhandled rejection if clipboard.write rejects before toBlob settles.
-    void blobPromise.catch(() => undefined);
-    try {
-      void navigator.clipboard
-        .write([new ClipboardItem({ "image/png": blobPromise })])
-        .then(
-          () => {
-            if (!valid()) return;
-            setCopying(false);
-            setCopied(true);
-            setMessage(qrMessages.copySuccess);
-            copiedTimer.current = setTimeout(() => {
-              if (valid()) setCopied(false);
-            }, 2000);
-            messageTimer.current = setTimeout(() => {
-              if (valid()) setMessage("");
-            }, 3000);
-          },
-          () => failed(),
-        );
+      const encode = (resolve: (blob: Blob) => void, reject: (error: Error) => void) => {
+        target.toBlob((blob) => {
+          releaseCanvas(work);
+          if (!valid()) return reject(new Error("qr_render_cancelled"));
+          if (blob?.type !== "image/png") return reject(new Error("qr_render_failed"));
+          resolve(blob);
+        }, "image/png");
+      };
+      if (copying) {
+        // Call write during the user gesture. A denied write can leave the PNG promise unobserved.
+        const png = new Promise<Blob>(encode);
+        void png.catch(() => undefined);
+        const write = navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+        void Promise.all([png, write]).then(() => finish(true, qrMessages.copySuccess), failed);
+      } else {
+        encode((blob) => {
+          try {
+            downloadPng(work, blob, systemName);
+            finish(true, qrMessages.saveSuccess);
+          } catch {
+            failed();
+          }
+        }, failed);
+      }
     } catch {
-      void blobPromise.catch(() => undefined);
       failed();
     }
   }
 
-  return { busy, copying, copied, message, save, copy, cancel, clearMessage };
+  return {
+    busy: status === "saving",
+    copying: status === "copying",
+    copied: status === "copied",
+    message,
+    save: () => transfer("saving"),
+    copy: () => transfer("copying"),
+    cancel,
+    clearMessage,
+  };
 }
