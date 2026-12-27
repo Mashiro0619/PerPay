@@ -1,4 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { setImmediate } from "node:timers/promises";
+import { assertChangedOnce } from "../database/statement.ts";
 import type { AuthenticatedSession } from "../identity/service.ts";
 import { webAssetResponse } from "../http/web/asset-response.ts";
 import type { AdminFrontend } from "../http/web/admin.ts";
@@ -14,6 +16,8 @@ interface StoredJob {
   job: MaintenanceJob;
 }
 export const RECEIPT_TTL_MILLISECONDS = 60_000;
+const JOBS = "/api/admin/v1/maintenance/jobs";
+const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "cache-control": "no-store" } });
 
 interface MaintenanceHooks {
   preflight?(request: Extract<MaintenanceRequest, { kind: "RESTORE" }>): Promise<void>;
@@ -27,14 +31,14 @@ interface MaintenanceHooks {
 export class MaintenanceController {
   readonly #hooks: MaintenanceHooks;
   readonly #jobs = new Map<string, StoredJob>();
-  #active: MaintenanceJob | null = null;
   #latest: MaintenanceJob | null = null;
   #paused = false;
-  #execution: Promise<void> | null = null;
-  #observer: { digest: string; address: string; username: string; idle: number; absolute: number } | null = null;
+  #execution = Promise.resolve();
+  #observer: { digest: Buffer; address: string; username: string; idle: number; absolute: number } | null = null;
 
   constructor(hooks: MaintenanceHooks) { this.#hooks = hooks; }
   get paused(): boolean { return this.#paused; }
+  get #active() { return this.#latest?.finished_at === null ? this.#latest : null; }
   state(): MaintenanceState { return { active: this.#active, latest: this.#latest }; }
   get(id: string): MaintenanceJob {
     const stored = this.#jobs.get(id);
@@ -56,9 +60,8 @@ export class MaintenanceController {
     };
     this.#jobs.set(job.id, { request, job });
     while (this.#jobs.size > 20) this.#jobs.delete(this.#jobs.keys().next().value!);
-    this.#active = this.#latest = job;
-    const exclusive = request.kind === "RESTORE";
-    if (exclusive) {
+    this.#latest = job;
+    if (request.kind === "RESTORE") {
       // Keep serving traffic while the selected snapshot is checked online.
       this.#paused = !this.#hooks.preflight;
       this.#observer = {
@@ -66,40 +69,43 @@ export class MaintenanceController {
         idle: observer.session.session.idleExpiresAt, absolute: observer.session.session.absoluteExpiresAt,
       };
     }
-    this.#execution = new Promise<void>(resolve => setImmediate(resolve)).then(() => this.#execute(request, job, exclusive));
+    this.#execution = setImmediate().then(() => this.#execute(request, job));
     return job;
   }
-  async settled(): Promise<void> { await this.#execution; }
+
+  settled(): Promise<void> { return this.#execution; }
+
   prepareDatabase(database: AppDatabase): void {
     if (this.#latest?.kind !== "RESTORE" || !this.#latest.result?.requires_login) return;
     database.write(connection => {
       const now = Date.now();
-      connection.prepare(
-        "UPDATE admin_identity SET session_generation = session_generation + 1, updated_at = CASE WHEN updated_at > ? THEN updated_at ELSE ? END WHERE singleton_key = 1",
-      ).run(now, now);
-      connection.prepare(
-        "UPDATE admin_sessions SET revoked_at = CASE WHEN created_at > ? THEN created_at ELSE ? END, revoke_reason = 'backup_restore' WHERE revoked_at IS NULL",
-      ).run(now, now);
+      const result = connection.prepare(`
+        UPDATE admin_identity SET session_generation = session_generation + 1, updated_at = max(updated_at, ?)
+        WHERE singleton_key = 1
+      `).run(now);
+      assertChangedOnce(result.changes, "restored session generation");
+      connection.prepare(`
+        UPDATE admin_sessions SET revoked_at = max(created_at, ?), revoke_reason = 'backup_restore'
+        WHERE revoked_at IS NULL
+      `).run(now);
+      if (connection.prepare("SELECT 1 FROM admin_sessions WHERE revoked_at IS NULL LIMIT 1").get()) {
+        throw new Error("restored session revocation is incomplete");
+      }
     });
   }
 
-  #receiptActive(now = Date.now()): boolean {
-    const latest = this.#latest;
-    if (this.#paused || !latest || latest.result?.requires_login !== true) return false;
-    if (latest.finished_at !== null && now > latest.finished_at + RECEIPT_TTL_MILLISECONDS) {
-      this.#observer = null;
-      return false;
-    }
-    return this.#observer !== null;
-  }
-
-  #isObserverAuthorized(request: Request, address: string, secureCookies: boolean, now = Date.now()): boolean {
+  #authorizedObserver(request: Request, address: string, secureCookies: boolean, now = Date.now()) {
     const observer = this.#observer;
-    if (observer === null) return false;
-    const cookie = secureCookies ? "__Host-perpay_session" : "perpay_session";
-    const token = request.headers.get("cookie")?.split(";").map(value => value.trim()).find(value => value.startsWith(cookie + "="))?.slice(cookie.length + 1);
-    if (token === undefined) return false;
-    return digestsEqual(digest(token), observer.digest) && address === observer.address && now < Math.min(observer.idle, observer.absolute);
+    if (!observer) return null;
+    const prefix = secureCookies ? "__Host-perpay_session=" : "perpay_session=";
+    for (const entry of request.headers.get("cookie")?.split(";") ?? []) {
+      const cookie = entry.trim();
+      if (cookie.startsWith(prefix)) {
+        const valid = timingSafeEqual(digest(cookie.slice(prefix.length)), observer.digest);
+        return valid && address === observer.address && now < Math.min(observer.idle, observer.absolute) ? observer : null;
+      }
+    }
+    return null;
   }
 
   /** Intercept requests only while writers/database are paused for exclusive maintenance. */
@@ -114,14 +120,11 @@ export class MaintenanceController {
     const path = new URL(request.url).pathname;
     const fetchRejection = rejectCrossSiteAdminFetch(request, path);
     if (fetchRejection) return fetchRejection;
-    const address = resolveAddress();
-    const observer = this.#observer;
-    const authorized = this.#isObserverAuthorized(request, address, secureCookies);
-    const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "cache-control": "no-store" } });
-    if (authorized && observer !== null && request.method === "GET") {
-      if (path === "/api/admin/v1/maintenance/jobs") return json({ data: this.state() });
-      if (path.startsWith("/api/admin/v1/maintenance/jobs/")) {
-        const stored = this.#jobs.get(path.slice("/api/admin/v1/maintenance/jobs/".length));
+    const observer = this.#authorizedObserver(request, resolveAddress(), secureCookies);
+    if (observer && request.method === "GET") {
+      if (path === JOBS) return json({ data: this.state() });
+      if (path.startsWith(JOBS + "/")) {
+        const stored = this.#jobs.get(path.slice(JOBS.length + 1));
         return stored ? json({ data: stored.job }) : json({ error: { code: "maintenance_job_not_found", message: "没有找到这项维护任务" } }, 404);
       }
       if (path === "/api/admin/v1/session") return json({ data: {
@@ -156,37 +159,25 @@ export class MaintenanceController {
     resolveAddress: () => string,
     secureCookies: boolean,
   ): Response | null {
+    const latest = this.#latest;
+    if (!this.#observer || this.#paused || latest?.result?.requires_login !== true) return null;
     const now = Date.now();
-    if (!this.#receiptActive(now)) return null;
+    if (latest.finished_at !== null && now > latest.finished_at + RECEIPT_TTL_MILLISECONDS) {
+      this.#observer = null;
+      return null;
+    }
     if (request.method !== "GET") return null;
     const path = new URL(request.url).pathname;
-    const latest = this.#latest;
-    if (!latest) return null;
-    const isList = path === "/api/admin/v1/maintenance/jobs";
-    const isLatestJob = path === `/api/admin/v1/maintenance/jobs/${latest.id}`;
-    if (!isList && !isLatestJob) return null;
-    const fetchRejection = rejectCrossSiteAdminFetch(request, path);
-    if (fetchRejection) return fetchRejection;
-    if (!this.#isObserverAuthorized(request, resolveAddress(), secureCookies, now)) return null;
-    const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "cache-control": "no-store" } });
-    return isList ? json({ data: this.state() }) : json({ data: latest });
+    if (path !== JOBS && path !== JOBS + "/" + latest.id) return null;
+    const rejection = rejectCrossSiteAdminFetch(request, path);
+    if (rejection) return rejection;
+    if (!this.#authorizedObserver(request, resolveAddress(), secureCookies, now)) return null;
+    return json({ data: path === JOBS ? this.state() : latest });
   }
 
-  /** Only the initiating session can use this read-only view while writers are stopped. */
-  response(
-    request: Request,
-    address: string,
-    secureCookies: boolean,
-    frontend: AdminFrontend | null,
-    cspNonce?: string,
-  ): Response | null {
-    return this.pausedResponse(request, () => address, secureCookies, frontend, cspNonce)
-      ?? this.receiptResponse(request, () => address, secureCookies);
-  }
-
-  async #execute(request: MaintenanceRequest, job: MaintenanceJob, exclusive: boolean): Promise<void> {
+  async #execute(request: MaintenanceRequest, job: MaintenanceJob): Promise<void> {
     let stopped = false;
-    let failure: unknown;
+    let failure: Error | null = null;
     job.status = "RUNNING";
     const progress = (stage: string, message: string) => { job.stage = stage; job.message = message; };
     try {
@@ -202,35 +193,35 @@ export class MaintenanceController {
       }
       job.result = await this.#hooks.run(request, progress);
     } catch (error) {
-      failure = error;
-      if (error instanceof Error && "result" in error) job.result = error.result as MaintenanceResult | null;
+      failure = error instanceof Error ? error : new Error("维护操作失败");
+      if ("result" in failure) job.result = failure.result as MaintenanceResult | null;
     }
-    if (exclusive && stopped) {
+    if (stopped) {
       progress("resuming", "正在重新打开数据库并恢复服务");
       try { await this.#hooks.resume(); this.#paused = false; }
-      catch (error) { failure = error; }
+      catch (error) { failure = error instanceof Error ? error : new Error("维护操作失败"); }
     }
     job.finished_at = Date.now();
-    job.status = failure === undefined ? "SUCCEEDED" : "FAILED";
     const preflightFailed = job.stage === "preflight";
-    job.stage = failure === undefined ? "completed" : this.#paused ? "recovery_required" : "failed";
-    job.message = failure === undefined ? "操作已完成" : this.#paused ? "维护失败，服务未恢复，需人工处理"
-      : preflightFailed ? "恢复预检未通过，收款服务未暂停" : "操作未完成，服务已恢复";
-    job.error = failure === undefined ? null : (failure instanceof Error ? failure.message : "维护操作失败") +
-      (this.#paused ? "；服务仍处于维护状态，请检查服务日志并重启 PerPay。" : "");
-    this.#active = null;
+    if (failure) {
+      job.status = "FAILED";
+      job.stage = this.#paused ? "recovery_required" : "failed";
+      job.message = this.#paused ? "维护失败，服务未恢复，需人工处理"
+        : preflightFailed ? "恢复预检未通过，收款服务未暂停" : "操作未完成，服务已恢复";
+      job.error = failure.message + (this.#paused ? "；服务仍处于维护状态，请检查服务日志并重启 PerPay。" : "");
+    } else {
+      job.status = "SUCCEEDED";
+      job.stage = "completed";
+      job.message = "操作已完成";
+    }
     if (job.result?.requires_login !== true && !this.#paused) this.#observer = null;
     try { this.#hooks.completed?.(job); }
     catch (error) { console.error(JSON.stringify({ event: "maintenance_completion_audit_failed", message: error instanceof Error ? error.message : "unknown_error" })); }
   }
 }
 
-function digest(token: string): string { return createHash("sha256").update(token).digest("hex"); }
-
-function digestsEqual(leftHex: string, rightHex: string): boolean {
-  const left = Buffer.from(leftHex, "hex");
-  const right = Buffer.from(rightHex, "hex");
-  return left.length === right.length && timingSafeEqual(left, right);
+function digest(token: string): Buffer {
+  return createHash("sha256").update(token).digest();
 }
 
 function rejectCrossSiteAdminFetch(request: Request, path: string): Response | null {

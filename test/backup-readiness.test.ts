@@ -14,6 +14,7 @@ import {
   inspectBackupHealth, inspectSchedulerProbe, recordSchedulerProbe, runBackupCommand, runTrackedCycle,
 } from "../src/backup/runner.ts";
 import { createApplicationHost } from "../src/maintenance/host.ts";
+import { MaintenanceController } from "../src/maintenance/controller.ts";
 import type { MaintenanceJob, MaintenanceState } from "../src/maintenance/model.ts";
 
 const password = "local-only-restore-test";
@@ -141,6 +142,36 @@ it("drains a request that submits maintenance during shutdown before closing the
   await host.maintenance.settled();
   assert.deepEqual(closed, ["SUCCEEDED"]);
   await first;
+});
+
+it("requires complete session invalidation and treats an empty worker rejection as failure", async t => {
+  const { config } = storage(t);
+  const app = await startApplication(config);
+  try {
+    await app.identity.setupAdmin(password);
+    const login = await app.identity.login(password);
+    const session = app.identity.authenticate(login.sessionToken)!;
+    const observer = { session, address: "127.0.0.1" };
+    const maintenance = new MaintenanceController({
+      pause: async () => {},
+      resume: async () => {},
+      run: request => request.kind === "RESTORE" ? Promise.resolve({ requires_login: true }) : Promise.reject(),
+    });
+    const failed = maintenance.start({ kind: "BACKUP", operation_id: randomUUID() }, observer);
+    await maintenance.settled();
+    assert.equal(failed.status, "FAILED");
+
+    maintenance.start({ kind: "RESTORE", operation_id: randomUUID(), name: "test", expected_sha256: "0".repeat(64) }, observer);
+    await maintenance.settled();
+    const db = app.database;
+    db.write(connection => connection.exec(`CREATE TEMP TRIGGER skip BEFORE UPDATE OF revoked_at ON admin_sessions
+      BEGIN SELECT RAISE(IGNORE); END`));
+    assert.throws(() => maintenance.prepareDatabase(db));
+    assert.ok(app.identity.authenticate(login.sessionToken));
+    db.write(connection => connection.exec("DROP TRIGGER temp.skip"));
+    maintenance.prepareDatabase(db);
+    assert.equal(app.identity.authenticate(login.sessionToken), undefined);
+  } finally { await app.close(); }
 });
 
 for (const failReopen of [false, true]) {
