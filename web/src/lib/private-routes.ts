@@ -7,16 +7,24 @@ const PRIVATE_ROUTE_SEGMENTS = new Set([
   "setup",
 ]);
 
+// Decode each segment once. Only static route names are case-insensitive.
+export function decodeRouteSegment(value: string): string | null {
+  try {
+    return value.includes("%") ? decodeURIComponent(value) : value;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Normalizes an app-relative route path (stripping query/hash, collapsing leading slashes,
  * lowercasing) and returns true when it belongs to a sensitive surface whose pixels must
  * never be snapshotted by `document.startViewTransition`.
  */
 export function isPrivateRoute(pathname: string): boolean {
-  const clean = pathname.split(/[?#]/, 1)[0] ?? "";
-  const stripped = clean.replace(/^\/+/, "");
-  const firstSegment = (stripped.split("/", 1)[0] ?? "").toLowerCase();
-  return PRIVATE_ROUTE_SEGMENTS.has(firstSegment);
+  const [first] = pathname.replace(/^\/+/, "").split(/[/?#]/, 1);
+  const section = decodeRouteSegment(first ?? "");
+  return section === null || PRIVATE_ROUTE_SEGMENTS.has(section.toLowerCase());
 }
 
 /**

@@ -11,6 +11,7 @@ import {
   extractSiteScope,
   safeNextPath,
   scopedPath,
+  stripSiteScope,
   switchScopePath,
   workItemDetailPath,
 } from "../src/lib/scope";
@@ -23,6 +24,17 @@ describe("admin scope routing helpers", () => {
     expect(extractSiteScope("/sites/defaults")).toBeNull();
     expect(extractSiteScope("/sites/shop-main")).toBe("shop-main");
     expect(extractSiteScope("/sites/shop-main/orders/123")).toBe("shop-main");
+  });
+
+  it("uses the router's case-insensitive, decoded sections while preserving identifiers", () => {
+    const path = "/%53it%65s/%53hop-A/%6FrDeRs/Order%2Fx";
+    expect(extractSiteScope(path)).toBe("Shop-A");
+    expect(stripSiteScope(path)).toBe("/orders/Order%2Fx");
+    expect(switchScopePath(path, "Shop-B")).toBe("/sites/Shop-B/orders");
+    expect(switchScopePath("/SiTeS/Shop-A/NOTIFICATIONS", null)).toBe("/notifications");
+    expect(extractSiteScope("/sites/%6Eew")).toBeNull();
+    expect(extractSiteScope("/sites/%ZZ/orders")).toBeNull();
+    expect(extractSiteScope("/sites/%2558/orders")).toBe("%58");
   });
 
   it("builds scoped paths and mirrors pages when switching scope", () => {

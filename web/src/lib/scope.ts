@@ -1,4 +1,5 @@
 import type { AdminWorkItem } from "@/api/client";
+import { decodeRouteSegment } from "./private-routes";
 
 export function siteBasePath(clientId: string | null | undefined): string {
   return clientId ? `/sites/${encodeURIComponent(clientId)}` : "";
@@ -11,27 +12,27 @@ export function scopedPath(path: string, clientId: string | null | undefined): s
   return `${siteBasePath(clientId)}${normalized}`;
 }
 
-export const RESERVED_SITE_SEGMENTS: ReadonlySet<string> = new Set(["new", "defaults", "settings"]);
+const RESERVED_SITE_SEGMENTS = new Set(["new", "defaults", "settings"]);
 
-/** Extract current site scope `clientId` when browsing `/sites/:clientId/**` (excluding reserved segments). */
-export function extractSiteScope(pathname: string): string | null {
-  const match = /^\/sites\/([^/]+)(?:\/|$)/.exec(pathname);
-  if (!match?.[1]) return null;
-  let raw: string;
-  try {
-    raw = decodeURIComponent(match[1]);
-  } catch {
-    return null;
-  }
-  if (RESERVED_SITE_SEGMENTS.has(raw)) return null;
-  return raw;
+// Only route names are case insensitive. Leave record IDs escaped for React Router.
+function normalizeSection(pathname: string): string {
+  if (!/^\/[^/]*[%A-Z]/.test(pathname)) return pathname;
+  return pathname.replace(/^\/([^/]+)/, (part, name: string) => {
+    const section = decodeRouteSegment(name);
+    return section && /^[a-z-]+$/i.test(section) ? `/${section.toLowerCase()}` : part;
+  });
 }
 
-/** Decode the site once and retain the original escaped path for links. */
 export function splitSiteScope(pathname: string) {
-  const siteId = extractSiteScope(pathname);
-  const sub = siteId ? /^\/sites\/[^/]+(.*)$/.exec(pathname)?.[1] : pathname;
-  return { siteId, sub: sub || "/" };
+  const path = normalizeSection(pathname);
+  const match = /^\/sites\/([^/]+)(.*)$/.exec(path);
+  const siteId = match?.[1] ? decodeRouteSegment(match[1]) : null;
+  if (!siteId || RESERVED_SITE_SEGMENTS.has(siteId)) return { siteId: null, sub: path || "/" };
+  return { siteId, sub: normalizeSection(match?.[2] || "/") };
+}
+
+export function extractSiteScope(pathname: string): string | null {
+  return splitSiteScope(pathname).siteId;
 }
 
 export function stripSiteScope(pathname: string): string {

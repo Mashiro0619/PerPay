@@ -70,7 +70,7 @@ import { useDraftNavigation } from "@/context/drafts";
 import { useSiteOptions, useWorkspace } from "@/context/workspace";
 import { shortId, shortcutLabel } from "@/lib/format";
 import { boundAccounts, indexAccountsBySite, siteCollectionStatus } from "@/lib/site-collection";
-import { scopedPath, switchScopePath } from "@/lib/scope";
+import { scopedPath, stripSiteScope, switchScopePath } from "@/lib/scope";
 import { getSystemHealthBadges } from "@/lib/system-health";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ThemeControl } from "@/theme";
@@ -544,6 +544,7 @@ function NavUser() {
 function AppSidebar() {
   const location = useLocation();
   const { siteId, status, workItemCount } = useWorkspace();
+  const activePath = scopedPath(stripSiteScope(location.pathname), siteId);
   const { setOpenMobile } = useSidebar();
 
   const health = getSystemHealthBadges(status);
@@ -560,7 +561,7 @@ function AppSidebar() {
           return (
             <SidebarMenuItem key={to}>
               <SidebarMenuButton
-                isActive={sidebarActive(location.pathname, path, scope)}
+                isActive={sidebarActive(activePath, path, scope)}
                 tooltip={badge ? `${label}（${badge}）` : label}
                 className={badge ? (system ? "pr-16" : "pr-8") : undefined}
                 render={<Link to={to} onClick={closeMobile} />}

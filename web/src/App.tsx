@@ -29,7 +29,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthProvider, useAuth } from "@/context/auth";
 import { DraftProvider } from "@/context/drafts";
 import { WorkspaceProvider, useWorkspace } from "@/context/workspace";
-import { detailRoutes, RESERVED_SITE_SEGMENTS } from "@/lib/scope";
+import { detailRoutes } from "@/lib/scope";
 import { AuthPage } from "@/pages/auth-page";
 
 function lazyPage<TModule, TProps>(
@@ -146,9 +146,9 @@ class AdminErrorBoundary extends Component<
 
 function SiteScopeGuard({ children }: { children: ReactNode }) {
   const { clientId } = useParams();
-  const { sites, sitesLoaded, sitesHasMore } = useWorkspace();
+  const { siteId, sites, sitesLoaded, sitesHasMore } = useWorkspace();
   if (clientId && (
-    RESERVED_SITE_SEGMENTS.has(clientId) ||
+    clientId !== siteId ||
     (sitesLoaded && !sitesHasMore && !sites.some((site) => site.client_id === clientId))
   )) return <NotFoundPage />;
   return <>{children}</>;

@@ -165,7 +165,7 @@ export function pageHeader(
   activeAccountName: string | null,
   fromState?: string,
 ): { isOverview: boolean; promoteHeading: boolean; crumbs: Crumb[] } {
-  const path = siteId ? stripSiteScope(pathname) : pathname;
+  const path = stripSiteScope(pathname);
   const isOverview = path === "/";
   const root: Crumb[] = [];
   const title = (label: string, promoteHeading = false) => ({

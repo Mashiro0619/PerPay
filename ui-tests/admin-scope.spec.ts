@@ -164,6 +164,20 @@ test("daily amounts and totals fit narrow screens with enlarged text", async ({ 
   }
 });
 
+test("encoded route names keep the order request in the selected site", async ({ page, manifest }) => {
+  await login(page, manifest);
+  const site = manifest.routes.find(path => /^\/sites\/[^/]+\/settings$/.test(path))!.split("/")[2];
+  const requests: string[] = [];
+  page.on("request", request => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith("/api/admin/v1/") && pathname.endsWith("/orders")) requests.push(pathname);
+  });
+  await page.goto(manifest.origin + "/admin/%53it%65s/" + site + "/OrDers");
+  await expect(page.getByRole("navigation", { name: "单站点导航" })).toBeVisible();
+  await expect(page.locator("main tr[data-row-id]").first()).toBeVisible();
+  expect(requests).toEqual(["/api/admin/v1/sites/" + site + "/orders"]);
+});
+
 test("switching sites clears previous orders and treats unavailable counts as unknown", async ({ page, manifest }) => {
   await login(page, manifest);
   const response = await page.request.get(manifest.origin + "/api/admin/v1/sites");
