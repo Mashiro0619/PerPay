@@ -1493,6 +1493,49 @@ describe("local backup lock", () => {
     second.release();
   });
 
+  it("requires the exact token even if a readable backup lock has an old file timestamp", () => {
+    const config = configuration();
+    const now = Date.parse("2026-08-17T00:00:00Z");
+    const lock = acquireBackupLock(config, "backup", now);
+    const old = (now - BACKUP_LOCK_STALE_MILLISECONDS - 5_000) / 1_000;
+    utimesSync(lock.path, old, old);
+    for (const when of [now, now + BACKUP_LOCK_STALE_MILLISECONDS + 1]) {
+      assert.throws(() => clearStaleBackupLock(config, {
+        confirmNoBackupProcess: true,
+        forceUnreadableLock: true,
+        now: when,
+      }), /readable.*exact token/u);
+      assert.deepEqual(readBackupLock(config), lock.record);
+    }
+    lock.release();
+  });
+
+  it("retains the public lock if an unreadable record is repaired during reclamation", (context) => {
+    const config = configuration();
+    const lock = acquireBackupLock(config, "backup", Date.now());
+    const originalLink = fs.linkSync;
+    const now = Date.now() + BACKUP_LOCK_STALE_MILLISECONDS + 5_000;
+    writeFileSync(lock.path, "{");
+    context.mock.method(fs, "linkSync", (path: string, link: string) => {
+      originalLink(path, link);
+      if (path === lock.path) writeFileSync(path, JSON.stringify(lock.record));
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => clearStaleBackupLock(config, {
+        confirmNoBackupProcess: true,
+        forceUnreadableLock: true,
+        now,
+      }), /readable.*exact token|changed/u);
+      assert.equal(lstatSync(lock.path).nlink, 1);
+      assert.deepEqual(readBackupLock(config), lock.record);
+    } finally {
+      context.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    lock.release();
+  });
+
   it("requires force and the seven-hour interval for an unreadable lock", () => {
     const config = configuration();
     const path = backupLockPath(config);

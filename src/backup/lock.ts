@@ -7,7 +7,6 @@ import {
   acquireFileLock,
   inspectFileLock,
   inspectOrdinaryLockFile,
-  parseLockFileContents,
   readFileLock,
   recoverInterruptedLockArtifacts,
   unlinkLockWithIdentity,
@@ -21,6 +20,7 @@ const LABEL = "backup lock";
 const MAX_OPERATION_LENGTH = 64;
 const STAGED_PREFIX = ".perpay-local-backup-lock-";
 const RECLAIM_PREFIX = "perpay-local-backup-lock-reclaim-";
+const RECLAIM = { label: LABEL, maxOperationLength: MAX_OPERATION_LENGTH, reclaimPrefix: RECLAIM_PREFIX };
 const CREATE_TEMP_PATTERN = new RegExp(`^\\.perpay-local-backup-lock-${LOCK_UUID_PATTERN}\\.tmp$`, "u");
 const RECLAIM_TEMP_PATTERN = new RegExp(`^perpay-local-backup-lock-reclaim-${LOCK_UUID_PATTERN}\\.tmp$`, "u");
 
@@ -105,9 +105,7 @@ export function clearStaleBackupLock(config: BackupConfig, options: ClearBackupL
     if (age <= BACKUP_LOCK_STALE_MILLISECONDS) {
       throw new Error("an unreadable backup lock must be older than seven hours before clearing");
     }
-    unlinkLockWithIdentity(path, identity, "backup lock identity changed while clearing an unreadable lock", {
-      reclaimPrefix: RECLAIM_PREFIX,
-    });
+    unlinkLockWithIdentity(path, identity, { ...RECLAIM, token: null });
     return Object.freeze({
       formatVersion: 1,
       token: "unreadable-lock-cleared",
@@ -120,7 +118,7 @@ export function clearStaleBackupLock(config: BackupConfig, options: ClearBackupL
     throw new Error("clearing a readable backup lock requires its exact token");
   }
   const before = inspectOrdinaryLockFile(path, "backup lock must be an ordinary file");
-  const record = readBackupLock(config);
+  const record = readBackupRecord(path);
   if (record.token !== options.expectedToken) {
     throw new Error("backup lock token does not match");
   }
@@ -131,20 +129,17 @@ export function clearStaleBackupLock(config: BackupConfig, options: ClearBackupL
   if (options.now - createdAt <= BACKUP_LOCK_STALE_MILLISECONDS) {
     throw new Error("backup lock is not older than the seven-hour safety interval");
   }
-  unlinkLockWithIdentity(path, before, "backup lock identity changed while reclaiming it", {
-    reclaimPrefix: RECLAIM_PREFIX,
-    verifyToken() {
-      if (parseLockFileContents(path, LABEL, MAX_OPERATION_LENGTH).token !== record.token) {
-        throw new Error("backup lock token changed while reclaiming it");
-      }
-    },
-  });
+  unlinkLockWithIdentity(path, before, { ...RECLAIM, token: record.token });
   return record;
 }
 
 export function readBackupLock(config: BackupConfig): BackupLockRecord {
   const path = backupLockPath(config);
   recover(path);
+  return readBackupRecord(path);
+}
+
+function readBackupRecord(path: string): BackupLockRecord {
   return readFileLock(path, LABEL, MAX_OPERATION_LENGTH, {
     sizeError: "backup lock must be a small ordinary file",
   });

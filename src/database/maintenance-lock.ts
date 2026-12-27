@@ -16,6 +16,7 @@ export { syncDirectory };
 const LOCK_SUFFIX = ".maintenance-lock";
 const LABEL = "database maintenance lock";
 const MAX_OPERATION_LENGTH = 128;
+const RECLAIM = { label: LABEL, maxOperationLength: MAX_OPERATION_LENGTH };
 
 /** A lock older than one maintenance window is reported as stale. */
 export const DATABASE_MAINTENANCE_LOCK_STALE_MILLISECONDS = FILE_LOCK_STALE_MILLISECONDS;
@@ -101,8 +102,7 @@ export function forceReleaseDatabaseMaintenanceLock(
   if (record.token !== expectedToken) {
     throw new Error("database maintenance lock token does not match");
   }
-  inspectOrdinaryLockFile(path, `${LABEL} is not an ordinary file`);
-  unlinkLockWithIdentity(path, before, "database maintenance lock identity changed while it was being cleared");
+  unlinkLockWithIdentity(path, before, { ...RECLAIM, token: expectedToken });
   return record;
 }
 
@@ -113,11 +113,5 @@ export function forceReleaseDatabaseMaintenanceLock(
 export function forceClearUnreadableDatabaseMaintenanceLock(databasePath: string): void {
   const path = databaseMaintenanceLockPath(databasePath);
   const before = inspectOrdinaryLockFile(path, `${LABEL} is not an ordinary file`);
-  try {
-    readDatabaseMaintenanceLock(databasePath);
-  } catch {
-    unlinkLockWithIdentity(path, before, "database maintenance lock identity changed while it was being cleared");
-    return;
-  }
-  throw new Error("database maintenance lock is readable; use its exact token to clear it");
+  unlinkLockWithIdentity(path, before, { ...RECLAIM, token: null });
 }

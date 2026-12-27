@@ -138,9 +138,7 @@ export function parseFileLockRecord(value: unknown, label: string, maxOperationL
   ) {
     throw new Error(`${label} has invalid fields`);
   }
-  if (record.operation.length > maxOperationLength || /[\u0000-\u001f\u007f]/u.test(record.operation)) {
-    throw new TypeError(`${label} operation is invalid`);
-  }
+  validateFileLockOperation(record.operation, `${label} operation`, maxOperationLength);
   return Object.freeze({
     formatVersion: 1,
     token: record.token,
@@ -389,53 +387,64 @@ function verifyPublishedOwner(
   return after;
 }
 
-export function unlinkLockWithIdentity(
-  path: string,
-  expected: FileLockIdentity,
-  changedMessage: string,
-  options: {
-    readonly reclaimPrefix?: string | undefined;
-    readonly verifyToken?: (() => void) | undefined;
-  } = {},
-): void {
-  if (!options.reclaimPrefix) {
-    const current = lstatSync(path, { bigint: true });
-    if (current.isSymbolicLink() || !current.isFile() || current.nlink !== 1n || !sameInode(current, expected)) {
-      throw new Error(changedMessage);
-    }
-    options.verifyToken?.();
-    unlinkSync(path);
-    syncDirectory(dirname(path));
-    return;
-  }
-  const tombstone = join(dirname(path), `${options.reclaimPrefix}${randomUUID()}.tmp`);
-  let linked = false;
+interface LockRemoval {
+  readonly label: string;
+  readonly maxOperationLength: number;
+  readonly reclaimPrefix?: string;
+  /** Null permits removal of an unreadable record only. */
+  readonly token: string | null;
+}
+
+function readLockForRemoval(path: string, size: bigint, options: LockRemoval): FileLockRecord | null {
+  if (size > MAX_LOCK_BYTES) return null;
+  // An I/O failure does not establish that the record is corrupt.
+  const text = readFileSync(path, "utf8");
   try {
-    linkSync(path, tombstone);
-    linked = true;
-    const held = lstatSync(path, { bigint: true });
-    const heldTombstone = lstatSync(tombstone, { bigint: true });
-    if (
-      held.isSymbolicLink() || !held.isFile() ||
-      !sameInode(held, expected) || !sameInode(heldTombstone, expected) ||
-      held.nlink !== 2n || heldTombstone.nlink !== 2n
-    ) {
-      throw new Error(changedMessage);
+    return parseFileLockRecord(JSON.parse(text), options.label, options.maxOperationLength);
+  } catch {
+    return null;
+  }
+}
+
+export function unlinkLockWithIdentity(path: string, expected: FileLockIdentity, options: LockRemoval): void {
+  const directory = dirname(path);
+  const tombstone = options.reclaimPrefix && join(directory, `${options.reclaimPrefix}${randomUUID()}.tmp`);
+  const changed = `${options.label} identity changed while it was being cleared`;
+  const inspect = (file: string, links: bigint) => {
+    const stat = lstatSync(file, { bigint: true });
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== links || !sameInode(stat, expected)) {
+      throw new Error(changed);
     }
-    options.verifyToken?.();
-    unlinkSync(path);
-    syncDirectory(dirname(path));
+    return stat;
+  };
+  const removeTombstone = () => {
+    if (!tombstone) return;
+    const held = lstatSync(tombstone, { bigint: true });
+    if (!sameInode(held, expected)) throw new Error(changed);
     unlinkSync(tombstone);
-    syncDirectory(dirname(path));
-  } catch (error) {
-    if (linked) {
-      try {
-        unlinkSync(tombstone);
-        syncDirectory(dirname(path));
-      } catch { /* Leave recoverable tombstone rather than touching a replacement. */ }
+    syncDirectory(directory);
+  };
+  const links = tombstone ? 2n : 1n;
+  if (tombstone) linkSync(path, tombstone);
+  try {
+    const before = inspect(path, links);
+    if (tombstone) inspect(tombstone, links);
+    const record = readLockForRemoval(path, before.size, options);
+    if (options.token === null) {
+      if (record) throw new Error(`${options.label} is readable; use its exact token to clear it`);
+      if (Number(before.mtimeMs) !== expected.modifiedAtMilliseconds) throw new Error(changed);
+    } else if (record?.token !== options.token) {
+      throw new Error(`${options.label} token changed while reclaiming it`);
     }
+    const after = inspect(path, links);
+    if (before.mtimeNs !== after.mtimeNs || before.size !== after.size) throw new Error(changed);
+    unlinkSync(path);
+    syncDirectory(directory);
+  } catch (error) {
+    try { removeTombstone(); } catch { /* Preserve the failure and any replacement. */ }
     throw error;
   }
+  removeTombstone();
 }
 
 export function recoverInterruptedLockArtifacts(
