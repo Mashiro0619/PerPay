@@ -1,7 +1,12 @@
-import { SANDBOX_PROVIDER_ENDPOINT } from "../settings/model.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { WEBHOOK_DELIVERY_REQUEST_FINGERPRINT_VERSION, webhookDeliveryRequestFingerprint, type WebhookDeliveryRequest } from "./model.ts";
+import { statementFor } from "../database/statement.ts";
+import { SANDBOX_PROVIDER_ENDPOINT } from "../settings/model.ts";
+import {
+  WEBHOOK_DELIVERY_REQUEST_FINGERPRINT_VERSION,
+  webhookDeliveryRequestFingerprint,
+  type WebhookDeliveryRequest,
+} from "./model.ts";
 
 // Callers alias webhook_targets as target. Follow the original order's
 // immutable source; an account's current environment must not relabel history.
@@ -15,11 +20,24 @@ export const LIVE_NOTIFICATION_TARGET = `NOT EXISTS (
      AND source.provider_endpoint = '${SANDBOX_PROVIDER_ENDPOINT}'
 )`;
 
+const liveTarget = statementFor(`
+  SELECT target_id, created_at FROM webhook_targets AS target
+   WHERE target.order_id = ? AND (? OR target.target_format = 'NATIVE_JSON_V2')
+     AND ${LIVE_NOTIFICATION_TARGET}
+`);
+const addDelivery = statementFor(`
+  INSERT INTO webhook_deliveries(
+    delivery_id, outbox_event_id, target_id, generation, predecessor_delivery_id,
+    request_key, request_fingerprint, request_fingerprint_version,
+    requested_by_type, requested_by_actor_id, reason, status,
+    attempt_count, next_attempt_at, created_at, updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?, ?)
+`);
+
 /** Called inside the settlement transaction. Delivery itself runs after commit. */
 export function enqueueFirstDelivery(db: DatabaseSync, orderId: string, eventId: string, confirmed: boolean, now: number): void {
-  const target = db.prepare(`SELECT target_id, created_at FROM webhook_targets AS target
-    WHERE target.order_id = ? AND (? OR target.target_format = 'NATIVE_JSON_V2')
-      AND ${LIVE_NOTIFICATION_TARGET}`).get(orderId, confirmed ? 1 : 0) as { target_id: string; created_at: number | bigint } | undefined;
+  const target = liveTarget(db).get(orderId, confirmed ? 1 : 0) as
+    { target_id: string; created_at: number | bigint } | undefined;
   if (!target) return;
   const createdAt = Math.max(now, Number(target.created_at));
   enqueueDelivery(db, {
@@ -30,17 +48,15 @@ export function enqueueFirstDelivery(db: DatabaseSync, orderId: string, eventId:
 
 export function enqueueDelivery(db: DatabaseSync, request: WebhookDeliveryRequest, requestKey: string, now: number): string {
   const id = randomUUID();
-  const result = db.prepare(`
-    INSERT INTO webhook_deliveries(
-      delivery_id, outbox_event_id, target_id, generation, predecessor_delivery_id,
-      request_key, request_fingerprint, request_fingerprint_version,
-      requested_by_type, requested_by_actor_id, reason, status,
-      attempt_count, next_attempt_at, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?, ?)`).run(
+  const result = addDelivery(db).run(
     id, request.eventId, request.targetId, request.generation, request.predecessorDeliveryId,
     requestKey, webhookDeliveryRequestFingerprint(request), WEBHOOK_DELIVERY_REQUEST_FINGERPRINT_VERSION,
     request.requestedByType, request.requestedByActorId, request.reason, now, now, now,
   );
-  if (Number(result.changes) !== 1) throw new Error("notification was not enqueued");
+  if (Number(result.changes) !== 1) {
+    throw new Error(request.predecessorDeliveryId === null
+      ? "initial notification was not enqueued"
+      : "webhook replay delivery insert changed an unexpected number of rows");
+  }
   return id;
 }
