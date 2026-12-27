@@ -764,108 +764,68 @@ export class OrderStore {
     now: number,
     canExpire: boolean,
   ): StoredAdminOrderPage {
-    if (clientIds.length > 0 || filters.alipayAccountId !== undefined || !isDefaultQuery(query, "created_at", "desc")) {
-      const search = listSearch(["orders.order_id", "orders.merchant_order_no", "orders.product_name"], query.q);
-      const seek = listKeyset("orders." + query.sortBy, ["orders.order_id"], query.sortOrder, cursor?.position, query.sortBy === "received_amount_cents");
-      const dates = listCreatedDates("orders.created_at", query.createdFrom, query.createdTo);
-      const where = [search.where, seek.where, dates.where].filter(Boolean);
-      const parameters: Array<string | number> = [...search.parameters, ...seek.parameters, ...dates.parameters];
-      const siteFilter = buildSiteInClause("orders.api_client_id", clientIds);
-      if (siteFilter) { where.push(siteFilter.where); parameters.push(...siteFilter.parameters); }
-      if (filters.alipayAccountId !== undefined) { where.push("orders.alipay_account_id = ?"); parameters.push(filters.alipayAccountId); }
-      if (filters.paymentStatus !== null) { where.push("orders.payment_status = ?"); parameters.push(filters.paymentStatus); }
-      if (filters.checkoutStatus === "EXPIRED") {
-        where.push("(orders.checkout_status = 'EXPIRED' OR (orders.checkout_status = 'OPEN' AND orders.expires_at <= ?))"); parameters.push(now);
-      } else if (filters.checkoutStatus === "OPEN") {
-        where.push("orders.checkout_status = 'OPEN' AND orders.expires_at > ?"); parameters.push(now);
-      } else if (filters.checkoutStatus === "CLOSED") where.push("orders.checkout_status = 'CLOSED'");
-      const statement = connection.prepare(
-        `${AGGREGATE_SELECT} ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY ${seek.orderBy} LIMIT ?`
-      );
-      const readRows = () => statement.all(...parameters, limit + 1) as unknown as AggregateRow[];
-      let rows = readRows();
-      if (canExpire) {
-        let expired = false;
-        for (const row of rows) if (row.checkout_status === "OPEN" && toSafeInteger(row.expires_at, "order expiry") <= now) {
-          expireOrder(connection, row.order_id, now); expired = true;
-        }
-        if (expired) rows = readRows();
-      }
-      return buildStoredAdminOrderPage(rows, limit, query);
+    // The original newest-first endpoint stores the tie breaker directly on
+    // the cursor. Filtered searches and alternative sorts use a list position.
+    const standard = !clientIds.length && filters.alipayAccountId === undefined &&
+      isDefaultQuery(query, "created_at", "desc");
+    const position = standard && cursor
+      ? { value: cursor.createdAt, keys: [cursor.orderId] }
+      : cursor?.position;
+    const seek = listKeyset(
+      "orders." + query.sortBy, ["orders.order_id"], query.sortOrder, position,
+      query.sortBy === "received_amount_cents",
+    );
+    const search = listSearch(["orders.order_id", "orders.merchant_order_no", "orders.product_name"], query.q);
+    const dates = listCreatedDates("orders.created_at", query.createdFrom, query.createdTo);
+    const where = [search.where, seek.where, dates.where].filter(Boolean);
+    const values = [...search.parameters, ...seek.parameters, ...dates.parameters];
+    const sites = buildSiteInClause("orders.api_client_id", clientIds);
+    if (sites) {
+      where.push(sites.where);
+      values.push(...sites.parameters);
     }
-    if (filters.checkoutStatus === "EXPIRED") {
-      let rows = readExpiredAdminOrderRows(
-        connection,
-        filters.paymentStatus,
-        cursor,
-        now,
-        limit + 1,
-      );
-      if (canExpire) {
-        let expiredSelectedOrder = false;
-        for (const row of rows) {
-          if (
-            row.checkout_status === "OPEN" &&
-            toSafeInteger(row.expires_at, "order expiry") <= now
-          ) {
-            expireOrder(connection, row.order_id, now);
-            expiredSelectedOrder = true;
-          }
-        }
-        if (expiredSelectedOrder) {
-          rows = readExpiredAdminOrderRows(
-            connection,
-            filters.paymentStatus,
-            cursor,
-            now,
-            limit + 1,
-          );
-        }
-      }
-      return buildStoredAdminOrderPage(rows, limit);
-    }
-
-    const where: string[] = [];
-    const parameters: Array<string | number> = [];
-    if (filters.checkoutStatus !== null) {
-      if (filters.checkoutStatus === "OPEN") {
-        where.push("orders.checkout_status = 'OPEN' AND orders.expires_at > ?");
-        parameters.push(now);
-      } else {
-        where.push("orders.checkout_status = 'CLOSED'");
-      }
+    if (filters.alipayAccountId !== undefined) {
+      where.push("orders.alipay_account_id = ?");
+      values.push(filters.alipayAccountId);
     }
     if (filters.paymentStatus !== null) {
       where.push("orders.payment_status = ?");
-      parameters.push(filters.paymentStatus);
+      values.push(filters.paymentStatus);
     }
-    if (cursor !== null) {
-      where.push("(orders.created_at, orders.order_id) < (?, ?)");
-      parameters.push(cursor.createdAt, cursor.orderId);
+
+    let select: string;
+    let parameters = values;
+    if (standard && filters.checkoutStatus === "EXPIRED") {
+      // SQLite merges two ordered index scans. Both branches share the page
+      // boundary and the limit applies to their combined result.
+      const source = filters.paymentStatus === null ? ADMIN_ORDER_CHECKOUT_SELECT : ADMIN_ORDER_CHECKOUT_PAYMENT_SELECT;
+      const branch = source + " WHERE " + (where.length ? where.join(" AND ") + " AND " : "");
+      select = `${branch}orders.checkout_status = 'EXPIRED'
+        UNION ALL
+        ${branch}orders.checkout_status = 'OPEN' AND orders.expires_at <= ?`;
+      parameters = [...values, ...values, now];
+    } else {
+      if (filters.checkoutStatus === "EXPIRED") {
+        where.push("(orders.checkout_status = 'EXPIRED' OR (orders.checkout_status = 'OPEN' AND orders.expires_at <= ?))");
+        values.push(now);
+      } else if (filters.checkoutStatus === "OPEN") {
+        where.push("orders.checkout_status = 'OPEN' AND orders.expires_at > ?");
+        values.push(now);
+      } else if (filters.checkoutStatus === "CLOSED") {
+        where.push("orders.checkout_status = 'CLOSED'");
+      }
+      select = AGGREGATE_SELECT + (where.length ? " WHERE " + where.join(" AND ") : "");
     }
-    const statement = connection.prepare(
-      `${AGGREGATE_SELECT}
-       ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
-       ORDER BY orders.created_at DESC, orders.order_id DESC
-       LIMIT ?`,
-    );
-    const readRows = () =>
-      statement.all(...parameters, limit + 1) as unknown as AggregateRow[];
+
+    const statement = connection.prepare(`${select} ORDER BY ${seek.orderBy} LIMIT ?`);
+    const readRows = () => statement.all(...parameters, limit + 1) as unknown as AggregateRow[];
     let rows = readRows();
     if (canExpire) {
-      let expiredSelectedOrder = false;
-      for (const row of rows) {
-        if (
-          row.checkout_status === "OPEN" &&
-          toSafeInteger(row.expires_at, "order expiry") <= now
-        ) {
-          expireOrder(connection, row.order_id, now);
-          expiredSelectedOrder = true;
-        }
-      }
-      if (expiredSelectedOrder) rows = readRows();
+      const due = rows.filter(row => row.checkout_status === "OPEN" && toSafeInteger(row.expires_at, "order expiry") <= now);
+      for (const row of due) expireOrder(connection, row.order_id, now);
+      if (due.length) rows = readRows();
     }
-    return buildStoredAdminOrderPage(rows, limit);
+    return buildStoredAdminOrderPage(rows, limit, standard ? undefined : query);
   }
 
   adminCheckoutToken(orderId: string): string | null | undefined {
@@ -1470,100 +1430,6 @@ const ADMIN_ORDER_CHECKOUT_PAYMENT_SELECT = AGGREGATE_SELECT.replace(
   "FROM payment_orders AS orders",
   "FROM payment_orders AS orders INDEXED BY payment_orders_checkout_payment_created_idx",
 );
-
-function readExpiredAdminOrderRows(
-  connection: DatabaseSync,
-  paymentStatus: PaymentStatus | null,
-  cursor: AdminOrderCursor | null,
-  now: number,
-  limit: number,
-): AggregateRow[] {
-  const storedExpired = readAdminOrderCheckoutBranch(
-    connection,
-    "EXPIRED",
-    paymentStatus,
-    cursor,
-    null,
-    limit,
-  );
-  const overdueOpen = readAdminOrderCheckoutBranch(
-    connection,
-    "OPEN",
-    paymentStatus,
-    cursor,
-    now,
-    limit,
-  );
-  return mergeAdminOrderRows(storedExpired, overdueOpen, limit);
-}
-
-function readAdminOrderCheckoutBranch(
-  connection: DatabaseSync,
-  checkoutStatus: "OPEN" | "EXPIRED",
-  paymentStatus: PaymentStatus | null,
-  cursor: AdminOrderCursor | null,
-  expiresAtMaximum: number | null,
-  limit: number,
-): AggregateRow[] {
-  const where = ["orders.checkout_status = ?"];
-  const parameters: Array<string | number> = [checkoutStatus];
-  if (expiresAtMaximum !== null) {
-    where.push("orders.expires_at <= ?");
-    parameters.push(expiresAtMaximum);
-  }
-  if (paymentStatus !== null) {
-    where.push("orders.payment_status = ?");
-    parameters.push(paymentStatus);
-  }
-  if (cursor !== null) {
-    where.push("(orders.created_at, orders.order_id) < (?, ?)");
-    parameters.push(cursor.createdAt, cursor.orderId);
-  }
-  const select = paymentStatus === null
-    ? ADMIN_ORDER_CHECKOUT_SELECT
-    : ADMIN_ORDER_CHECKOUT_PAYMENT_SELECT;
-  return connection
-    .prepare(
-      `${select}
-       WHERE ${where.join(" AND ")}
-       ORDER BY orders.created_at DESC, orders.order_id DESC
-       LIMIT ?`,
-    )
-    .all(...parameters, limit) as unknown as AggregateRow[];
-}
-
-function mergeAdminOrderRows(
-  left: readonly AggregateRow[],
-  right: readonly AggregateRow[],
-  limit: number,
-): AggregateRow[] {
-  const merged: AggregateRow[] = [];
-  let leftIndex = 0;
-  let rightIndex = 0;
-  while (merged.length < limit && (leftIndex < left.length || rightIndex < right.length)) {
-    const leftRow = left[leftIndex];
-    const rightRow = right[rightIndex];
-    if (
-      leftRow !== undefined &&
-      (rightRow === undefined || compareAdminOrderRows(leftRow, rightRow) <= 0)
-    ) {
-      merged.push(leftRow);
-      leftIndex += 1;
-    } else if (rightRow !== undefined) {
-      merged.push(rightRow);
-      rightIndex += 1;
-    }
-  }
-  return merged;
-}
-
-function compareAdminOrderRows(left: AggregateRow, right: AggregateRow): number {
-  const leftCreatedAt = toSafeInteger(left.created_at, "administrator order creation time");
-  const rightCreatedAt = toSafeInteger(right.created_at, "administrator order creation time");
-  if (leftCreatedAt !== rightCreatedAt) return leftCreatedAt > rightCreatedAt ? -1 : 1;
-  if (left.order_id === right.order_id) return 0;
-  return left.order_id > right.order_id ? -1 : 1;
-}
 
 function buildStoredAdminOrderPage(
   rows: readonly AggregateRow[],
