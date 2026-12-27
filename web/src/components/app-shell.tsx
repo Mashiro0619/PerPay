@@ -1,25 +1,15 @@
 import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useMatch, useNavigate } from "react-router";
 import {
-  ActivityIcon,
   ArrowLeftIcon,
-  BellIcon,
-  BookOpenCheckIcon,
   CheckIcon,
   ChevronsUpDownIcon,
-  CreditCardIcon,
   EllipsisVerticalIcon,
   GlobeIcon,
-  InboxIcon,
   KeyRoundIcon,
-  LandmarkIcon,
-  LayoutDashboardIcon,
   LogOutIcon,
-  PaletteIcon,
   PlusIcon,
-  ReceiptTextIcon,
   SearchIcon,
-  SettingsIcon,
   SlidersHorizontalIcon,
   WalletCardsIcon,
 } from "lucide-react";
@@ -80,20 +70,24 @@ import { useDraftNavigation } from "@/context/drafts";
 import { useSiteOptions, useWorkspace } from "@/context/workspace";
 import { shortId, shortcutLabel } from "@/lib/format";
 import { boundAccounts, indexAccountsBySite, siteCollectionStatus } from "@/lib/site-collection";
-import { scopedPath, siteBasePath, stripSiteScope, switchScopePath } from "@/lib/scope";
+import { scopedPath, switchScopePath } from "@/lib/scope";
 import { getSystemHealthBadges } from "@/lib/system-health";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ThemeControl } from "@/theme";
 import { CommandPalette } from "./command-palette";
 import { AdminContent, ContentWidthControl, ContentWidthProvider } from "./content-width";
 import { MobileBottomNav } from "./mobile-bottom-nav";
+import {
+  pageHeader,
+  resources,
+  sidebarActive,
+  utilities,
+  workItemBadge,
+  workspaceNavigation,
+  type NavigationItem,
+} from "./navigation";
 import { StatusPill } from "./status-badge";
 import { TestPaymentDialog } from "./test-payment-dialog";
-
-interface Crumb {
-  readonly label: string;
-  readonly to?: string;
-}
 
 function readInitialSidebarOpen(): boolean {
   if (typeof window === "undefined") return true;
@@ -101,156 +95,6 @@ function readInitialSidebarOpen(): boolean {
   const match = /(?:^|;\s*)sidebar_state=(true|false)(?:;|$)/.exec(document.cookie);
   if (match?.[1] === "false") return false;
   return true;
-}
-
-function isOverviewRoute(pathname: string, siteId: string | null): boolean {
-  const sub = stripSiteScope(pathname);
-  if (siteId) return sub === "/" || sub === "";
-  return pathname === "/";
-}
-
-/** Top-level section routes promote the SiteHeader title to `<h1>` (matching dashboard-01, zero duplicate banner). */
-function isTopLevelHeaderRoute(pathname: string, siteId: string | null): boolean {
-  const sub = stripSiteScope(pathname);
-  if (siteId) {
-    return (
-      sub === "/" ||
-      sub === "/work-items" ||
-      sub === "/orders" ||
-      sub === "/notifications" ||
-      sub === "/settings" ||
-      /^\/settings\/[^/]+$/.test(sub)
-    );
-  }
-  return (
-    pathname === "/" ||
-    pathname === "/work-items" ||
-    pathname === "/orders" ||
-    pathname === "/notifications" ||
-    pathname === "/ledger" ||
-    pathname === "/reconciliation" ||
-    pathname === "/sites" ||
-    pathname === "/sites/new" ||
-    pathname === "/accounts" ||
-    pathname === "/audit" ||
-    pathname === "/system" ||
-    pathname === "/settings" ||
-    /^\/settings\/[^/]+$/.test(pathname) ||
-    pathname === "/test-payment"
-  );
-}
-
-function buildBreadcrumbs(
-  pathname: string,
-  siteId: string | null,
-  activeSiteName: string | null,
-  activeAccountName: string | null,
-  fromState?: string,
-): Crumb[] {
-  const fromWorkItems = fromState === "work-items";
-  if (siteId) {
-    const base = siteBasePath(siteId);
-    const sub = stripSiteScope(pathname);
-    const siteLabel = activeSiteName ?? shortId(siteId);
-    if (sub === "/") {
-      return [
-        { label: "业务网站", to: "/sites" },
-        { label: siteLabel },
-      ];
-    }
-    const root: Crumb[] = [
-      { label: "业务网站", to: "/sites" },
-      { label: siteLabel, to: base },
-    ];
-    if (sub === "/orders") return [...root, { label: "订单" }];
-    if (sub.startsWith("/orders/"))
-      return [...root, { label: "订单", to: `${base}/orders` }, { label: "订单详情" }];
-    if (sub === "/work-items") return [...root, { label: "待处理" }];
-    if (sub === "/notifications") return [...root, { label: "回调通知" }];
-    if (sub.startsWith("/notifications/")) {
-      return [
-        ...root,
-        fromWorkItems
-          ? { label: "待处理", to: `${base}/work-items` }
-          : { label: "回调通知", to: `${base}/notifications` },
-        { label: "通知详情" },
-      ];
-    }
-    if (sub.startsWith("/reconciliation/exceptions/")) {
-      return [...root, { label: "待处理", to: `${base}/work-items` }, { label: "账务异常" }];
-    }
-    if (sub.startsWith("/reconciliation/conflicts/")) {
-      return [...root, { label: "待处理", to: `${base}/work-items` }, { label: "账本冲突" }];
-    }
-    if (sub.startsWith("/reconciliation/matches/")) {
-      return [...root, { label: "订单", to: `${base}/orders` }, { label: "收款关联" }];
-    }
-    if (sub.startsWith("/reconciliation/candidates/")) {
-      return [...root, { label: "订单", to: `${base}/orders` }, { label: "候选匹配" }];
-    }
-    if (sub.startsWith("/reconciliation/ledger/")) {
-      return [...root, { label: "订单", to: `${base}/orders` }, { label: "流水详情" }];
-    }
-    if (sub.startsWith("/reconciliation/")) {
-      return [...root, { label: "待处理", to: `${base}/work-items` }, { label: "记录详情" }];
-    }
-    if (sub === "/settings/checkout" || sub === "/settings/display") {
-      return [...root, { label: "收银台" }];
-    }
-    if (sub.startsWith("/settings")) return [...root, { label: "接入与设置" }];
-    return root;
-  }
-
-  if (pathname === "/") return [{ label: "总览" }];
-  if (pathname === "/work-items") return [{ label: "待处理" }];
-  if (pathname === "/orders") return [{ label: "订单" }];
-  if (pathname.startsWith("/orders/")) return [{ label: "订单", to: "/orders" }, { label: "订单详情" }];
-  if (pathname === "/notifications") return [{ label: "回调通知" }];
-  if (pathname.startsWith("/notifications/")) {
-    return [
-      fromWorkItems
-        ? { label: "待处理", to: "/work-items" }
-        : { label: "回调通知", to: "/notifications" },
-      { label: "通知详情" },
-    ];
-  }
-  if (pathname === "/ledger" || pathname === "/reconciliation") return [{ label: "流水对账" }];
-  if (pathname.startsWith("/ledger/") || pathname.startsWith("/reconciliation/ledger/")) {
-    return [{ label: "流水对账", to: "/ledger" }, { label: "流水详情" }];
-  }
-  if (pathname.startsWith("/reconciliation/exceptions/")) {
-    return [
-      { label: "待处理", to: "/work-items?type=FINANCIAL_EXCEPTION" },
-      { label: "账务异常" },
-    ];
-  }
-  if (pathname.startsWith("/reconciliation/conflicts/")) {
-    return [
-      { label: "待处理", to: "/work-items?type=LEDGER_CONFLICT" },
-      { label: "账本冲突" },
-    ];
-  }
-  if (pathname.startsWith("/reconciliation/matches/")) {
-    return [{ label: "流水对账", to: "/ledger?tab=matches" }, { label: "收款关联" }];
-  }
-  if (pathname.startsWith("/reconciliation/candidates/")) {
-    return [{ label: "待处理", to: "/work-items?type=FINANCIAL_EXCEPTION" }, { label: "候选匹配" }];
-  }
-  if (pathname.startsWith("/reconciliation/")) {
-    return [{ label: "流水对账", to: "/ledger" }, { label: "记录详情" }];
-  }
-  if (pathname === "/sites") return [{ label: "业务网站" }];
-  if (pathname === "/sites/new") return [{ label: "业务网站", to: "/sites" }, { label: "新建业务网站" }];
-  if (pathname === "/accounts") return [{ label: "收款账号" }];
-  if (pathname.startsWith("/accounts/"))
-    return [{ label: "收款账号", to: "/accounts" }, { label: activeAccountName ?? "账号配置" }];
-  if (pathname === "/audit") return [{ label: "审计日志" }];
-  if (pathname.startsWith("/audit/"))
-    return [{ label: "审计日志", to: "/audit" }, { label: "事件详情" }];
-  if (pathname === "/system") return [{ label: "系统运维" }];
-  if (pathname.startsWith("/settings")) return [{ label: "系统设置" }];
-  if (pathname === "/test-payment") return [{ label: "测试收款" }];
-  return [{ label: "页面未找到" }];
 }
 
 const ALL_SITES_COMMAND_VALUE = "all";
@@ -702,103 +546,60 @@ function AppSidebar() {
   const { siteId, status, workItemCount } = useWorkspace();
   const { setOpenMobile } = useSidebar();
 
+  const health = getSystemHealthBadges(status);
+  const pending = workItemBadge(workItemCount);
   const closeMobile = () => setOpenMobile(false);
-  const isExact = (path: string) => location.pathname === path;
-  const isSection = (path: string) =>
-    location.pathname === path || location.pathname.startsWith(`${path}/`);
 
-  const mainItems = useMemo(
-    () => [
-      {
-        label: "总览",
-        to: scopedPath("/", siteId),
-        icon: LayoutDashboardIcon,
-        active: isExact(scopedPath("/", siteId)),
-      },
-      {
-        label: "待处理",
-        to: scopedPath("/work-items", siteId),
-        icon: InboxIcon,
-        active: isSection(scopedPath("/work-items", siteId)),
-        badge: workItemCount ? (workItemCount > 99 ? "99+" : String(workItemCount)) : undefined,
-      },
-      {
-        label: "订单",
-        to: scopedPath("/orders", siteId),
-        icon: ReceiptTextIcon,
-        active: isSection(scopedPath("/orders", siteId)),
-      },
-      {
-        label: "回调通知",
-        to: scopedPath("/notifications", siteId),
-        icon: BellIcon,
-        active: isSection(scopedPath("/notifications", siteId)),
-      },
-    ],
-    [siteId, location.pathname, workItemCount],
-  );
-
-  const { impaired: systemImpaired, badgeLabel: systemBadgeLabel } = getSystemHealthBadges(status);
-
-  const mainMenu = (
-    <SidebarMenu>
-      {mainItems.map((item) => (
-        <SidebarMenuItem key={item.to}>
-          <SidebarMenuButton
-            isActive={item.active}
-            tooltip={item.badge ? `${item.label}（${item.badge}）` : item.label}
-            className={item.badge ? "pr-8" : undefined}
-            render={<Link to={item.to} onClick={closeMobile} />}
-          >
-            <item.icon aria-hidden="true" />
-            <span>{item.label}</span>
-          </SidebarMenuButton>
-          {item.badge && (
-            <>
-              <SidebarMenuBadge className="text-sidebar-foreground/70">
-                {item.badge}
-              </SidebarMenuBadge>
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute top-1 right-1 hidden size-1.5 rounded-full bg-sidebar-foreground/65 group-data-[collapsible=icon]:block"
-              />
-            </>
-          )}
-        </SidebarMenuItem>
-      ))}
-      {siteId && (
-        <>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              isActive={
-                location.pathname === scopedPath("/settings/checkout", siteId) ||
-                location.pathname === scopedPath("/settings/display", siteId)
-              }
-              tooltip="收银台"
-              render={<Link to={scopedPath("/settings/checkout", siteId)} onClick={closeMobile} />}
-            >
-              <PaletteIcon aria-hidden="true" />
-              <span>收银台</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              isActive={
-                isSection(scopedPath("/settings", siteId)) &&
-                location.pathname !== scopedPath("/settings/checkout", siteId) &&
-                location.pathname !== scopedPath("/settings/display", siteId)
-              }
-              tooltip="接入与设置"
-              render={<Link to={scopedPath("/settings", siteId)} onClick={closeMobile} />}
-            >
-              <SlidersHorizontalIcon aria-hidden="true" />
-              <span>接入与设置</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </>
-      )}
-    </SidebarMenu>
-  );
+  function menu(items: NavigationItem[], scope: string | null = null) {
+    return (
+      <SidebarMenu>
+        {items.map(({ label, path, icon: Icon }) => {
+          const to = scopedPath(path, scope);
+          const system = path === "/system";
+          const badge = system ? health.badgeLabel : path === "/work-items" ? pending : null;
+          return (
+            <SidebarMenuItem key={to}>
+              <SidebarMenuButton
+                isActive={sidebarActive(location.pathname, path, scope)}
+                tooltip={badge ? `${label}（${badge}）` : label}
+                className={badge ? (system ? "pr-16" : "pr-8") : undefined}
+                render={<Link to={to} onClick={closeMobile} />}
+              >
+                <Icon aria-hidden="true" />
+                <span>{label}</span>
+              </SidebarMenuButton>
+              {badge && (
+                <>
+                  {system ? (
+                    <SidebarMenuBadge className="gap-1 rounded-full border border-border bg-background px-1.5 text-[10.5px] font-medium text-foreground">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "size-1.5 shrink-0 rounded-full",
+                          health.impaired ? "bg-warning-foreground" : "bg-muted-foreground/60",
+                        )}
+                      />
+                      {badge}
+                    </SidebarMenuBadge>
+                  ) : (
+                    <SidebarMenuBadge className="text-sidebar-foreground/70">{badge}</SidebarMenuBadge>
+                  )}
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "pointer-events-none absolute top-1 right-1 hidden size-1.5 rounded-full group-data-[collapsible=icon]:block",
+                      system && health.impaired ? "bg-warning-foreground" : "bg-sidebar-foreground/65",
+                    )}
+                  />
+                </>
+              )}
+            </SidebarMenuItem>
+          );
+        })}
+      </SidebarMenu>
+    );
+  }
+  const mainMenu = menu(workspaceNavigation(siteId), siteId);
 
   return (
     <Sidebar variant="inset" collapsible="icon">
@@ -824,100 +625,12 @@ function AppSidebar() {
         {/* NavResources — matches official dashboard-01 NavDocuments group */}
         <SidebarGroup>
           <SidebarGroupLabel>{siteId ? "全局" : "账务与资源"}</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  isActive={isSection("/ledger") || isSection("/reconciliation/matches")}
-                  tooltip="流水对账"
-                  render={<Link to="/ledger" onClick={closeMobile} />}
-                >
-                  <LandmarkIcon aria-hidden="true" />
-                  <span>流水对账</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  isActive={location.pathname === "/sites" || location.pathname === "/sites/new"}
-                  tooltip="业务网站"
-                  render={<Link to="/sites" onClick={closeMobile} />}
-                >
-                  <GlobeIcon aria-hidden="true" />
-                  <span>业务网站</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  isActive={isSection("/accounts")}
-                  tooltip="收款账号"
-                  render={<Link to="/accounts" onClick={closeMobile} />}
-                >
-                  <CreditCardIcon aria-hidden="true" />
-                  <span>收款账号</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            </SidebarMenu>
-          </SidebarGroupContent>
+          <SidebarGroupContent>{menu(resources)}</SidebarGroupContent>
         </SidebarGroup>
 
         {/* NavSecondary — matches official dashboard-01 pinned bottom utilities */}
         <SidebarGroup className="mt-auto">
-          <SidebarGroupContent>
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  isActive={isSection("/audit")}
-                  tooltip="审计日志"
-                  render={<Link to="/audit" onClick={closeMobile} />}
-                >
-                  <BookOpenCheckIcon aria-hidden="true" />
-                  <span>审计日志</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  isActive={isSection("/system")}
-                  tooltip={systemBadgeLabel ? `系统运维（${systemBadgeLabel}）` : "系统运维"}
-                  className={systemBadgeLabel ? "pr-16" : undefined}
-                  render={<Link to="/system" onClick={closeMobile} />}
-                >
-                  <ActivityIcon aria-hidden="true" />
-                  <span>系统运维</span>
-                </SidebarMenuButton>
-                {systemBadgeLabel && (
-                  <>
-                    <SidebarMenuBadge className="gap-1 rounded-full border border-border bg-background px-1.5 text-[10.5px] font-medium text-foreground">
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          "size-1.5 shrink-0 rounded-full",
-                          systemImpaired ? "bg-warning-foreground" : "bg-muted-foreground/60",
-                        )}
-                      />
-                      {systemBadgeLabel}
-                    </SidebarMenuBadge>
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "pointer-events-none absolute top-1 right-1 hidden size-1.5 rounded-full group-data-[collapsible=icon]:block",
-                        systemImpaired ? "bg-warning-foreground" : "bg-sidebar-foreground/65",
-                      )}
-                    />
-                  </>
-                )}
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  isActive={isSection("/settings")}
-                  tooltip="系统设置"
-                  render={<Link to="/settings" onClick={closeMobile} />}
-                >
-                  <SettingsIcon aria-hidden="true" />
-                  <span>系统设置</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            </SidebarMenu>
-          </SidebarGroupContent>
+          <SidebarGroupContent>{menu(utilities)}</SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
 
@@ -929,15 +642,7 @@ function AppSidebar() {
   );
 }
 
-function SiteHeader({
-  isOverview,
-  promoteHeading,
-  shortcutDisplay,
-}: {
-  isOverview: boolean;
-  promoteHeading: boolean;
-  shortcutDisplay: string;
-}) {
+function SiteHeader() {
   const location = useLocation();
   const { demoReadOnly } = useAuth();
   const { siteId, activeSite, accounts, setCommandOpen } = useWorkspace();
@@ -957,9 +662,9 @@ function SiteHeader({
     return accounts.find((a) => a.id === decodedId)?.name ?? null;
   }, [location.pathname, accounts]);
 
-  const crumbs = useMemo(
+  const { isOverview, promoteHeading, crumbs } = useMemo(
     () =>
-      buildBreadcrumbs(
+      pageHeader(
         location.pathname,
         siteId,
         activeSite?.configuration.name ?? null,
@@ -971,6 +676,7 @@ function SiteHeader({
 
   const singleGlobalTitle = !siteId && crumbs.length === 1 && promoteHeading;
   const sidebarShortcut = shortcutLabel("B");
+  const shortcutDisplay = shortcutLabel("K");
 
   return (
     <header
@@ -1094,17 +800,11 @@ function SiteHeader({
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const location = useLocation();
-  const { siteId } = useWorkspace();
-
-  const shortcutDisplay = shortcutLabel("K");
   const [defaultSidebarOpen] = useState(readInitialSidebarOpen);
   const defaultsStudio = useMatch("/settings/site-defaults/checkout");
   const siteSettings = useMatch("/sites/:clientId/settings/:section");
   const section = siteSettings?.params.section;
   const studio = Boolean(defaultsStudio) || section === "checkout" || section === "display";
-  const overview = isOverviewRoute(location.pathname, siteId);
-  const promoteHeading = isTopLevelHeaderRoute(location.pathname, siteId);
 
   return (
     <ContentWidthProvider>
@@ -1112,13 +812,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         {!studio && <AppSidebar />}
         <SidebarInset className="min-w-0">
           <main className="flex min-w-0 flex-1 flex-col">
-            {!studio && (
-              <SiteHeader
-                isOverview={overview}
-                promoteHeading={promoteHeading}
-                shortcutDisplay={shortcutDisplay}
-              />
-            )}
+            {!studio && <SiteHeader />}
             {/* Keep the settings tree mounted when entering the editor with a draft. */}
             <AdminContent
               unframed={studio}

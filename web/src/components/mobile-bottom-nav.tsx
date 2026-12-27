@@ -1,22 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import {
-  ActivityIcon,
-  BellIcon,
-  BookOpenCheckIcon,
-  CheckIcon,
-  CreditCardIcon,
-  GlobeIcon,
-  InboxIcon,
-  LandmarkIcon,
-  LayoutDashboardIcon,
-  LogOutIcon,
-  MoreHorizontalIcon,
-  PaletteIcon,
-  ReceiptTextIcon,
-  SettingsIcon,
-  SlidersHorizontalIcon,
-} from "lucide-react";
+import { CheckIcon, LogOutIcon, MoreHorizontalIcon } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import {
@@ -32,18 +16,13 @@ import { useWorkspace } from "@/context/workspace";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { scopedPath, stripSiteScope, switchScopePath } from "@/lib/scope";
 import { getSystemHealthBadges } from "@/lib/system-health";
-
-function isDrillDownRoute(pathname: string): boolean {
-  const inner = stripSiteScope(pathname);
-  if (inner === "/sites/new" || inner === "/test-payment") return true;
-  if (/^\/orders\/[^/]+/.test(inner)) return true;
-  if (/^\/notifications\/[^/]+/.test(inner)) return true;
-  if (/^\/ledger\/[^/]+/.test(inner)) return true;
-  if (/^\/reconciliation\/[^/]+/.test(inner)) return true;
-  if (/^\/accounts\/[^/]+/.test(inner)) return true;
-  if (/^\/audit\/[^/]+/.test(inner)) return true;
-  return false;
-}
+import {
+  globalNavigation,
+  isDrillDownRoute,
+  mainNavigation,
+  siteNavigation,
+  workItemBadge,
+} from "./navigation";
 
 /**
  * Native-feeling frosted mobile bottom tab bar (`< md`).
@@ -65,54 +44,23 @@ export function MobileBottomNav() {
     setMoreOpen(false);
   }, [location.pathname]);
 
-  if (isDrillDownRoute(location.pathname)) return null;
-
   const inner = stripSiteScope(location.pathname);
+  if (isDrillDownRoute(inner)) return null;
 
-  const tabs = [
-    {
-      to: scopedPath("/", siteId),
-      label: "总览",
-      active: inner === "/",
-      icon: LayoutDashboardIcon,
-    },
-    {
-      to: scopedPath("/work-items", siteId),
-      label: "待处理",
-      active: inner.startsWith("/work-items"),
-      icon: InboxIcon,
-      badge: workItemCount,
-    },
-    {
-      to: scopedPath("/orders", siteId),
-      label: "订单",
-      active: inner.startsWith("/orders"),
-      icon: ReceiptTextIcon,
-    },
-    {
-      to: scopedPath("/notifications", siteId),
-      label: "通知",
-      active: inner.startsWith("/notifications"),
-      icon: BellIcon,
-    },
-  ];
-
-  const moreActive = !tabs.some((t) => t.active);
-
-  const moreLinks = [
-    ...(siteId
-      ? [
-          { to: scopedPath("/settings/checkout", siteId), label: "收银台", icon: PaletteIcon },
-          { to: scopedPath("/settings", siteId), label: "接入与设置", icon: SlidersHorizontalIcon },
-        ]
-      : []),
-    { to: "/ledger", label: "流水对账", icon: LandmarkIcon },
-    { to: "/sites", label: "业务网站", icon: GlobeIcon },
-    { to: "/accounts", label: "收款账号", icon: CreditCardIcon },
-    { to: "/audit", label: "审计日志", icon: BookOpenCheckIcon },
-    { to: "/system", label: "系统运维", icon: ActivityIcon, dot: hasRealSystemIssue },
-    { to: "/settings", label: "系统设置", icon: SettingsIcon },
-  ];
+  const tabs = mainNavigation.map((item) => ({
+    to: scopedPath(item.path, siteId),
+    label: item.mobileLabel ?? item.label,
+    icon: item.icon,
+    active: item.path === "/" ? inner === "/" : inner.startsWith(item.path),
+    badge: item.path === "/work-items" ? workItemBadge(workItemCount) : undefined,
+  }));
+  const moreActive = !tabs.some((tab) => tab.active);
+  const moreLinks = siteId
+    ? [
+        ...siteNavigation.map((item) => ({ ...item, path: scopedPath(item.path, siteId) })),
+        ...globalNavigation,
+      ]
+    : globalNavigation;
 
   const switchWorkspace = (nextSiteId: string | null) => {
     setMoreOpen(false);
@@ -144,9 +92,9 @@ export function MobileBottomNav() {
                     className={cn("size-[19px]", tab.active && "stroke-[2.25]")}
                     aria-hidden="true"
                   />
-                  {tab.badge !== undefined && tab.badge > 0 && (
+                  {tab.badge && (
                     <span className="absolute bottom-1/2 left-[calc(50%+8px)] inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-foreground px-[4px] text-[10px] leading-none font-semibold text-background tabular-nums">
-                      {tab.badge > 99 ? "99+" : tab.badge}
+                      {tab.badge}
                     </span>
                   )}
                 </span>
@@ -239,14 +187,14 @@ export function MobileBottomNav() {
               const Icon = item.icon;
               return (
                 <Link
-                  key={`${item.to}-${item.label}`}
-                  to={item.to}
+                  key={item.path}
+                  to={item.path}
                   onClick={() => setMoreOpen(false)}
                   className="flex flex-col items-center justify-center gap-1.5 rounded-lg bg-muted/60 px-2 py-3.5 text-center text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring active:bg-muted"
                 >
                   <span className="relative inline-flex items-center justify-center">
                     <Icon className="size-4.5 text-foreground/80" aria-hidden="true" />
-                    {"dot" in item && item.dot && (
+                    {item.path === "/system" && hasRealSystemIssue && (
                       <span
                         aria-hidden="true"
                         className="absolute -top-0.5 -right-1.5 size-1.5 rounded-full bg-warning-foreground"

@@ -1,21 +1,15 @@
 import { useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import {
-  ActivityIcon,
   BellIcon,
   BookOpenCheckIcon,
   CheckIcon,
-  CreditCardIcon,
   FileSearchIcon,
   GlobeIcon,
-  InboxIcon,
   LandmarkIcon,
-  LayoutGridIcon,
-  PaletteIcon,
   PlusIcon,
   ReceiptTextIcon,
   RefreshCwIcon,
-  SettingsIcon,
   ZapIcon,
 } from "lucide-react";
 import { api, refreshOperationalData, result } from "@/api/client";
@@ -36,7 +30,13 @@ import { useAuth } from "@/context/auth";
 import { useSiteOptions, useWorkspace } from "@/context/workspace";
 import { resourceIdPattern, shortId } from "@/lib/format";
 import { MANUAL_SCAN_UNAVAILABLE_LABEL } from "@/lib/labels";
-import { scopedPath, siteBasePath, switchScopePath } from "@/lib/scope";
+import { scopedPath, switchScopePath } from "@/lib/scope";
+import {
+  globalNavigation,
+  workItemBadge,
+  workspaceNavigation,
+  type NavigationItem,
+} from "./navigation";
 
 export function CommandPalette() {
   const location = useLocation();
@@ -122,6 +122,23 @@ export function CommandPalette() {
     }
   };
 
+  const pending = workItemBadge(workItemCount);
+  function pageCommands(items: NavigationItem[], scope: string | null = null) {
+    return items.map((item) => {
+      const Icon = item.commandIcon ?? item.icon;
+      const to = scopedPath(item.path, scope);
+      return (
+        <CommandItem key={to} keywords={item.keywords} onSelect={() => go(to)}>
+          <Icon aria-hidden="true" />
+          <span>{scope && item.siteCommandLabel ? item.siteCommandLabel : item.label}</span>
+          {item.path === "/work-items" && pending && (
+            <CommandShortcut className="tabular-nums">{pending}</CommandShortcut>
+          )}
+        </CommandItem>
+      );
+    });
+  }
+
   return (
     <CommandDialog
       open={commandOpen}
@@ -171,115 +188,12 @@ export function CommandPalette() {
           )}
 
           <CommandGroup heading={siteId ? "当前网站" : "页面导航"}>
-            <CommandItem
-              keywords={["overview", "dashboard", "home"]}
-              onSelect={() => go(scopedPath("/", siteId))}
-            >
-              <LayoutGridIcon aria-hidden="true" />
-              <span>{siteId ? "站点总览" : "总览"}</span>
-            </CommandItem>
-            <CommandItem
-              keywords={["work", "todo", "inbox"]}
-              onSelect={() => go(scopedPath("/work-items", siteId))}
-            >
-              <InboxIcon aria-hidden="true" />
-              <span>待处理</span>
-              {workItemCount !== undefined && workItemCount > 0 && (
-                <CommandShortcut className="tabular-nums">
-                  {workItemCount > 99 ? "99+" : workItemCount}
-                </CommandShortcut>
-              )}
-            </CommandItem>
-            <CommandItem
-              keywords={["orders", "payment"]}
-              onSelect={() => go(scopedPath("/orders", siteId))}
-            >
-              <ReceiptTextIcon aria-hidden="true" />
-              <span>订单</span>
-            </CommandItem>
-            <CommandItem
-              keywords={["notifications", "webhook", "callback"]}
-              onSelect={() => go(scopedPath("/notifications", siteId))}
-            >
-              <BellIcon aria-hidden="true" />
-              <span>回调通知</span>
-            </CommandItem>
-            {siteId && (
-              <>
-                <CommandItem
-                  keywords={["checkout", "studio", "theme", "cashier", "收银台"]}
-                  onSelect={() => go(`${siteBasePath(siteId)}/settings/checkout`)}
-                >
-                  <PaletteIcon aria-hidden="true" />
-                  <span>收银台</span>
-                </CommandItem>
-                <CommandItem
-                  keywords={["site", "settings", "integration", "api", "接入"]}
-                  onSelect={() => go(`${siteBasePath(siteId)}/settings`)}
-                >
-                  <SettingsIcon aria-hidden="true" />
-                  <span>接入与设置</span>
-                </CommandItem>
-              </>
-            )}
+            {pageCommands(workspaceNavigation(siteId), siteId)}
           </CommandGroup>
 
           {siteId && <CommandSeparator />}
           <CommandGroup heading={siteId ? "全局页面" : undefined}>
-            <CommandItem
-              keywords={[
-                "ledger",
-                "alipay",
-                "reconciliation",
-                "conflict",
-                "exception",
-                "match",
-                "流水",
-                "对账",
-                "冲突",
-                "异常",
-                "匹配",
-              ]}
-              onSelect={() => go("/ledger")}
-            >
-              <LandmarkIcon aria-hidden="true" />
-              <span>流水对账</span>
-            </CommandItem>
-            <CommandItem
-              keywords={["sites", "clients", "merchant"]}
-              onSelect={() => go("/sites")}
-            >
-              <GlobeIcon aria-hidden="true" />
-              <span>业务网站</span>
-            </CommandItem>
-            <CommandItem
-              keywords={["accounts", "qrcode"]}
-              onSelect={() => go("/accounts")}
-            >
-              <CreditCardIcon aria-hidden="true" />
-              <span>收款账号</span>
-            </CommandItem>
-            <CommandItem
-              keywords={["audit", "logs"]}
-              onSelect={() => go("/audit")}
-            >
-              <BookOpenCheckIcon aria-hidden="true" />
-              <span>审计日志</span>
-            </CommandItem>
-            <CommandItem
-              keywords={["system", "backup", "restore", "update"]}
-              onSelect={() => go("/system")}
-            >
-              <ActivityIcon aria-hidden="true" />
-              <span>系统运维</span>
-            </CommandItem>
-            <CommandItem
-              keywords={["settings", "config", "security"]}
-              onSelect={() => go("/settings")}
-            >
-              <SettingsIcon aria-hidden="true" />
-              <span>系统设置</span>
-            </CommandItem>
+            {pageCommands(globalNavigation)}
           </CommandGroup>
 
           {sites.length > 0 && (
