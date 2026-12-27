@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
+import { assertChangedOnce, statementFor } from "../database/statement.ts";
+import { AUDIT_ACTOR_TYPES, AUDIT_OUTCOMES, type AuditActorType, type AuditOutcome } from "../shared/audit.ts";
 import { createAuditContext, currentAuditContext, normalizeAuditAddress, normalizeAuditUserAgent, runWithAuditContext } from "./context.ts";
 
 export const ACTIVITY_RETENTION_DAYS = 30;
@@ -18,18 +20,16 @@ const ACTION = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const PRIVATE_FIELD = /(?:password|passwd|secret|token|authorization|cookie|private.?key|signature|raw.?body|request.?body|response.?body|payload|credential)/i;
 
 export type ActivitySourceType = "HTTP" | "BACKGROUND" | "MAINTENANCE" | "INTERNAL";
-export type ActivityActorType = "SYSTEM" | "ANONYMOUS" | "ADMIN" | "API_CLIENT";
-export type ActivityOutcome = "SUCCESS" | "FAILURE";
 type DatabaseOwner = Pick<AppDatabase, "read" | "write">;
 
 export interface ActivityEventInput {
   readonly action: string;
-  readonly outcome?: ActivityOutcome | undefined;
+  readonly outcome?: AuditOutcome | undefined;
   readonly occurredAt?: number | undefined;
   readonly sourceType?: ActivitySourceType | undefined;
   readonly activityId?: string | undefined;
   readonly requestId?: string | null | undefined;
-  readonly actorType?: ActivityActorType | undefined;
+  readonly actorType?: AuditActorType | undefined;
   readonly actorId?: string | null | undefined;
   readonly subjectType?: string | null | undefined;
   readonly subjectId?: string | null | undefined;
@@ -48,33 +48,13 @@ export interface ActivityEventInput {
 }
 
 /** Plain, bounded values passed to the SQLite activity writer. */
-export interface ActivityEvent {
-  readonly eventId: string;
-  readonly activityId: string;
-  readonly requestId: string | null;
-  readonly occurredAt: number;
+export type ActivityEvent = ReturnType<typeof createActivityEvent>;
+
+interface BufferedEvent extends ActivityEvent {
   firstOccurredAt: number;
   lastOccurredAt: number;
-  readonly sourceType: ActivitySourceType;
-  readonly actorType: ActivityActorType;
-  readonly actorId: string | null;
-  readonly action: string;
-  readonly outcome: ActivityOutcome;
-  readonly subjectType: string | null;
-  readonly subjectId: string | null;
-  readonly siteId: string | null;
-  readonly siteName: string | null;
-  readonly sourceAddress: string | null;
-  readonly userAgent: string | null;
-  readonly httpMethod: string | null;
-  readonly route: string | null;
-  readonly httpStatus: number | null;
-  durationMs: number;
   eventCount: number;
-  readonly isAggregate: boolean;
-  readonly detailsJson: string;
-  readonly coreEventIdsJson: string;
-  readonly aggregationKey: string | null;
+  durationMs: number;
 }
 
 export interface ActivityCaptureStatus {
@@ -89,7 +69,7 @@ export interface ActivityCaptureStatus {
 }
 
 export interface ActivityTaskResult {
-  readonly outcome?: ActivityOutcome;
+  readonly outcome?: AuditOutcome;
   readonly aggregate?: boolean | "hour";
   readonly details?: Readonly<Record<string, unknown>>;
 }
@@ -107,8 +87,9 @@ export class ActivityRecorder {
   readonly #clock: () => number;
   readonly #flushInterval: number;
   readonly #maximumEvents: number;
-  #buffer: ActivityEvent[] = [];
-  #aggregates = new Map<string, ActivityEvent>();
+  // Aggregates keep their original place in the sequence. Other events use a unique numeric slot.
+  readonly #buffer = new Map<string | number, BufferedEvent>();
+  #bufferedEvents = 0;
   #bufferBytes = 0;
   #httpBufferBytes = 0;
   #httpBufferedEvents = 0;
@@ -123,8 +104,7 @@ export class ActivityRecorder {
   #writeFailures = 0;
   #lastFlushAt: number | null = null;
   #lastErrorCode: string | null = null;
-  #lastPrunedAt: number | null = null;
-  #prunePending = false;
+  #nextPruneAt = 0;
   #lastWarningAt = -Infinity;
 
   constructor(options: ActivityRecorderOptions) {
@@ -162,11 +142,14 @@ export class ActivityRecorder {
     try {
       if (this.#stopped) { this.#drop("activity_recorder_stopped", input.count ?? 1); return; }
       const event = createActivityEvent(input, this.#now());
-      const existing = event.aggregationKey === null ? undefined : this.#aggregates.get(event.aggregationKey);
+      const key = event.aggregationKey ?? this.#buffer.size;
+      const existing = event.aggregationKey === null ? undefined : this.#buffer.get(key);
       if (existing) {
+        const eventCount = Math.min(Number.MAX_SAFE_INTEGER, existing.eventCount + event.eventCount);
+        this.#bufferedEvents += eventCount - existing.eventCount;
+        existing.eventCount = eventCount;
         existing.firstOccurredAt = Math.min(existing.firstOccurredAt, event.firstOccurredAt);
         existing.lastOccurredAt = Math.max(existing.lastOccurredAt, event.lastOccurredAt);
-        existing.eventCount = Math.min(Number.MAX_SAFE_INTEGER, existing.eventCount + event.eventCount);
         existing.durationMs = Math.min(Number.MAX_SAFE_INTEGER, existing.durationMs + event.durationMs);
         return;
       }
@@ -181,19 +164,19 @@ export class ActivityRecorder {
           return;
         }
       }
-      if (bytes > ACTIVITY_MAX_EVENT_BYTES || this.#buffer.length >= this.#maximumEvents || this.#bufferBytes + bytes > MAX_BUFFER_BYTES) {
+      if (bytes > ACTIVITY_MAX_EVENT_BYTES || this.#buffer.size >= this.#maximumEvents || this.#bufferBytes + bytes > MAX_BUFFER_BYTES) {
         this.#drop("activity_buffer_full", event.eventCount);
         return;
       }
-      this.#buffer.push(event);
+      this.#buffer.set(key, event);
+      this.#bufferedEvents += event.eventCount;
       this.#bufferBytes += bytes;
       if (budgetedHttp) { this.#httpWrites += 1; this.#httpBufferedEvents += 1; this.#httpBufferBytes += bytes; }
-      if (event.aggregationKey !== null) this.#aggregates.set(event.aggregationKey, event);
     } catch { this.#drop("activity_event_invalid", input.count ?? 1); }
   }
 
   flushPending(): void {
-    if (this.#stopped || this.#flushing || this.#buffer.length === 0) return;
+    if (this.#stopped || this.#flushing || this.#buffer.size === 0) return;
     this.flush();
   }
 
@@ -202,15 +185,12 @@ export class ActivityRecorder {
     this.#flushing = true;
     try {
       const now = this.#now();
-      const idleClean =
-        this.#buffer.length === 0 &&
-        !this.#httpPrunePending &&
-        this.#lastErrorCode === null &&
-        this.#lastFlushAt !== null;
-      if (!idleClean) {
+      if (this.#buffer.size || this.#httpPrunePending || this.#lastErrorCode !== null || this.#lastFlushAt === null) {
+        const recovered = this.#lastErrorCode === "activity_write_failed" || this.#lastErrorCode === "activity_state_unavailable";
+        const state = this.#snapshot(0, now, recovered ? null : this.#lastErrorCode);
         let httpPrunePending = this.#httpPrunePending;
         this.#database.write(db => {
-          for (const event of this.#buffer) persistActivityEvent(db, event);
+          for (const event of this.#buffer.values()) persistActivityEvent(db, event);
           if (this.#httpBufferedEvents > 0 || httpPrunePending) {
             const pruned = db.prepare(`DELETE FROM activity_events WHERE sequence IN (
               SELECT sequence FROM activity_events WHERE ${BUDGETED_HTTP_SQL}
@@ -218,19 +198,19 @@ export class ActivityRecorder {
               .run(PRUNE_BATCH_SIZE, ACTIVITY_HTTP_MAX_RECORDS);
             httpPrunePending = Number(pruned.changes) === PRUNE_BATCH_SIZE;
           }
-          persistCaptureState(db, { ...this.status(), bufferedEvents: 0, lastFlushAt: now,
-            lastErrorCode: this.#lastErrorCode === "activity_write_failed" || this.#lastErrorCode === "activity_state_unavailable" ? null : this.#lastErrorCode }, now);
+          const saved = saveState(db).run(JSON.stringify(state), now);
+          assertChangedOnce(saved.changes, "activity capture state");
         });
-        this.#buffer = [];
-        this.#aggregates.clear();
+        this.#buffer.clear();
+        this.#bufferedEvents = 0;
         this.#bufferBytes = 0;
         this.#httpBufferBytes = 0;
         this.#httpBufferedEvents = 0;
         this.#httpPrunePending = httpPrunePending;
         this.#lastFlushAt = now;
-        if (this.#lastErrorCode === "activity_write_failed" || this.#lastErrorCode === "activity_state_unavailable") this.#lastErrorCode = null;
+        this.#lastErrorCode = state.lastErrorCode;
       }
-      if (this.#prunePending || this.#lastPrunedAt === null || now - this.#lastPrunedAt >= HOUR) this.prune();
+      if (now >= this.#nextPruneAt) this.prune();
     } catch {
       this.#writeFailures += 1;
       this.#lastErrorCode = "activity_write_failed";
@@ -245,8 +225,7 @@ export class ActivityRecorder {
         const result = db.prepare("DELETE FROM activity_events WHERE sequence IN (SELECT sequence FROM activity_events WHERE occurred_at < ? ORDER BY occurred_at LIMIT 500)").run(cutoff);
         return Number(result.changes);
       });
-      this.#lastPrunedAt = now;
-      this.#prunePending = deleted === 500;
+      this.#nextPruneAt = deleted === 500 ? 0 : now + HOUR;
       if (this.#lastErrorCode === "activity_retention_failed") this.#lastErrorCode = null;
     } catch {
       this.#writeFailures += 1;
@@ -256,10 +235,16 @@ export class ActivityRecorder {
   }
 
   status(): ActivityCaptureStatus {
-    return Object.freeze({ state: this.#lastErrorCode !== null || this.#droppedEvents > 0 ? "degraded" : "healthy",
-      bufferedEvents: this.#buffer.reduce((count, event) => count + event.eventCount, 0), droppedEvents: this.#droppedEvents, lastDroppedAt: this.#lastDroppedAt,
-      writeFailures: this.#writeFailures, lastFlushAt: this.#lastFlushAt, lastErrorCode: this.#lastErrorCode,
-      retentionDays: ACTIVITY_RETENTION_DAYS });
+    return this.#snapshot(this.#bufferedEvents, this.#lastFlushAt, this.#lastErrorCode);
+  }
+
+  #snapshot(bufferedEvents: number, lastFlushAt: number | null, lastErrorCode: string | null): ActivityCaptureStatus {
+    return Object.freeze({
+      state: lastErrorCode !== null || this.#droppedEvents > 0 ? "degraded" : "healthy",
+      bufferedEvents, droppedEvents: this.#droppedEvents, lastDroppedAt: this.#lastDroppedAt,
+      writeFailures: this.#writeFailures, lastFlushAt, lastErrorCode,
+      retentionDays: ACTIVITY_RETENTION_DAYS,
+    });
   }
 
   /** Call only once a coalescing scheduler has decided to execute real work. */
@@ -268,19 +253,26 @@ export class ActivityRecorder {
     const scope = createAuditContext({ actorType: "SYSTEM", actorId: action, siteId: metadata.siteId, siteName: metadata.siteName });
     const started = this.#now();
     return runWithAuditContext(scope, async () => {
+      const observe = (summary: ActivityTaskResult) => {
+        try {
+          this.record({
+            ...metadata, action, sourceType: "BACKGROUND", outcome: summary.outcome,
+            durationMs: Math.max(0, this.#now() - started), aggregate: summary.aggregate,
+            details: { ...metadata.details, ...summary.details }, coreEventIds: scope.coreEventIds,
+          });
+        } catch { this.#drop("activity_task_summary_failed", 1); }
+      };
+      let result: T;
       try {
-        const result = await operation();
-        let summary: ActivityTaskResult = {};
-        try { summary = classify?.(result) ?? {}; } catch { this.#drop("activity_task_summary_failed", 1); }
-        this.record({ ...metadata, action, sourceType: "BACKGROUND", outcome: summary.outcome ?? "SUCCESS",
-          durationMs: Math.max(0, this.#now() - started), aggregate: summary.aggregate,
-          details: { ...metadata.details, ...summary.details }, coreEventIds: scope.coreEventIds });
-        return result;
+        result = await operation();
       } catch (error) {
-        this.record({ ...metadata, action, sourceType: "BACKGROUND", outcome: "FAILURE", durationMs: Math.max(0, this.#now() - started),
-          details: { ...metadata.details, error_code: safeErrorCode(error) }, coreEventIds: scope.coreEventIds });
+        observe({ outcome: "FAILURE", details: { error_code: safeErrorCode(error) } });
         throw error;
       }
+      let summary: ActivityTaskResult = {};
+      try { summary = classify?.(result) ?? {}; } catch { this.#drop("activity_task_summary_failed", 1); }
+      observe(summary);
+      return result;
     });
   }
 
@@ -298,14 +290,14 @@ export class ActivityRecorder {
   }
 }
 
-export function createActivityEvent(input: ActivityEventInput, now = Date.now()): ActivityEvent {
+export function createActivityEvent(input: ActivityEventInput, now = Date.now()) {
   if (!ACTION.test(input.action)) throw new TypeError("invalid activity action");
   const scope = currentAuditContext();
   const occurredAt = nonnegative(input.occurredAt ?? now);
   const actorType = input.actorType ?? scope?.actorType ?? "SYSTEM";
   const outcome = input.outcome ?? "SUCCESS";
   const sourceType = input.sourceType ?? (scope?.requestId ? "HTTP" : "INTERNAL");
-  if (!["SYSTEM", "ANONYMOUS", "ADMIN", "API_CLIENT"].includes(actorType) || !["SUCCESS", "FAILURE"].includes(outcome) ||
+  if (!AUDIT_ACTOR_TYPES.includes(actorType) || !AUDIT_OUTCOMES.includes(outcome) ||
     !["HTTP", "BACKGROUND", "MAINTENANCE", "INTERNAL"].includes(sourceType)) throw new TypeError("invalid activity category");
   const select = <T>(value: T | undefined, fallback: T): T => value === undefined ? fallback : value;
   const sourceAddress = normalizeAuditAddress(select(input.sourceAddress, scope?.sourceAddress ?? null));
@@ -335,7 +327,7 @@ export function createActivityEvent(input: ActivityEventInput, now = Date.now())
     requestId: aggregate ? null : text(select(input.requestId, scope?.requestId ?? null), 128), occurredAt, firstOccurredAt: occurredAt, lastOccurredAt: occurredAt,
     sourceType, actorType, actorId, action: input.action, outcome, subjectType, subjectId, siteId, siteName, sourceAddress, userAgent,
     httpMethod, route, httpStatus, durationMs: nonnegative(input.durationMs ?? 0), eventCount: Math.max(1, nonnegative(input.count ?? 1)),
-    isAggregate: aggregate, detailsJson, coreEventIdsJson: JSON.stringify(coreEventIds), aggregationKey };
+    isAggregate: aggregate, detailsJson, coreEventIdsJson: JSON.stringify(coreEventIds), aggregationKey } as const;
 }
 
 function isBudgetedHttpEvent(event: ActivityEvent): boolean {
@@ -343,20 +335,30 @@ function isBudgetedHttpEvent(event: ActivityEvent): boolean {
     (event.httpMethod === "GET" || event.httpMethod === "HEAD" || event.actorType === "ANONYMOUS");
 }
 
-/** Persists a single activity event inside the caller's transaction. */
-export function persistActivityEvent(db: DatabaseSync, event: ActivityEvent): void {
-  db.prepare(`INSERT INTO activity_events(event_id, activity_id, request_id, occurred_at, first_occurred_at, last_occurred_at,
+const saveEvent = statementFor(`INSERT INTO activity_events(event_id, activity_id, request_id, occurred_at, first_occurred_at, last_occurred_at,
     source_type, actor_type, actor_id, action, outcome, subject_type, subject_id, site_id, site_name, source_address,
     user_agent, http_method, route, http_status, duration_ms, event_count, is_aggregate, details_json, core_event_ids_json, aggregation_key)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(aggregation_key) DO UPDATE SET first_occurred_at = MIN(COALESCE(activity_events.first_occurred_at, activity_events.occurred_at), excluded.first_occurred_at),
       last_occurred_at = MAX(activity_events.last_occurred_at, excluded.last_occurred_at),
       duration_ms = MIN(9007199254740991, activity_events.duration_ms + excluded.duration_ms),
-      event_count = MIN(9007199254740991, activity_events.event_count + excluded.event_count)`)
-    .run(event.eventId, event.activityId, event.requestId, event.occurredAt, event.firstOccurredAt ?? event.occurredAt, event.lastOccurredAt, event.sourceType,
-      event.actorType, event.actorId, event.action, event.outcome, event.subjectType, event.subjectId, event.siteId, event.siteName,
-      event.sourceAddress, event.userAgent, event.httpMethod, event.route, event.httpStatus, event.durationMs, event.eventCount,
-      event.isAggregate ? 1 : 0, event.detailsJson, event.coreEventIdsJson, event.aggregationKey);
+      event_count = MIN(9007199254740991, activity_events.event_count + excluded.event_count)`);
+
+const saveState = statementFor(`
+  INSERT INTO activity_capture_state(key, value_json, updated_at) VALUES ('recorder', ?, ?)
+  ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+`);
+
+/** Persists a single activity event inside the caller's transaction. */
+export function persistActivityEvent(db: DatabaseSync, event: ActivityEvent): void {
+  const saved = saveEvent(db).run(
+    event.eventId, event.activityId, event.requestId, event.occurredAt, event.firstOccurredAt ?? event.occurredAt,
+    event.lastOccurredAt, event.sourceType, event.actorType, event.actorId, event.action, event.outcome,
+    event.subjectType, event.subjectId, event.siteId, event.siteName, event.sourceAddress, event.userAgent,
+    event.httpMethod, event.route, event.httpStatus, event.durationMs, event.eventCount,
+    event.isAggregate ? 1 : 0, event.detailsJson, event.coreEventIdsJson, event.aggregationKey,
+  );
+  assertChangedOnce(saved.changes, "activity event");
 }
 
 export function sanitizeActivityDetails(value: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
@@ -378,14 +380,13 @@ export function sanitizeActivityDetails(value: Readonly<Record<string, unknown>>
 }
 
 export function safeErrorCode(error: unknown): string {
-  if (error && typeof error === "object" && "code" in error && typeof error.code === "string" && ACTION.test(error.code)) return error.code;
+  try {
+    const code = error && typeof error === "object" && "code" in error && error.code;
+    if (typeof code === "string" && ACTION.test(code)) return code;
+  } catch { /* Reporting must preserve the original error. */ }
   return "operation_failed";
 }
 
-function persistCaptureState(db: DatabaseSync, state: ActivityCaptureStatus, now: number): void {
-  db.prepare("INSERT INTO activity_capture_state(key, value_json, updated_at) VALUES ('recorder', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at")
-    .run(JSON.stringify(state), now);
-}
 function nonnegative(value: number): number { if (!Number.isSafeInteger(value) || value < 0) throw new TypeError("invalid activity number"); return value; }
 function text(value: string | null | undefined, maximum: number): string | null {
   if (value === null || value === undefined) return null;

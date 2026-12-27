@@ -264,6 +264,40 @@ describe("bounded operational activity recorder", () => {
     } finally { state.fail = false; recorder.stop(); connection.close(); }
   });
 
+  it("keeps the complete batch when an activity or recorder-state write was ignored", t => {
+    t.mock.method(console, "error", () => {});
+    const { connection, database, state } = fixture();
+    const recorder = new ActivityRecorder({ database, clock: () => state.now });
+    const count = () => connection.prepare("SELECT count(*) AS n FROM activity_events").get()!.n;
+    try {
+      for (const [index, table] of ["activity_events", "activity_capture_state"].entries()) {
+        recorder.record({ action: "worker.completed", count: 2 });
+        connection.exec(`CREATE TEMP TRIGGER skip BEFORE INSERT ON ${table} BEGIN SELECT RAISE(IGNORE); END`);
+        recorder.flush();
+        assert.equal(count(), index);
+        assert.equal(recorder.status().bufferedEvents, 2);
+        assert.equal(recorder.status().lastErrorCode, "activity_write_failed");
+        connection.exec("DROP TRIGGER temp.skip");
+        recorder.flushPending();
+        assert.equal(count(), index + 1);
+        const row = connection.prepare("SELECT value_json FROM activity_capture_state WHERE key = 'recorder'").get()!;
+        assert.deepEqual(JSON.parse(String(row.value_json)), recorder.status());
+      }
+    } finally { recorder.stop(); connection.close(); }
+  });
+
+  it("preserves task results and original errors if reading the activity summary fails", async t => {
+    t.mock.method(console, "error", () => {});
+    const { connection, database } = fixture();
+    const recorder = new ActivityRecorder({ database });
+    try {
+      const broken = { get details(): never { throw new Error("summary unavailable"); } };
+      assert.equal(await recorder.runTask("probe", {}, () => 42, () => broken), 42);
+      const failed = { get code(): never { throw new Error("code unavailable"); } };
+      await assert.rejects(recorder.runTask("probe", {}, () => { throw failed; }), error => error === failed);
+    } finally { recorder.stop(); connection.close(); }
+  });
+
   it("prunes at most one bounded batch per invocation", () => {
     const { connection, database, state } = fixture(ACTIVITY_RETENTION_MILLISECONDS + 1_000_000);
     const recorder = new ActivityRecorder({ database, clock: () => state.now });
