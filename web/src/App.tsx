@@ -13,12 +13,12 @@ import {
   createBrowserRouter,
   Navigate,
   Outlet,
-  RouterProvider,
   useLocation,
   useNavigationType,
   useParams,
   useRouteError,
 } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { useSystemName } from "@/branding";
 import { AppShell } from "@/components/app-shell";
 import { ErrorState } from "@/components/error-state";

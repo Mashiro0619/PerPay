@@ -232,7 +232,8 @@ export function AuthPage() {
     setSubmitting(true);
     try {
       const { previewReset } = await login(password, rememberMe);
-      void navigate(previewReset ? "/" : nextTarget, { replace: true });
+      // Commit the destination before the signed-in /login route can redirect to home.
+      void navigate(previewReset ? "/" : nextTarget, { replace: true, flushSync: true });
     } catch (err) {
       setError(formatAuthError(err, "登录失败，请检查密码后重试。"));
       setErrorField(

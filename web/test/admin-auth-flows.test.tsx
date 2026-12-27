@@ -177,7 +177,11 @@ describe("admin auth & first-run setup flows", () => {
     });
   });
 
-  it("transitions immediately from login screen to authenticated shell without reload", async () => {
+  it.each([
+    ["/admin/login", "/admin"],
+    ["/admin/login?next=%2Forders%3Fq%3Dlocal", "/admin/orders?q=local"],
+    ["/admin/login?next=%2F%2Fexample.invalid", "/admin"],
+  ])("transitions immediately to the authenticated shell from %s without reload", async (start, target) => {
     setMeta("perpay-initialized", "true");
     // Prime unrelated cache entry to prove clearNonSessionCache drops stale data without detaching sessionKey observer.
     queryClient.setQueryData(["stale-probe"], { leaked: true });
@@ -230,7 +234,7 @@ describe("admin auth & first-run setup flows", () => {
       response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
     } as never);
 
-    window.history.replaceState({}, "", "/admin/login");
+    window.history.replaceState({}, "", start);
     render(
       <QueryClientProvider client={queryClient}>
         <App basename="/admin" />
@@ -243,7 +247,7 @@ describe("admin auth & first-run setup flows", () => {
 
     await waitFor(() => {
       expect(document.querySelector("[data-admin-auth]")).toBeNull();
-      expect(window.location.pathname).toBe("/admin");
+      expect(window.location.pathname + window.location.search).toBe(target);
     });
     expect(queryClient.getQueryData(["stale-probe"])).toBeUndefined();
   });
