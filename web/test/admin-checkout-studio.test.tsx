@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, queryClient, type SitePolicy } from "../src/api/client";
@@ -400,6 +400,31 @@ describe("CheckoutTemplateMenu safety, JSON import & 409 recovery", () => {
     queryClient.clear();
     vi.restoreAllMocks();
     document.documentElement.removeAttribute("style");
+  });
+
+  it("keeps pasted JSON when an earlier file finishes reading late", async () => {
+    const user = userEvent.setup();
+    const read = Promise.withResolvers<string>();
+    const file = Object.assign(new File(["first"], "first.json"), { text: () => read.promise });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CheckoutTemplateMenu
+          currentDisplay={normalizeSiteDisplay({
+            checkout_name: "测试网站",
+            checkout_help_url: null,
+            checkout_show_product_name: true,
+          })}
+          onApply={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "更多操作" }));
+    await user.click(await screen.findByRole("menuitem", { name: "导入主题 JSON…" }));
+    const input = await screen.findByLabelText("主题 JSON 内容");
+    fireEvent.change(screen.getByLabelText("选择 JSON 主题文件"), { target: { files: [file] } });
+    fireEvent.change(input, { target: { value: "pasted" } });
+    await act(async () => read.resolve("first"));
+    expect(input).toHaveValue("pasted");
   });
 
   it("preserves existing logo by default, supports JSON theme import, and recovers from 409 revision conflict", async () => {

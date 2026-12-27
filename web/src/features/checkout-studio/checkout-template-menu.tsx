@@ -10,7 +10,7 @@ import {
   Trash2Icon,
   RotateCcwIcon,
 } from "lucide-react";
-import { api, queryClient, result, type Site } from "@/api/client";
+import { api, queryClient, result } from "@/api/client";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -55,7 +55,34 @@ import {
 } from "../../../../src/shared/checkout-display";
 import { normalizeSiteDisplay } from "./normalize-display";
 
-type TemplateModal = "copy-site" | "apply-defaults" | "save-defaults" | "import-json" | null;
+const MODAL_COPY = {
+  "copy-site": {
+    title: "从其他网站复制收银台外观",
+    description: "仅复制到草稿，保存后生效。",
+  },
+  "apply-defaults": {
+    title: "套用新站点默认模板",
+    description: "仅套用到草稿，保存后生效。",
+  },
+  "save-defaults": {
+    title: "保存为新站点默认外观",
+    description: "仅用于新建网站，已有网站不变。",
+  },
+  "import-json": {
+    title: "导入收银台主题 JSON",
+    description: "选择文件或粘贴 JSON。仅导入外观，保留图片、文案、链接和主题绑定。",
+  },
+};
+
+type TemplateModal = keyof typeof MODAL_COPY;
+type ImportDraft = { text: string; error?: string; reading?: boolean };
+const initialDialog = {
+  kind: "copy-site" as TemplateModal,
+  open: false,
+  sourceSiteId: "",
+  includeLogo: false,
+  includeIdentity: false,
+};
 
 function mergeDisplayTemplate(
   target: SiteCheckoutDisplay,
@@ -131,39 +158,34 @@ export function CheckoutTemplateMenu({
     [sites, currentSiteId],
   );
 
-  const [modal, setModal] = useState<TemplateModal>(null);
-  const lastModalRef = useRef<Exclude<TemplateModal, null>>("copy-site");
-  if (modal) lastModalRef.current = modal;
-  const activeModal = modal ?? lastModalRef.current;
-  const [sourceSiteId, setSourceSiteId] = useState<string>("");
-  const [includeLogo, setIncludeLogo] = useState(false);
-  const [includeIdentity, setIncludeIdentity] = useState(false);
+  const [dialog, setDialog] = useState(initialDialog);
   const [savingDefaults, setSavingDefaults] = useState(false);
-  const [jsonInput, setJsonInput] = useState("");
-  const [jsonError, setJsonError] = useState<string | null>(null);
-
+  const [json, setJson] = useState<ImportDraft>({ text: "" });
+  const { kind, open, sourceSiteId } = dialog;
+  const copy = MODAL_COPY[kind];
+  const saveDefaults = kind === "save-defaults";
+  const usesDefaults = saveDefaults || kind === "apply-defaults";
   const defaultsQuery = useQuery({
     queryKey: ["site-defaults"],
-    enabled: modal === "apply-defaults" || modal === "save-defaults",
+    enabled: open && usesDefaults,
     queryFn: ({ signal }) => result(api.getSiteDefaults({ signal })),
   });
+  const defaults = defaultsQuery.data?.data;
+  const selected = otherSites.find((s) => s.client_id === sourceSiteId) ?? otherSites[0];
+  const raw = kind === "copy-site" ? selected?.configuration.policy.display : defaults?.policy.display;
+  const template = useMemo(() => raw && normalizeSiteDisplay(raw), [raw]);
+  const source = saveDefaults ? currentDisplay : template;
+  const target = saveDefaults ? template : currentDisplay;
 
-  const selectedSourceSite: Site | undefined = useMemo(
-    () => otherSites.find((s) => s.client_id === sourceSiteId) ?? otherSites[0],
-    [otherSites, sourceSiteId],
-  );
+  function openModal(kind: TemplateModal) {
+    setJson({ text: "" });
+    setDialog({ ...initialDialog, open: true, kind, sourceSiteId: otherSites[0]?.client_id ?? "" });
+  }
 
-  const openModal = (next: Exclude<TemplateModal, null>) => {
-    setIncludeLogo(false);
-    setIncludeIdentity(false);
-    setJsonError(null);
-    if (next === "copy-site") {
-      setSourceSiteId(otherSites[0]?.client_id ?? "");
-    } else if (next === "import-json") {
-      setJsonInput("");
-    }
-    setModal(next);
-  };
+  function closeModal() {
+    // Keep the title and fields in place until the closing transition finishes.
+    setDialog((prev) => ({ ...prev, open: false }));
+  }
 
   const handleExportJson = () => {
     const content = exportCheckoutThemeJson(currentDisplay);
@@ -175,82 +197,59 @@ export function CheckoutTemplateMenu({
     toast.add({ title: "已导出外观设置，不含图片、文案和链接", type: "success" });
   };
 
-  const handleImportJsonFile = async (file: File | undefined) => {
+  async function readImport(file: File | undefined) {
     if (!file) return;
     if (file.size > 128 * 1024) {
-      setJsonError("请选择不超过 128 KB 的主题文件。");
+      setJson({ text: json.text, error: "请选择不超过 128 KB 的主题文件。" });
       return;
     }
-    const text = await file.text();
-    setJsonInput(text);
-    setJsonError(null);
-  };
+    // A new selection, a paste or reopening the dialog supersedes this read.
+    const pending = { text: json.text, reading: true };
+    setJson(pending);
+    let next: ImportDraft;
+    try {
+      next = { text: await file.text() };
+    } catch {
+      next = { text: pending.text, error: "无法读取主题文件，请重新选择或粘贴 JSON。" };
+    }
+    setJson((current) => current === pending ? next : current);
+  }
 
-  const handleApplyImportJson = () => {
-    const parsed = parseCheckoutThemeJson(jsonInput);
+  function applyImport() {
+    const parsed = parseCheckoutThemeJson(json.text);
     if (!parsed.ok) {
-      setJsonError(parsed.error);
+      setJson({ text: json.text, error: parsed.error });
       return;
     }
-    const next = applyCheckoutThemeConfigToDisplay(currentDisplay, parsed.config);
-    onApply(next);
+    onApply(applyCheckoutThemeConfigToDisplay(currentDisplay, parsed.config));
     toast.add({
       title: parsed.name ? `已导入主题「${parsed.name}」` : "已导入主题外观",
       type: "success",
     });
-    setModal(null);
-  };
+    closeModal();
+  }
 
-  const handleApplyFromSite = () => {
-    if (!selectedSourceSite) return;
-    const sourceDisplay = normalizeSiteDisplay(selectedSourceSite.configuration.policy.display);
-    onApply(mergeDisplayTemplate(currentDisplay, sourceDisplay, { includeLogo, includeIdentity }));
-    toast.add({
-      title: `已从「${selectedSourceSite.configuration.name}」套用外观`,
-      type: "success",
-    });
-    setModal(null);
-  };
-
-  const handleApplyDefaults = () => {
-    const defaultsData = defaultsQuery.data?.data;
-    if (!defaultsData) return;
-    const sourceDisplay = normalizeSiteDisplay(defaultsData.policy.display);
-    onApply(mergeDisplayTemplate(currentDisplay, sourceDisplay, { includeLogo, includeIdentity }));
-    toast.add({
-      title: "已载入默认外观",
-      type: "success",
-    });
-    setModal(null);
-  };
-
-  const handleSaveAsDefaults = async () => {
-    const defaultsData = defaultsQuery.data?.data;
-    if (!defaultsData) return;
+  async function applyTemplate() {
+    if (!source || !target) return;
+    const display = mergeDisplayTemplate(target, source, dialog);
+    if (!saveDefaults) {
+      onApply(display);
+      const title = kind === "copy-site" && selected
+        ? `已从「${selected.configuration.name}」套用外观`
+        : "已载入默认外观";
+      toast.add({ title, type: "success" });
+      closeModal();
+      return;
+    }
+    if (!defaults) return;
     setSavingDefaults(true);
     try {
-      const targetDisplay = normalizeSiteDisplay(defaultsData.policy.display);
-      const nextDisplay = mergeDisplayTemplate(targetDisplay, currentDisplay, {
-        includeLogo,
-        includeIdentity,
-      });
-      const res = await result(
-        api.updateSiteDefaults({
-          body: {
-            revision: defaultsData.revision,
-            policy: {
-              ...defaultsData.policy,
-              display: nextDisplay,
-            },
-          },
-        }),
-      );
+      const res = await result(api.updateSiteDefaults({
+        body: { revision: defaults.revision, policy: { ...defaults.policy, display } },
+      }));
       queryClient.setQueryData(["site-defaults"], res);
-      toast.add({
-        title: "已保存为新站点默认外观",
-        type: "success",
-      });
-      setModal(null);
+      toast.add({ title: "已保存为新站点默认外观", type: "success" });
+      closeModal();
     } catch (err) {
       void queryClient.invalidateQueries({ queryKey: ["site-defaults"] });
       toast.add({
@@ -261,29 +260,19 @@ export function CheckoutTemplateMenu({
     } finally {
       setSavingDefaults(false);
     }
-  };
+  }
 
-  const sourceLogoBase64 =
-    activeModal === "copy-site"
-      ? (selectedSourceSite?.configuration.policy.display.checkout_logo_png_base64 ?? null)
-      : activeModal === "apply-defaults"
-        ? (defaultsQuery.data?.data.policy.display.checkout_logo_png_base64 ?? null)
-        : (currentDisplay.checkout_logo_png_base64 ?? null);
-  const targetLogoBase64 =
-    activeModal === "save-defaults"
-      ? (defaultsQuery.data?.data.policy.display.checkout_logo_png_base64 ?? null)
-      : (currentDisplay.checkout_logo_png_base64 ?? null);
-  const willClearTargetLogo = includeLogo && !sourceLogoBase64 && Boolean(targetLogoBase64);
-
-  const optionVerb = activeModal === "save-defaults" ? "保存" : "复制";
+  const willClearTargetLogo = dialog.includeLogo && !source?.checkout_logo_png_base64 &&
+    Boolean(target?.checkout_logo_png_base64);
+  const optionVerb = saveDefaults ? "保存" : "复制";
   const optionFields = (
     <FieldGroup>
       <Field orientation="horizontal" className="items-start gap-2.5">
         <Checkbox
           id={`${idPrefix}-logo`}
-          checked={includeLogo}
+          checked={dialog.includeLogo}
           disabled={savingDefaults}
-          onCheckedChange={(c) => setIncludeLogo(Boolean(c))}
+          onCheckedChange={(c) => setDialog((prev) => ({ ...prev, includeLogo: Boolean(c) }))}
         />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <FieldLabel htmlFor={`${idPrefix}-logo`} className="cursor-pointer text-[13px]">
@@ -299,9 +288,9 @@ export function CheckoutTemplateMenu({
       <Field orientation="horizontal" className="items-start gap-2.5">
         <Checkbox
           id={`${idPrefix}-identity`}
-          checked={includeIdentity}
+          checked={dialog.includeIdentity}
           disabled={savingDefaults}
-          onCheckedChange={(c) => setIncludeIdentity(Boolean(c))}
+          onCheckedChange={(c) => setDialog((prev) => ({ ...prev, includeIdentity: Boolean(c) }))}
         />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <FieldLabel htmlFor={`${idPrefix}-identity`} className="cursor-pointer text-[13px]">
@@ -388,30 +377,14 @@ export function CheckoutTemplateMenu({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <Dialog open={modal !== null} onOpenChange={(o) => !savingDefaults && !o && setModal(null)}>
+      <Dialog open={open} onOpenChange={(next) => !savingDefaults && !next && closeModal()}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader className="min-w-0 pr-8">
-            <DialogTitle className="leading-snug">
-              {activeModal === "copy-site"
-                ? "从其他网站复制收银台外观"
-                : activeModal === "apply-defaults"
-                  ? "套用新站点默认模板"
-                  : activeModal === "import-json"
-                    ? "导入收银台主题 JSON"
-                    : "保存为新站点默认外观"}
-            </DialogTitle>
-            <DialogDescription>
-              {activeModal === "copy-site"
-                ? "仅复制到草稿，保存后生效。"
-                : activeModal === "apply-defaults"
-                  ? "仅套用到草稿，保存后生效。"
-                  : activeModal === "import-json"
-                    ? "选择文件或粘贴 JSON。仅导入外观，保留图片、文案、链接和主题绑定。"
-                    : "仅用于新建网站，已有网站不变。"}
-            </DialogDescription>
+            <DialogTitle className="leading-snug">{copy.title}</DialogTitle>
+            <DialogDescription>{copy.description}</DialogDescription>
           </DialogHeader>
 
-          {activeModal === "import-json" && (
+          {kind === "import-json" && (
             <div className="flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">
                 <Input
@@ -421,7 +394,10 @@ export function CheckoutTemplateMenu({
                   aria-label="选择 JSON 主题文件"
                   accept="application/json,.json"
                   className="sr-only"
-                  onChange={(e) => void handleImportJsonFile(e.target.files?.[0])}
+                  onChange={(event) => {
+                    void readImport(event.currentTarget.files?.[0]);
+                    event.currentTarget.value = "";
+                  }}
                 />
                 <Button
                   type="button"
@@ -437,30 +413,27 @@ export function CheckoutTemplateMenu({
               <Textarea
                 rows={7}
                 aria-label="主题 JSON 内容"
-                value={jsonInput}
+                value={json.text}
                 placeholder='{"schema":"perpay.checkout.theme.v1","config":{...}}'
                 className="font-mono text-xs"
-                onChange={(e) => {
-                  setJsonInput(e.target.value);
-                  if (jsonError) setJsonError(null);
-                }}
+                onChange={(event) => setJson({ text: event.target.value })}
               />
-              {jsonError && <FieldError>{jsonError}</FieldError>}
+              {json.error && <FieldError>{json.error}</FieldError>}
             </div>
           )}
 
-          {activeModal === "copy-site" && (
+          {kind === "copy-site" && (
             <div className="flex flex-col gap-4">
               <Field>
                 <FieldLabel htmlFor={`${idPrefix}-source-site`}>来源网站</FieldLabel>
                 <Select
-                  value={selectedSourceSite?.client_id ?? ""}
+                  value={selected?.client_id ?? ""}
                   items={otherSites.map((s) => ({
                     value: s.client_id,
                     label: s.configuration.name,
                   }))}
                   onValueChange={(v) => {
-                    if (typeof v === "string") setSourceSiteId(v);
+                    if (typeof v === "string") setDialog((prev) => ({ ...prev, sourceSiteId: v }));
                   }}
                 >
                   <SelectTrigger id={`${idPrefix}-source-site`} className="w-full">
@@ -477,16 +450,12 @@ export function CheckoutTemplateMenu({
                   </SelectContent>
                 </Select>
               </Field>
-              {selectedSourceSite && (
-                <DisplaySummaryBadges
-                  display={normalizeSiteDisplay(selectedSourceSite.configuration.policy.display)}
-                />
-              )}
+              {template && <DisplaySummaryBadges display={template} />}
               {optionFields}
             </div>
           )}
 
-          {(activeModal === "apply-defaults" || activeModal === "save-defaults") && (
+          {usesDefaults && (
             <div className="flex min-h-40 flex-col gap-4">
               {defaultsQuery.isPending ? (
                 <div className="flex flex-col gap-3">
@@ -508,13 +477,7 @@ export function CheckoutTemplateMenu({
                 </div>
               ) : (
                 <>
-                  <DisplaySummaryBadges
-                    display={
-                      activeModal === "save-defaults"
-                        ? currentDisplay
-                        : normalizeSiteDisplay(defaultsQuery.data.data.policy.display)
-                    }
-                  />
+                  {source && <DisplaySummaryBadges display={source} />}
                   {optionFields}
                 </>
               )}
@@ -526,41 +489,23 @@ export function CheckoutTemplateMenu({
               type="button"
               variant="outline"
               disabled={savingDefaults}
-              onClick={() => setModal(null)}
+              onClick={closeModal}
             >
               取消
             </Button>
-            {activeModal === "import-json" ? (
-              <Button
-                type="button"
-                disabled={!jsonInput.trim()}
-                onClick={handleApplyImportJson}
-              >
+            {kind === "import-json" ? (
+              <Button type="button" disabled={json.reading || !json.text.trim()} onClick={applyImport}>
                 导入到草稿
-              </Button>
-            ) : activeModal === "copy-site" ? (
-              <Button
-                type="button"
-                disabled={!selectedSourceSite}
-                onClick={handleApplyFromSite}
-              >
-                套用到草稿
-              </Button>
-            ) : activeModal === "apply-defaults" ? (
-              <Button
-                type="button"
-                disabled={defaultsQuery.isFetching || !defaultsQuery.data?.data}
-                onClick={handleApplyDefaults}
-              >
-                套用到草稿
               </Button>
             ) : (
               <Button
                 type="button"
-                disabled={savingDefaults || defaultsQuery.isFetching || !defaultsQuery.data?.data}
-                onClick={() => void handleSaveAsDefaults()}
+                disabled={savingDefaults || !template || (usesDefaults && defaultsQuery.isFetching)}
+                onClick={() => void applyTemplate()}
               >
-                <ButtonBusyContent pending={savingDefaults}>保存为默认</ButtonBusyContent>
+                {saveDefaults ? (
+                  <ButtonBusyContent pending={savingDefaults}>保存为默认</ButtonBusyContent>
+                ) : "套用到草稿"}
               </Button>
             )}
           </DialogFooter>
