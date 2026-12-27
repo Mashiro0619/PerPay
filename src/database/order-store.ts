@@ -684,29 +684,48 @@ export class OrderStore {
     );
   }
 
+  ordersById(apiClientId: string, ids: readonly string[]): StoredOrderAggregate[] {
+    if (ids.length === 0) return [];
+    const requested = JSON.stringify(ids);
+    return this.#currentOrders(connection => {
+      const rows = selectOrdersById(connection).all(requested, apiClientId) as unknown as AggregateRow[];
+      if (rows.length !== ids.length || rows.some((row, index) => row.order_id !== ids[index])) return [];
+      return rows.map(mapAggregate);
+    }, withCheckoutToken);
+  }
+
   #currentOrder<T extends StoredOrderAggregate | StoredAdminOrderDetail>(
     lookup: (connection: DatabaseSync) => OrderSnapshot | undefined,
     project: (connection: DatabaseSync, snapshot: OrderSnapshot, now: number) => T,
   ): T | undefined {
-    // Only an overdue open checkout requires a write. Missing orders stay read-only.
-    const current = this.#database.read((connection) => {
-      const now = this.#peekLogicalNow(connection);
+    return this.#currentOrders(connection => {
       const snapshot = lookup(connection);
-      if (!snapshot) return undefined;
-      return checkoutDue(snapshot.order, now) ? null : project(connection, snapshot, now);
+      return snapshot ? [snapshot] : [];
+    }, project)[0];
+  }
+
+  #currentOrders<T>(
+    lookup: (connection: DatabaseSync) => OrderSnapshot[],
+    project: (connection: DatabaseSync, snapshot: OrderSnapshot, now: number) => T,
+  ): T[] {
+    const current = this.#database.read(connection => {
+      const now = this.#peekLogicalNow(connection);
+      const rows = lookup(connection);
+      if (rows.some(row => checkoutDue(row.order, now))) return null;
+      return rows.map(row => project(connection, row, now));
     });
     if (current !== null) return current;
 
-    return this.#database.write((connection) => {
+    // Recheck ownership and deadlines under the write lock. Expire only the
+    // requested orders and commit their individual events together.
+    return this.#database.write(connection => {
       const now = this.#logicalNow(connection);
-      let snapshot = lookup(connection);
-      if (!snapshot) return undefined;
-      if (checkoutDue(snapshot.order, now)) {
-        expireOrder(connection, snapshot.order.orderId, now);
-        snapshot = lookup(connection);
-        if (!snapshot) throw new Error("expired order aggregate cannot be read");
-      }
-      return project(connection, snapshot, now);
+      const rows = lookup(connection);
+      const due = rows.filter(row => checkoutDue(row.order, now));
+      for (const { order } of due) expireOrder(connection, order.orderId, now);
+      const updated = due.length ? lookup(connection) : rows;
+      if (updated.length !== rows.length) throw new Error("expired order aggregate cannot be read");
+      return updated.map(row => project(connection, row, now));
     });
   }
 
@@ -1584,6 +1603,14 @@ const readAggregateByIdempotencyDigest = orderLookup<[siteId: string, digest: st
 );
 const readAggregateByAdminId = orderLookup<[orderId: string]>("orders.order_id = ?");
 const readAggregateByTokenDigest = orderLookup<[digest: string]>("checkout.token_digest = ?");
+
+// Drive indexed lookups from the bounded page in its original order.
+const selectOrdersById = statementFor(`
+  SELECT found.* FROM json_each(?) AS requested
+  CROSS JOIN (${AGGREGATE_SELECT}) AS found
+  WHERE found.order_id = requested.value AND found.api_client_id = ?
+  ORDER BY requested.key
+`);
 
 function mapAggregate(row: AggregateRow): OrderSnapshot {
   const idempotencyDigestVersion = toSafeInteger(

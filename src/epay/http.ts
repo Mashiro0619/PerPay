@@ -211,10 +211,9 @@ export function registerEpayRoutes(app: Hono<AppEnvironment>, dependencies: AppD
       const success = protocol === "epay_v1" ? 1 : 0;
       if (selected === "create" || selected === "submit") {
         options.requireReady();
-        const order = createEpayOrder(dependencies, epay, credentials, protocol, parameters, selected === "submit", options.requireBackground);
+        const { order, metadata } = createEpayOrder(dependencies, epay, credentials, protocol, parameters, selected === "submit", options.requireBackground);
         const checkout = new URL(`/checkout/${encodeURIComponent(order.checkoutToken)}`, dependencies.config.publicOrigin).href;
         if (selected === "submit") return context.redirect(checkout, 302);
-        const metadata = epay.order(order.orderId)!;
         result = protocol === "epay_v1" ? { code: success, msg: "success", trade_no: metadata.tradeNo, payurl: checkout } :
           { code: success, msg: "success", trade_no: metadata.tradeNo, pay_type: "jump", pay_info: checkout };
       } else if (selected === "query") {
@@ -222,14 +221,19 @@ export function registerEpayRoutes(app: Hono<AppEnvironment>, dependencies: AppD
           ...(parameters.trade_no ? { tradeNo: parameters.trade_no } : { outTradeNo: parameters.out_trade_no ?? "" }),
         });
         if (!metadata) throw new EpayProtocolError("order_not_found", "订单不存在。");
-        result = { code: success, msg: "success", ...orderResponse(dependencies, epay, metadata) };
+        const order = dependencies.orders.forSite(credentials.siteId).get(metadata.orderId);
+        const confirmedAt = order.payment.status === "CONFIRMED" ? epay.paymentConfirmedAt(order.orderId) : null;
+        result = { code: success, msg: "success", ...orderResponse(order, metadata, confirmedAt) };
       } else if (selected === "orders") {
         const limit = integerParameter(parameters.limit, 20, 1, 50);
         const offset = protocol === "epay_v1" ? (integerParameter(parameters.page, 1, 1, 1_000_000) - 1) * limit : integerParameter(parameters.offset, 0, 0, 50_000_000);
         const status = parameters.status === undefined || parameters.status === "" ? undefined : integerParameter(parameters.status, 0, 0, 1) as 0 | 1;
-        result = { code: success, msg: "success", data: epay.orders(credentials.siteId, {
-          limit, offset, ...(status === undefined ? {} : { status }),
-        }).map(metadata => orderResponse(dependencies, epay, metadata)) };
+        const page = epay.orders(credentials.siteId, { limit, offset, ...(status === undefined ? {} : { status }) });
+        const orders = dependencies.orders.forSite(credentials.siteId).getMany(page.map(item => item.orderId));
+        const paid = orders.filter(order => order.payment.status === "CONFIRMED");
+        const times = epay.confirmationTimes(paid.map(order => order.orderId));
+        const data = orders.map((order, index) => orderResponse(order, page[index]!, times.get(order.orderId) ?? null));
+        result = { code: success, msg: "success", data };
       } else if (selected === "info") {
         const stats = epay.stats(credentials.siteId, now());
         const protocolEnabled = protocol === "epay_v1" ? credentials.v1Enabled : credentials.v2Enabled;
@@ -304,7 +308,7 @@ function validateExportCallback(value: string, protocol: "native" | EpayProtocol
 }
 
 function createEpayOrder(dependencies: AppDependencies, epay: EpayStore, credentials: EpayCredentials,
-  protocol: EpayProtocol, parameters: EpayParameters, page: boolean, requireBackground: () => void): OrderProjection {
+  protocol: EpayProtocol, parameters: EpayParameters, page: boolean, requireBackground: () => void) {
   if ((parameters.type && parameters.type !== "alipay") || (!page && parameters.type !== "alipay")) {
     throw new EpayProtocolError("unsupported_payment_type", "支付方式须为 alipay。");
   }
@@ -338,14 +342,13 @@ function createEpayOrder(dependencies: AppDependencies, epay: EpayStore, credent
     siteId: credentials.siteId, protocol, configurationRevision: credentials.revision,
     requestFingerprint, param, returnUrl: parameters.return_url ?? null,
   });
-  if (!epay.order(result.order.orderId)) throw new Error("compatibility order metadata is missing");
+  const metadata = epay.order(result.order.orderId);
+  if (!metadata) throw new Error("compatibility order metadata is missing");
   dependencies.onOrderAvailable?.(result.order.orderId);
-  return result.order;
+  return { order: result.order, metadata };
 }
 
-function orderResponse(dependencies: AppDependencies, epay: EpayStore, metadata: EpayOrderMetadata): Record<string, unknown> {
-  const order = dependencies.orders.forSite(metadata.siteId).get(metadata.orderId);
-  const confirmedAt = order.payment.status === "CONFIRMED" ? epay.paymentConfirmedAt(metadata.orderId) : null;
+function orderResponse(order: OrderProjection, metadata: EpayOrderMetadata, confirmedAt: number | null): Record<string, unknown> {
   if (order.payment.status === "CONFIRMED" && confirmedAt === null) throw new Error("Confirmed compatibility order has no active settlement");
   return { trade_no: metadata.tradeNo, out_trade_no: order.merchantOrderNo, api_trade_no: "", type: "alipay", pid: metadata.pid,
     addtime: providerTime(order.createdAt), endtime: confirmedAt === null ? "" : providerTime(confirmedAt),

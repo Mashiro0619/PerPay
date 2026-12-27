@@ -477,6 +477,52 @@ test("V2 order lists filter payment status before applying offset and limit", as
   } finally { f.close(); }
 });
 
+test("EasyPay expires only the requested site's page and rolls back a partial expiry", async () => {
+  const f = await fixture();
+  try {
+    for (const name of ["oldest", "middle", "latest"]) {
+      const result = await (await f.create("epay_v2", name)).json() as { code: number };
+      assert.equal(result.code, 0);
+      f.setNow(f.now() + 1000);
+    }
+    const other = await (await f.create("epay_v1", "other", f.second.credentials)).json() as { code: number };
+    assert.equal(other.code, 1);
+    const page = f.epay.orders(f.first.site.clientId);
+    const foreign = f.epay.orders(f.second.site.clientId)[0]!;
+    const orders = f.orders.forSite(f.first.site.clientId);
+    const request = async () => {
+      const values = f.parameters(f.first.credentials, "epay_v2", { limit: "2" });
+      const body = await (await f.send("/api/merchant/orders", values)).json() as {
+        code: number; data: { out_trade_no: string }[];
+      };
+      assert.ok(verifyEpayV2(body, f.first.credentials.platformPublicKey!));
+      return body;
+    };
+    const expired = () => f.database.read(db => db.prepare(`
+      SELECT merchant_order_no AS number FROM payment_orders WHERE checkout_status = 'EXPIRED'
+      ORDER BY merchant_order_no
+    `).all().map(row => row.number));
+    f.setNow(f.now() + 3_600_000);
+    assert.throws(() => orders.getMany([page[0]!.orderId, foreign.orderId]), { code: "order_not_found" });
+    assert.deepEqual(expired(), []);
+
+    f.database.write(db => db.exec(`
+      CREATE TEMP TRIGGER stop_expiry BEFORE INSERT ON order_events
+      WHEN NEW.event_type = 'CHECKOUT_EXPIRED' AND
+           NEW.order_id = (SELECT order_id FROM payment_orders WHERE merchant_order_no = 'middle')
+      BEGIN SELECT RAISE(IGNORE); END
+    `));
+    assert.equal((await request()).code, -1);
+    assert.deepEqual(expired(), []);
+    f.database.write(db => db.exec("DROP TRIGGER temp.stop_expiry"));
+    const response = await request();
+    assert.equal(response.code, 0);
+    assert.deepEqual(response.data.map(row => row.out_trade_no), ["latest", "middle"]);
+    assert.deepEqual(expired(), ["latest", "middle"]);
+    assert.equal(f.database.integrityCheck().ok, true);
+  } finally { f.close(); }
+});
+
 test("V2 authentication failures remain unsigned while authenticated business errors are signed", async () => {
   const f = await fixture();
   try {

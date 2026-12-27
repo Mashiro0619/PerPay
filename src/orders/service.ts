@@ -294,6 +294,13 @@ export class OrderService {
     return this.#projectOrder(aggregate);
   }
 
+  getMany(orderIds: readonly string[]): OrderProjection[] {
+    if (!orderIds.length) return [];
+    const rows = this.#runStoreOperation(() => this.#store.ordersById(this.#owner(), orderIds));
+    if (rows.length !== orderIds.length) throw orderNotFound();
+    return rows.map(row => this.#projectOrder(row));
+  }
+
   getByMerchantOrderNumber(merchantOrderNo: string): OrderProjection {
     const aggregate = this.#runStoreOperation(() =>
       this.#store.orderByMerchantOrderNumber(this.#owner(), merchantOrderNo),

@@ -52,6 +52,17 @@ const activeKey = statementFor(`
 const currentSigningKey = statementFor(`
   SELECT 1 FROM epay_credentials WHERE credential_id = ? AND site_id = ? AND purpose = ? AND retired_at IS NULL
 `);
+const settlementTimes = statementFor(`
+  SELECT match.order_id, operation.created_at
+    FROM json_each(?) AS requested
+    CROSS JOIN payment_matches AS match INDEXED BY payment_matches_one_active_primary_order
+    JOIN financial_operations AS operation ON operation.financial_operation_id = match.created_by_operation_id
+    JOIN payment_orders AS orders ON orders.order_id = match.order_id
+   WHERE match.order_id = requested.value
+     AND match.match_role = 'PRIMARY_SETTLEMENT' AND match.status = 'SETTLED'
+     AND orders.payment_status = 'CONFIRMED'
+     AND operation.operation_type IN ('AUTO_SETTLEMENT', 'MANUAL_SETTLEMENT')
+`);
 
 export type EpayErrorCode = "epay_revision_conflict" | "epay_secret_missing" | "epay_not_configured";
 export class EpayError extends Error {
@@ -221,16 +232,17 @@ export class EpayStore {
 
   /** The active settlement time stays fixed when checkout or refund state changes. */
   paymentConfirmedAt(orderId: string): number | null {
+    return this.confirmationTimes([orderId]).get(orderId) ?? null;
+  }
+
+  confirmationTimes(orderIds: readonly string[]): ReadonlyMap<string, number> {
+    if (!orderIds.length) return new Map();
     return this.#database.read(connection => {
-      const row = connection.prepare(`SELECT operation.created_at
-        FROM payment_matches AS match
-        JOIN financial_operations AS operation ON operation.financial_operation_id = match.created_by_operation_id
-        JOIN payment_orders AS orders ON orders.order_id = match.order_id
-        WHERE match.order_id = ? AND match.match_role = 'PRIMARY_SETTLEMENT' AND match.status = 'SETTLED'
-          AND orders.payment_status = 'CONFIRMED'
-          AND operation.operation_type IN ('AUTO_SETTLEMENT', 'MANUAL_SETTLEMENT')`)
-        .get(orderId) as { created_at: number | bigint } | undefined;
-      return row ? safeInteger(row.created_at) : null;
+      const rows = settlementTimes(connection).all(JSON.stringify(orderIds)) as Array<{
+        order_id: string;
+        created_at: number | bigint;
+      }>;
+      return new Map(rows.map(row => [row.order_id, safeInteger(row.created_at)]));
     });
   }
 
