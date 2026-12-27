@@ -78,6 +78,31 @@ describe("system analytics", () => {
     });
   });
 
+  it("keeps sparse confirmation and delivery days separate from all-time pending work", () => {
+    withFixture((database, db) => {
+      const day = 86_400_000;
+      const now = Date.parse("2028-03-01T00:00:00+08:00");
+      const old = now - 10 * day;
+      db.prepare("INSERT INTO payment_orders VALUES ('alpha','first',?,?, 'UNPAID','OPEN',NULL)").run(old, now + 1);
+      db.prepare("INSERT INTO payment_orders VALUES ('alpha','paid',?,?, 'CONFIRMED','CLOSED',920)").run(old, now);
+      db.prepare("INSERT INTO outbox_events VALUES ('paid','PAYMENT_CONFIRMED',?,?)")
+        .run(now - day, JSON.stringify({ received_amount_cents: 920 }));
+      db.exec("INSERT INTO webhook_targets VALUES ('a','alpha'), ('b','beta')");
+      db.prepare(`INSERT INTO webhook_deliveries VALUES
+        ('a',?,'PENDING'), ('a',?,'DEAD_LETTER'), ('b',?,'ACKNOWLEDGED')`).run(old, now, now);
+
+      const result = systemAnalytics(database, 7, now, "alpha");
+      assert.equal(result.orders.created, 0);
+      assert.deepEqual(result.pending, { orders: 1, notifications: 1 });
+      assert.deepEqual(result.notifications, { acknowledged: 0, failed: 1, pending: 0 });
+      assert.equal(result.daily.length, 7);
+      assert.equal(result.daily.at(-2)?.date, "2028-02-29");
+      assert.equal(result.daily.at(-2)?.confirmed_amount_cents, 920);
+      assert.equal(result.daily.at(-1)?.notifications_failed, 1);
+      assert.equal(systemAnalytics(database, 7, now, "beta").notifications.acknowledged, 1);
+    });
+  });
+
   for (const days of [7, 30, 90] as const) {
     it(`groups orders, confirmations and notifications into ${days} Beijing days with exclusive end boundaries`, () => {
       withFixture((database, connection) => {

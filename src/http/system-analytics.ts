@@ -1,6 +1,5 @@
-import type { DatabaseSync } from "node:sqlite";
-
 import type { AppDatabase } from "../database/database.ts";
+import { statementFor } from "../database/statement.ts";
 import {
   ensureAnalyticsDailyIndex,
   warmAnalyticsDailyIndex,
@@ -23,69 +22,101 @@ export type AnalyticsRange = (typeof ANALYTICS_RANGES)[number];
 const DAY_MILLISECONDS = 86_400_000;
 const CHINA_OFFSET_MILLISECONDS = 8 * 60 * 60 * 1000;
 
-export interface SystemAnalytics {
-  readonly orders: {
-    readonly created: number;
-    readonly unpaid: number;
-    readonly confirmed: number;
-    readonly disputed: number;
-    readonly ever_confirmed: number;
-    readonly current_received_amount_cents: number;
-  };
-  readonly confirmations: {
-    readonly count: number;
-    readonly amount_cents: number;
-  };
-  readonly notifications: {
-    readonly acknowledged: number;
-    readonly failed: number;
-    readonly pending: number;
-  };
-  readonly pending: {
-    readonly orders: number;
-    readonly notifications: number;
-  };
-  readonly daily: readonly {
-    readonly date: string;
-    readonly orders_created: number;
-    readonly confirmations: number;
-    readonly confirmed_amount_cents: number;
-    readonly notifications_acknowledged: number;
-    readonly notifications_failed: number;
-  }[];
-}
-
-interface DailyRow {
-  readonly date: string;
-  readonly orders_created: number | bigint;
-  readonly orders_unpaid: number | bigint;
-  readonly orders_confirmed: number | bigint;
-  readonly orders_disputed: number | bigint;
-  readonly orders_ever_confirmed: number | bigint;
-  readonly current_received_amount_cents: number | bigint;
-  readonly confirmations: number | bigint;
-  readonly confirmed_amount_cents: number | bigint | null;
-  readonly notifications_acknowledged: number | bigint;
-  readonly notifications_failed: number | bigint;
-  readonly notifications_pending: number | bigint;
-}
+const orderFields = [
+  "orders_created", "orders_unpaid", "orders_confirmed",
+  "orders_disputed", "orders_ever_confirmed", "current_received_amount_cents",
+] as const;
+const confirmationFields = ["confirmed_count", "confirmed_amount_cents"] as const;
+const notificationFields = [
+  "notifications_acknowledged", "notifications_failed", "notifications_pending",
+] as const;
+type Metric = typeof orderFields[number] | typeof confirmationFields[number] | typeof notificationFields[number];
+type ReportRow = Record<Metric | "pending_orders" | "pending_notifications", number | bigint | null> & {
+  day_index: number | bigint;
+};
+export type SystemAnalytics = ReturnType<typeof systemAnalytics>;
 
 function integer(value: number | bigint | null | undefined): number {
   const result = Number(value ?? 0);
   return Number.isSafeInteger(result) && result >= 0 ? result : 0;
 }
 
-function chinaDayStart(now: number): number {
-  return Math.floor((now + CHINA_OFFSET_MILLISECONDS) / DAY_MILLISECONDS) * DAY_MILLISECONDS - CHINA_OFFSET_MILLISECONDS;
-}
+const reports = new Map<string, ReturnType<typeof statementFor>>();
 
-function dateKey(timestamp: number): string {
-  return new Date(timestamp + CHINA_OFFSET_MILLISECONDS).toISOString().slice(0, 10);
-}
+// The three projections can be at different stages of warm-up. Cache only the
+// eight SQL shapes, never the site, the index readiness or a result.
+function reportQuery(scoped: boolean, daily: boolean, confirmed: boolean) {
+  const key = [scoped, daily, confirmed].join();
+  const prepared = reports.get(key);
+  if (prepared) return prepared;
 
-function rangeDays(value: number): AnalyticsRange {
-  if (value === 7 || value === 90) return value;
-  return 30;
+  const site = scoped ? " AND api_client_id = :site" : "";
+  const target = scoped ? " AND target_id IN (SELECT target_id FROM webhook_targets WHERE api_client_id = :site)" : "";
+  const pending = "status IN ('PENDING', 'LEASED', 'RETRY_WAIT')";
+
+  // Site queries probe the (day_index, api_client_id) primary key once per day.
+  function totals(table: string, fields: readonly Metric[]) {
+    if (scoped) return `SELECT day_index, ${fields.join(", ")} FROM ${table} WHERE api_client_id = :site`;
+    const sums = fields.map(field => `SUM(${field}) AS ${field}`);
+    return `SELECT day_index, ${sums.join(", ")} FROM ${table}
+              WHERE day_index >= :first AND day_index < :last GROUP BY day_index`;
+  }
+
+  const orders = daily ? totals("order_daily_totals", orderFields) : `
+    SELECT :first + CAST((created_at - :start) / ${DAY_MILLISECONDS} AS INTEGER) AS day_index,
+           COUNT(*) AS orders_created,
+           SUM(payment_status = 'UNPAID') AS orders_unpaid,
+           SUM(payment_status = 'CONFIRMED') AS orders_confirmed,
+           SUM(payment_status = 'DISPUTED') AS orders_disputed,
+           SUM(payment_status IN ('CONFIRMED', 'DISPUTED')) AS orders_ever_confirmed,
+           SUM(CASE WHEN payment_status = 'CONFIRMED' THEN received_amount_cents ELSE 0 END) AS current_received_amount_cents
+      FROM payment_orders
+     WHERE created_at >= :start AND created_at < :end${site}
+     GROUP BY day_index`;
+
+  // Historical orders retain their immutable confirmation amounts in the outbox.
+  const confirmations = confirmed ? totals("confirmed_daily_totals", confirmationFields) : `
+    SELECT :first + CAST((e.created_at - :start) / ${DAY_MILLISECONDS} AS INTEGER) AS day_index,
+           COUNT(*) AS confirmed_count,
+           SUM(json_extract(e.payload_json, '$.received_amount_cents')) AS confirmed_amount_cents
+      FROM outbox_events e JOIN payment_orders o ON o.order_id = e.aggregate_id
+     WHERE e.event_type = 'PAYMENT_CONFIRMED' AND e.created_at >= :start AND e.created_at < :end${scoped ? " AND o.api_client_id = :site" : ""}
+     GROUP BY day_index`;
+
+  const notifications = daily ? totals("notification_daily_totals", notificationFields) : `
+    SELECT :first + CAST((created_at - :start) / ${DAY_MILLISECONDS} AS INTEGER) AS day_index,
+           SUM(status = 'ACKNOWLEDGED') AS notifications_acknowledged,
+           SUM(status = 'DEAD_LETTER') AS notifications_failed,
+           SUM(${pending}) AS notifications_pending
+      FROM webhook_deliveries
+     WHERE created_at >= :start AND created_at < :end${target}
+     GROUP BY day_index`;
+
+  const pendingNotifications = daily
+    ? `SELECT SUM(notifications_pending) FROM notification_daily_totals${scoped ? " WHERE api_client_id = :site" : ""}`
+    : `SELECT COUNT(*) FROM webhook_deliveries WHERE ${pending}${target}`;
+
+  // Always keep the first row for all-time pending counts. Other empty days
+  // need only a date label, so we can fill them without transferring SQL rows.
+  const statement = statementFor(`
+    WITH RECURSIVE days(day_index) AS (
+      SELECT :first UNION ALL SELECT day_index + 1 FROM days WHERE day_index + 1 < :last
+    )
+    SELECT days.day_index, ${[...orderFields, ...confirmationFields, ...notificationFields].join(", ")},
+           (SELECT COUNT(*) FROM payment_orders
+             WHERE checkout_status = 'OPEN' AND payment_status = 'UNPAID'${site}
+               AND ${scoped ? "" : "+"}expires_at > :now) AS pending_orders,
+           (${pendingNotifications}) AS pending_notifications
+      FROM days
+      LEFT JOIN (${orders}) USING (day_index)
+      LEFT JOIN (${confirmations}) USING (day_index)
+      LEFT JOIN (${notifications}) USING (day_index)
+     WHERE days.day_index = :first OR orders_created IS NOT NULL
+        OR confirmed_count IS NOT NULL OR notifications_acknowledged IS NOT NULL
+     ORDER BY days.day_index
+  `);
+  reports.set(key, statement);
+  return statement;
 }
 
 export function systemAnalytics(
@@ -93,207 +124,60 @@ export function systemAnalytics(
   requestedRange: number,
   now = Date.now(),
   clientId: string | null = null,
-): SystemAnalytics {
+) {
   if (clientId !== null) siteClientIdSchema.parse(clientId);
-  const days = rangeDays(requestedRange);
-  const end = chinaDayStart(now) + DAY_MILLISECONDS;
-  const start = end - days * DAY_MILLISECONDS;
-  return database.read((connection) => readAnalytics(connection, days, start, end, clientId, now));
-}
-
-function readAnalytics(
-  connection: DatabaseSync,
-  days: AnalyticsRange,
-  start: number,
-  end: number,
-  clientId: string | null,
-  now: number,
-): SystemAnalytics {
-  const dayRange = confirmedTotalsDayRange(start, end);
-  const useConfirmedIndex = dayRange !== null && ensureConfirmedTotalsIndex(connection);
-  const useAnalyticsDailyIndex = dayRange !== null && ensureAnalyticsDailyIndex(connection);
-
-  const pending = (clientId === null
-    ? connection.prepare(`
-        SELECT
-          (SELECT COUNT(*) FROM payment_orders
-            WHERE checkout_status = 'OPEN' AND payment_status = 'UNPAID' AND +expires_at > ?) AS orders,
-          ${useAnalyticsDailyIndex
-            ? "(SELECT COALESCE(SUM(notifications_pending), 0) FROM notification_daily_totals)"
-            : "(SELECT COUNT(*) FROM webhook_deliveries WHERE status IN ('PENDING', 'LEASED', 'RETRY_WAIT'))"} AS notifications
-      `).get(now)
-    : connection.prepare(`
-        SELECT
-          (SELECT COUNT(*) FROM payment_orders
-            WHERE checkout_status = 'OPEN' AND payment_status = 'UNPAID'
-              AND api_client_id = ? AND expires_at > ?) AS orders,
-          ${useAnalyticsDailyIndex
-            ? "(SELECT COALESCE(SUM(notifications_pending), 0) FROM notification_daily_totals WHERE api_client_id = ?)"
-            : "(SELECT COUNT(*) FROM webhook_deliveries WHERE status IN ('PENDING', 'LEASED', 'RETRY_WAIT') AND target_id IN (SELECT target_id FROM webhook_targets WHERE api_client_id = ?))"} AS notifications
-      `).get(clientId, now, clientId)) as Record<string, number | bigint | null>;
-
-  const orderDailyCte = useAnalyticsDailyIndex
-    ? `order_daily AS (
-      SELECT strftime('%Y-%m-%d', day_index * 86400, 'unixepoch') AS date,
-             SUM(orders_created) AS orders_created,
-             SUM(orders_unpaid) AS orders_unpaid,
-             SUM(orders_confirmed) AS orders_confirmed,
-             SUM(orders_disputed) AS orders_disputed,
-             SUM(orders_ever_confirmed) AS orders_ever_confirmed,
-             SUM(current_received_amount_cents) AS current_received_amount_cents
-        FROM order_daily_totals
-       WHERE day_index >= ? AND day_index < ?
-         AND (? IS NULL OR api_client_id = ?)
-       GROUP BY day_index
-    )`
-    : `order_daily AS (
-      SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch', '+08:00') AS date,
-             COUNT(*) AS orders_created,
-             SUM(CASE WHEN payment_status = 'UNPAID' THEN 1 ELSE 0 END) AS orders_unpaid,
-             SUM(CASE WHEN payment_status = 'CONFIRMED' THEN 1 ELSE 0 END) AS orders_confirmed,
-             SUM(CASE WHEN payment_status = 'DISPUTED' THEN 1 ELSE 0 END) AS orders_disputed,
-             SUM(CASE WHEN payment_status IN ('CONFIRMED', 'DISPUTED') THEN 1 ELSE 0 END) AS orders_ever_confirmed,
-             SUM(CASE WHEN payment_status = 'CONFIRMED' THEN received_amount_cents ELSE 0 END) AS current_received_amount_cents
-        FROM payment_orders
-       WHERE created_at >= ? AND created_at < ?
-         AND (? IS NULL OR api_client_id = ?)
-       GROUP BY date
-    )`;
-  const confirmationDailyCte = useConfirmedIndex
-    ? `confirmation_daily AS (
-      SELECT strftime('%Y-%m-%d', day_index * 86400, 'unixepoch') AS date,
-             SUM(confirmed_count) AS confirmations,
-             COALESCE(SUM(confirmed_amount_cents), 0) AS confirmed_amount_cents
-        FROM confirmed_daily_totals
-       WHERE day_index >= ? AND day_index < ?
-         AND (? IS NULL OR api_client_id = ?)
-       GROUP BY day_index
-    )`
-    : `confirmation_daily AS (
-      SELECT strftime('%Y-%m-%d', events.created_at / 1000, 'unixepoch', '+08:00') AS date,
-             COUNT(*) AS confirmations,
-             COALESCE(SUM(json_extract(events.payload_json, '$.received_amount_cents')), 0) AS confirmed_amount_cents
-        FROM outbox_events AS events
-        JOIN payment_orders AS orders ON orders.order_id = events.aggregate_id
-       WHERE events.event_type = 'PAYMENT_CONFIRMED'
-         AND events.created_at >= ? AND events.created_at < ?
-         AND (? IS NULL OR orders.api_client_id = ?)
-       GROUP BY date
-    )`;
-  const notificationDailyCte = useAnalyticsDailyIndex
-    ? `notification_daily AS (
-      SELECT strftime('%Y-%m-%d', day_index * 86400, 'unixepoch') AS date,
-             SUM(notifications_acknowledged) AS notifications_acknowledged,
-             SUM(notifications_failed) AS notifications_failed,
-             SUM(notifications_pending) AS notifications_pending
-        FROM notification_daily_totals
-       WHERE day_index >= ? AND day_index < ?
-         AND (? IS NULL OR api_client_id = ?)
-       GROUP BY day_index
-    )`
-    : `notification_daily AS (
-      SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch', '+08:00') AS date,
-             SUM(CASE WHEN status = 'ACKNOWLEDGED' THEN 1 ELSE 0 END) AS notifications_acknowledged,
-             SUM(CASE WHEN status = 'DEAD_LETTER' THEN 1 ELSE 0 END) AS notifications_failed,
-             SUM(CASE WHEN status IN ('PENDING', 'LEASED', 'RETRY_WAIT') THEN 1 ELSE 0 END) AS notifications_pending
-        FROM webhook_deliveries
-       WHERE created_at >= ? AND created_at < ?
-         AND (? IS NULL OR target_id IN (SELECT target_id FROM webhook_targets WHERE api_client_id = ?))
-       GROUP BY date
-    )`;
-  const orderFrom = useAnalyticsDailyIndex ? dayRange!.startDay : start;
-  const orderTo = useAnalyticsDailyIndex ? dayRange!.endDay : end;
-  const confirmedFrom = useConfirmedIndex ? dayRange!.startDay : start;
-  const confirmedTo = useConfirmedIndex ? dayRange!.endDay : end;
-  const notificationFrom = useAnalyticsDailyIndex ? dayRange!.startDay : start;
-  const notificationTo = useAnalyticsDailyIndex ? dayRange!.endDay : end;
-
-  // Single range scan per table: derive both period totals and daily series from grouped CTEs.
-  // Every confirmation has an immutable outbox snapshot, including historical orders.
-  const dailyRows = connection.prepare(`
-    WITH ${orderDailyCte}, ${confirmationDailyCte}, ${notificationDailyCte}
-    SELECT COALESCE(order_daily.date, confirmation_daily.date, notification_daily.date) AS date,
-           COALESCE(order_daily.orders_created, 0) AS orders_created,
-           COALESCE(order_daily.orders_unpaid, 0) AS orders_unpaid,
-           COALESCE(order_daily.orders_confirmed, 0) AS orders_confirmed,
-           COALESCE(order_daily.orders_disputed, 0) AS orders_disputed,
-           COALESCE(order_daily.orders_ever_confirmed, 0) AS orders_ever_confirmed,
-           COALESCE(order_daily.current_received_amount_cents, 0) AS current_received_amount_cents,
-           COALESCE(confirmation_daily.confirmations, 0) AS confirmations,
-           COALESCE(confirmation_daily.confirmed_amount_cents, 0) AS confirmed_amount_cents,
-           COALESCE(notification_daily.notifications_acknowledged, 0) AS notifications_acknowledged,
-           COALESCE(notification_daily.notifications_failed, 0) AS notifications_failed,
-           COALESCE(notification_daily.notifications_pending, 0) AS notifications_pending
-      FROM order_daily
-      FULL OUTER JOIN confirmation_daily ON confirmation_daily.date = order_daily.date
-      FULL OUTER JOIN notification_daily
-        ON notification_daily.date = COALESCE(order_daily.date, confirmation_daily.date)
-     ORDER BY date
-  `).all(orderFrom, orderTo, clientId, clientId, confirmedFrom, confirmedTo, clientId, clientId, notificationFrom, notificationTo, clientId, clientId) as unknown as DailyRow[];
-
-  let ordersCreated = 0;
-  let ordersUnpaid = 0;
-  let ordersConfirmed = 0;
-  let ordersDisputed = 0;
-  let ordersEverConfirmed = 0;
-  let currentReceivedAmount = 0;
-  let confirmationsCount = 0;
-  let confirmationsAmountCents = 0;
-  let notificationsAcknowledged = 0;
-  let notificationsFailed = 0;
-  let notificationsPending = 0;
-  const byDate = new Map<string, DailyRow>();
-  for (const row of dailyRows) {
-    byDate.set(row.date, row);
-    ordersCreated += integer(row.orders_created);
-    ordersUnpaid += integer(row.orders_unpaid);
-    ordersConfirmed += integer(row.orders_confirmed);
-    ordersDisputed += integer(row.orders_disputed);
-    ordersEverConfirmed += integer(row.orders_ever_confirmed);
-    currentReceivedAmount += integer(row.current_received_amount_cents);
-    confirmationsCount += integer(row.confirmations);
-    confirmationsAmountCents += integer(row.confirmed_amount_cents);
-    notificationsAcknowledged += integer(row.notifications_acknowledged);
-    notificationsFailed += integer(row.notifications_failed);
-    notificationsPending += integer(row.notifications_pending);
-  }
-
-  const daily = Array.from({ length: days }, (_, index) => {
-    const timestamp = start + index * DAY_MILLISECONDS;
-    const date = dateKey(timestamp);
-    const row = byDate.get(date);
-    return {
-      date,
-      orders_created: integer(row?.orders_created),
-      confirmations: integer(row?.confirmations),
-      confirmed_amount_cents: integer(row?.confirmed_amount_cents),
-      notifications_acknowledged: integer(row?.notifications_acknowledged),
-      notifications_failed: integer(row?.notifications_failed),
-    };
+  const days = ANALYTICS_RANGES.find(value => value === requestedRange) ?? 30;
+  const last = Math.floor((now + CHINA_OFFSET_MILLISECONDS) / DAY_MILLISECONDS) + 1;
+  const first = last - days;
+  const start = first * DAY_MILLISECONDS - CHINA_OFFSET_MILLISECONDS;
+  const end = last * DAY_MILLISECONDS - CHINA_OFFSET_MILLISECONDS;
+  const rows = database.read(connection => {
+    const aligned = confirmedTotalsDayRange(start, end) !== null;
+    const confirmed = aligned && ensureConfirmedTotalsIndex(connection);
+    const daily = aligned && ensureAnalyticsDailyIndex(connection);
+    const query = reportQuery(clientId !== null, daily, confirmed);
+    return query(connection).all({
+      first, last, now,
+      ...(clientId === null ? {} : { site: clientId }),
+      ...(daily && confirmed ? {} : { start, end }),
+    }) as ReportRow[];
   });
 
+  const byDay = new Map(rows.map(row => [Number(row.day_index), row]));
+  const sum = (field: Metric) => rows.reduce((value, row) => value + integer(row[field]), 0);
   return {
     orders: {
-      created: ordersCreated,
-      unpaid: ordersUnpaid,
-      confirmed: ordersConfirmed,
-      disputed: ordersDisputed,
-      ever_confirmed: ordersEverConfirmed,
-      current_received_amount_cents: currentReceivedAmount,
+      created: sum("orders_created"),
+      unpaid: sum("orders_unpaid"),
+      confirmed: sum("orders_confirmed"),
+      disputed: sum("orders_disputed"),
+      ever_confirmed: sum("orders_ever_confirmed"),
+      current_received_amount_cents: sum("current_received_amount_cents"),
     },
     confirmations: {
-      count: confirmationsCount,
-      amount_cents: confirmationsAmountCents,
+      count: sum("confirmed_count"),
+      amount_cents: sum("confirmed_amount_cents"),
     },
     notifications: {
-      acknowledged: notificationsAcknowledged,
-      failed: notificationsFailed,
-      pending: notificationsPending,
+      acknowledged: sum("notifications_acknowledged"),
+      failed: sum("notifications_failed"),
+      pending: sum("notifications_pending"),
     },
     pending: {
-      orders: integer(pending.orders),
-      notifications: integer(pending.notifications),
+      orders: integer(rows[0]!.pending_orders),
+      notifications: integer(rows[0]!.pending_notifications),
     },
-    daily,
-  };
+    daily: Array.from({ length: days }, (_, i) => {
+      const day = first + i;
+      const row = byDay.get(day);
+      return {
+        date: new Date(day * DAY_MILLISECONDS).toISOString().slice(0, 10),
+        orders_created: integer(row?.orders_created),
+        confirmations: integer(row?.confirmed_count),
+        confirmed_amount_cents: integer(row?.confirmed_amount_cents),
+        notifications_acknowledged: integer(row?.notifications_acknowledged),
+        notifications_failed: integer(row?.notifications_failed),
+      } as const;
+    }),
+  } as const;
 }
