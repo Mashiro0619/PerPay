@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
+import { statementFor } from "../database/statement.ts";
 import { auditChanges, auditSiteContext } from "../audit/context.ts";
 import type { SettingsAuditContext } from "../settings/store.ts";
 import {
@@ -87,28 +88,36 @@ interface AssetFullRow extends AssetMetaRow {
   content: Uint8Array;
 }
 
-function readAssetVersionsMap(
+const assetVersions = statementFor(`
+  SELECT owner_type, asset_kind, substr(sha256, 1, 12) AS version
+  FROM checkout_assets
+  WHERE (owner_type = ? AND owner_id = ?)
+     OR (owner_type = 'theme' AND owner_id = ? AND asset_kind != 'support_qr')
+`);
+const assetByKind = statementFor(`
+  SELECT asset_id, owner_type, owner_id, asset_kind, mime_type, width, height, byte_size, sha256, content, updated_at
+  FROM checkout_assets WHERE owner_type = ? AND owner_id = ? AND asset_kind = ?
+`);
+
+function readAssetVersions(
   connection: DatabaseSync,
   ownerType: CheckoutAssetOwnerType,
   ownerId: string,
   inheritedTheme?: string | null,
-): CheckoutAssetVersions {
-  const rows = connection.prepare(
-    `SELECT owner_type, asset_kind, substr(sha256, 1, 12) AS version
-       FROM checkout_assets
-      WHERE (owner_type = ? AND owner_id = ?)
-         OR (owner_type = 'theme' AND owner_id = ? AND asset_kind != 'support_qr')`,
-  ).all(ownerType, ownerId, inheritedTheme || null) as Array<{
+) {
+  const rows = assetVersions(connection).all(ownerType, ownerId, inheritedTheme || null) as Array<{
     owner_type: CheckoutAssetOwnerType;
     asset_kind: CheckoutAssetKind;
     version: string;
   }>;
-  const versions = { ...EMPTY_CHECKOUT_ASSET_VERSIONS };
+  const own = { ...EMPTY_CHECKOUT_ASSET_VERSIONS };
+  const effective = { ...own };
   for (const row of rows) {
     const key = `${row.asset_kind}_version` as const;
-    if (row.owner_type === ownerType || !versions[key]) versions[key] = row.version;
+    if (row.owner_type === ownerType) own[key] = row.version;
+    effective[key] = own[key] ?? row.version;
   }
-  return versions;
+  return { own, effective };
 }
 
 function assertAssetVersion(
@@ -640,22 +649,15 @@ export class CheckoutThemeStore {
   ): CheckoutAssetVersions {
     checkoutAssetOwnerTypeSchema.parse(ownerType);
     checkoutAssetOwnerIdSchema.parse(ownerId);
-    return this.#database.read((connection) =>
-      readAssetVersionsMap(connection, ownerType, ownerId),
-    );
+    return this.#database.read(db => readAssetVersions(db, ownerType, ownerId).own);
   }
 
-  /**
-   * Resolves effective asset versions for a website: site-owned assets take precedence
-   * over assets attached to the site's bound theme.
-   */
-  resolveSiteAssetVersions(
-    clientId: string,
-    themeId: string | null | undefined,
-  ): CheckoutAssetVersions {
-    return this.#database.read((connection) =>
-      readAssetVersionsMap(connection, "site", clientId, themeId),
-    );
+  siteAssetVersions(clientId: string, themeId: string | null | undefined) {
+    return this.#database.read(db => readAssetVersions(db, "site", clientId, themeId));
+  }
+
+  resolveSiteAssetVersions(clientId: string, themeId: string | null | undefined): CheckoutAssetVersions {
+    return this.siteAssetVersions(clientId, themeId).effective;
   }
 
   getAsset(
@@ -667,13 +669,7 @@ export class CheckoutThemeStore {
     checkoutAssetOwnerIdSchema.parse(ownerId);
     checkoutAssetKindSchema.parse(kind);
     return this.#database.read((connection) => {
-      const row = connection
-        .prepare(
-          `SELECT asset_id, owner_type, owner_id, asset_kind, mime_type, width, height, byte_size, sha256, content, updated_at
-             FROM checkout_assets
-            WHERE owner_type = ? AND owner_id = ? AND asset_kind = ?`,
-        )
-        .get(ownerType, ownerId, kind) as unknown as AssetFullRow | undefined;
+      const row = assetByKind(connection).get(ownerType, ownerId, kind) as AssetFullRow | undefined;
       if (!row) return null;
       return {
         ...mapAssetMeta(row),
