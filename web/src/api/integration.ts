@@ -1,4 +1,4 @@
-import { api, ApiError, getSessionRequestGeneration, result, type IntegrationExportRequest, type SiteEpayConfiguration } from "./client";
+import { api, checkedDownload, getSessionRequestGeneration, result, type IntegrationExportRequest, type SiteEpayConfiguration } from "./client";
 export type { SiteEpayConfiguration } from "./client";
 
 export type IntegrationProtocol = "native" | "epay_v1" | "epay_v2";
@@ -52,16 +52,11 @@ export async function rotateEpaySecret(clientId: string, purpose: EpaySecret, re
 
 export async function exportSiteIntegration(clientId: string, body: IntegrationExport, signal: AbortSignal): Promise<Blob> {
   const generation = getSessionRequestGeneration();
-  const response = await api.exportSiteIntegration({ path: { clientId }, body, signal, parseAs: "text" });
+  const reply = await api.exportSiteIntegration({ path: { clientId }, body, signal, parseAs: "text" });
   signal.throwIfAborted();
-  if (generation !== getSessionRequestGeneration()) {
-    throw new DOMException("管理员会话已变化，已忽略旧请求结果。", "AbortError");
-  }
-  if (response.error instanceof Error && response.error.name === "AbortError") throw response.error;
-  if (!response.response?.ok) throw new ApiError(response.response, response.error);
-  if (response.error !== undefined || typeof response.data !== "string" ||
-      !response.response.headers.get("content-type")?.startsWith("text/plain")) {
+  const { data, type } = checkedDownload(reply, generation);
+  if (type !== "text/plain" || typeof data !== "string" || !data.length) {
     throw new Error("未收到完整的配置文件，请重新下载。");
   }
-  return new Blob([response.data], { type: "text/plain;charset=utf-8" });
+  return new Blob([data], { type: "text/plain;charset=utf-8" });
 }

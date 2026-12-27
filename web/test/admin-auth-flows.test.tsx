@@ -1,9 +1,10 @@
 import { StrictMode } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, queryClient } from "../src/api/client";
+import { api, invalidateSessionRequests, queryClient, sessionKey } from "../src/api/client";
+import { AuthProvider, useAuth } from "../src/context/auth";
 import { App } from "../src/App";
 import { exportOrdersCsv } from "../src/lib/site-api";
 
@@ -24,6 +25,38 @@ afterEach(() => {
 });
 
 describe("admin auth & first-run setup flows", () => {
+  it("discards a login that finishes reading after a session change", async () => {
+    setMeta("perpay-initialized", "false");
+    const body = Promise.withResolvers<string>();
+    const response = new Response(null, { headers: { "content-type": "application/json" } });
+    const read = vi.spyOn(response, "text").mockReturnValue(body.promise);
+    vi.stubGlobal("fetch", vi.fn(async () => response));
+    const { result } = renderHook(useAuth, {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+          <AuthProvider>{children}</AuthProvider>
+        </QueryClientProvider>
+      ),
+    });
+
+    const login = result.current.login("test-password", false);
+    const rejected = expect(login).rejects.toMatchObject({ name: "AbortError" });
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    invalidateSessionRequests();
+    queryClient.setQueryData(["new-session"], "current");
+    body.resolve(JSON.stringify({
+      data: {
+        username: "admin",
+        csrf_token: "old",
+        idle_expires_at: "2026-12-06T12:00:00Z",
+        absolute_expires_at: "2026-12-07T00:00:00Z",
+      },
+    }));
+    await rejected;
+    expect(queryClient.getQueryData(sessionKey)).toBeUndefined();
+    expect(queryClient.getQueryData(["new-session"])).toBe("current");
+  });
+
   it("releases all router listeners after StrictMode replay and basename changes", async () => {
     setMeta("perpay-initialized", "false");
     window.history.replaceState({}, "", "/admin/login");

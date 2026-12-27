@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { waitFor } from "@testing-library/react";
-import { api, ApiError, invalidateSessionRequests, queryClient, readCsrfToken, result } from "../src/api/client";
+import { api, ApiError, csvResult, invalidateSessionRequests, queryClient, readCsrfToken, result } from "../src/api/client";
 import { client } from "../src/api/generated/client.gen";
 import { apiError, json } from "./fixtures";
 
@@ -179,6 +179,28 @@ describe("administrator API boundary", () => {
     await expect(result(Promise.resolve({
       response: new Response(null, { status: 200, headers: { "content-type": "application/json" } }),
     }))).rejects.toMatchObject({ code: "invalid_response", status: 200 });
+  });
+
+  it("matches the media type exactly, independently of case and parameters", async () => {
+    const response = (type: string) => new Response('{"data":[]}', { headers: { "content-type": type } });
+    vi.stubGlobal("fetch", vi.fn(async () => response("application/JSON; charset=UTF-8")));
+    await expect(result(api.listAdministratorOrders())).resolves.toEqual({ data: [] });
+    for (const type of ["application/json-extra", "application/octet-stream; note=application/json"]) {
+      vi.stubGlobal("fetch", vi.fn(async () => response(type)));
+      await expect(result(api.listAdministratorOrders())).rejects.toMatchObject({ code: "invalid_response" });
+    }
+  });
+
+  it.each([
+    [204, "", "text/csv"],
+    [206, "partial", "text/csv"],
+    [200, "", "text/csv"],
+    [200, "wrong type", "text/csv-extra"],
+  ] as const)("does not present a %s %s %s as a complete CSV", async (status, data, type) => {
+    const response = new Response(data || null, { status, headers: { "content-type": type } });
+    await expect(csvResult(Promise.resolve({ data, response }))).rejects.toMatchObject({
+      code: "invalid_response",
+    });
   });
 
   it("prevents configured cross-origin requests before fetch", async () => {

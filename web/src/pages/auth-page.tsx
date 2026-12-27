@@ -206,7 +206,7 @@ export function AuthPage() {
         return;
       }
 
-      await setup(password, token, { markInitialized: false });
+      await setup(password, token);
       try {
         await login(password, false);
       } catch {

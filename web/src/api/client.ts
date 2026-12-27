@@ -124,12 +124,13 @@ client.setConfig({
 
 client.interceptors.request.use((request) => {
   request.signal.throwIfAborted();
-  const reqPath = new URL(request.url).pathname;
-  if (loggingOut && !reqPath.endsWith("/session/logout")) {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  if (loggingOut && !path.endsWith("/session/logout")) {
     throw new DOMException("正在退出登录，已取消并发后台请求。", "AbortError");
   }
   requestGenerations.set(request, sessionGeneration);
-  if (!isSameOriginUrl(request.url, window.location.href)) {
+  if (!isSameOriginUrl(url, window.location.href)) {
     throw new Error("管理请求不能发送到其他业务网站。");
   }
   if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
@@ -139,7 +140,6 @@ client.interceptors.request.use((request) => {
         message: "恢复任务已提交，请在系统运维中查看结果，完成后重新登录。",
       } });
     }
-    const path = new URL(request.url).pathname;
     if (
       isReadOnlyDemo()
       && !["/api/admin/v1/session/login", "/api/admin/v1/session/logout", "/api/admin/v1/orders/export", "/api/admin/v1/audit-events/export"].includes(path)
@@ -156,9 +156,15 @@ client.interceptors.request.use((request) => {
   return request;
 });
 
-client.interceptors.response.use((response, request) => {
+function mediaType(response: Response) {
+  return response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+}
+
+client.interceptors.response.use((response, request, options) => {
   requireCurrentGeneration(requestGenerations.get(request));
   request.signal.throwIfAborted();
+  // The generated auto parser otherwise treats application/JSON as binary.
+  if (options.parseAs === "auto" && mediaType(response) === "application/json") options.parseAs = "json";
   if (
     response.status === 401 &&
     !loggingOut &&
@@ -170,28 +176,45 @@ client.interceptors.response.use((response, request) => {
   return response;
 });
 
-export async function result<Data>(request: Promise<{
-  data?: Data | undefined; error?: unknown; response?: Response | undefined;
-}>): Promise<Data> {
-  const generation = sessionGeneration;
-  const response = await request;
+export interface SdkReply<Data> {
+  data?: Data;
+  error?: unknown;
+  response?: Response;
+}
+
+// Interceptors see headers before the SDK reads the body. Check the session
+// again synchronously with the caller's use of the decoded result.
+function checkedResponse({ response, error }: SdkReply<unknown>, generation: number) {
   requireCurrentGeneration(generation);
-  if ((response.error instanceof Error || response.error instanceof DOMException) && response.error.name === "AbortError") throw response.error;
-  if (response.error instanceof ApiError) throw response.error;
-  if (!response.response?.ok) {
-    throw new ApiError(response.response, response.error);
+  if ((error instanceof Error || error instanceof DOMException) && error.name === "AbortError") throw error;
+  if (!response?.ok) throw new ApiError(response, error);
+  return response;
+}
+
+export function checkedJson<Data>(reply: SdkReply<Data>, generation: number) {
+  if (reply.error instanceof ApiError) {
+    requireCurrentGeneration(generation);
+    throw reply.error;
   }
-  // A 2xx status does not prove the SDK finished reading and decoding the body.
-  if (response.error !== undefined || (response.response.status !== 204 && response.data === undefined)) {
-    throw new ApiError(response.response, { error: {
+  const response = checkedResponse(reply, generation);
+  if (reply.error !== undefined || (response.status !== 204 && reply.data === undefined)) {
+    throw new ApiError(response, { error: {
       code: "invalid_response",
       message: "服务响应未完整读取或无法解析，暂时无法确认结果。请刷新核查，或重试上一次操作。",
     } });
   }
-  if (response.response.status !== 204 && !response.response.headers.get("content-type")?.includes("application/json")) {
-    throw new ApiError(response.response, { error: { code: "invalid_response", message: "服务未返回有效的 JSON，请检查反向代理配置。" } });
+  if (response.status !== 204 && mediaType(response) !== "application/json") {
+    throw new ApiError(response, { error: {
+      code: "invalid_response",
+      message: "服务未返回有效的 JSON，请检查反向代理配置。",
+    } });
   }
-  return response.data as Data;
+  return { response, data: reply.data as Data };
+}
+
+export async function result<Data>(request: Promise<SdkReply<Data>>): Promise<Data> {
+  const generation = sessionGeneration;
+  return checkedJson(await request, generation).data;
 }
 
 export const queryClient = new QueryClient({
@@ -229,16 +252,19 @@ queryClient.getQueryCache().subscribe((event) => {
   if (data?.data?.display?.system_name) setSystemName(data.data.display.system_name);
 });
 
-/** CSV uses the same SDK/interceptors and checks session generation after body decoding. */
-export async function csvResult(request: Promise<{data?: string; error?: unknown; response?: Response}>): Promise<Blob> {
+export function checkedDownload<Data>(reply: SdkReply<Data>, generation: number) {
+  const response = checkedResponse(reply, generation);
+  // Downloads require a complete file. A 204 or a partial range is not one.
+  const data = response.status === 200 && reply.error === undefined ? reply.data : undefined;
+  return { response, data, type: mediaType(response) };
+}
+
+export async function csvResult(request: Promise<SdkReply<string>>): Promise<Blob> {
   const generation = sessionGeneration;
-  const response = await request;
-  requireCurrentGeneration(generation);
-  if (response.error instanceof Error && response.error.name === "AbortError") throw response.error;
-  if (!response.response?.ok) throw new ApiError(response.response, response.error);
-  if (response.error !== undefined || typeof response.data !== "string" || !response.response.headers.get("content-type")?.startsWith("text/csv")) {
-    throw new ApiError(response.response, {error:{code:"invalid_response", message:"未收到完整的 CSV 文件，请重试导出。"}});
+  const { response, data, type } = checkedDownload(await request, generation);
+  if (type !== "text/csv" || typeof data !== "string" || !data.length) {
+    throw new ApiError(response, { error: { code: "invalid_response", message: "未收到完整的 CSV 文件，请重试导出。" } });
   }
   // Fetch's UTF-8 decoder removes a BOM; restore it for spreadsheet applications.
-  return new Blob(["\uFEFF", response.data.replace(/^\uFEFF/, "")], {type:"text/csv;charset=utf-8"});
+  return new Blob(["\uFEFF", data.replace(/^\uFEFF/, "")], {type:"text/csv;charset=utf-8"});
 }
