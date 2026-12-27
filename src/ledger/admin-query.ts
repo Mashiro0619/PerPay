@@ -253,6 +253,15 @@ function environmentEndpoint(environment: ProviderEnvironment | null): string | 
   return providerEndpoint(environment);
 }
 
+function dateFilter(column: string, from?: string, to?: string) {
+  try {
+    return listCreatedDates(column, from, to);
+  } catch (error) {
+    if (error instanceof CreatedDateError) throw new ListQueryError(error.message);
+    throw error;
+  }
+}
+
 function normalizeQuery(query: AdminLedgerQuery) {
   const endpoint = environmentEndpoint(query.environment);
   const limit = query.limit ?? 20;
@@ -282,14 +291,9 @@ function normalizeQuery(query: AdminLedgerQuery) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/.test(query.alipayAccountId)) throw new ListQueryError("收款账号筛选无效");
     where.push("entry.alipay_account_id = ?"); parameters.push(query.alipayAccountId);
   }
-  try {
-    const dates = listCreatedDates("entry.occurred_at", query.occurredFrom, query.occurredTo);
-    if (dates.where) where.push(dates.where);
-    parameters.push(...dates.parameters);
-  } catch (error) {
-    if (error instanceof CreatedDateError) throw new ListQueryError(error.message);
-    throw error;
-  }
+  const occurred = dateFilter("entry.occurred_at", query.occurredFrom, query.occurredTo);
+  if (occurred.where) where.push(occurred.where);
+  parameters.push(...occurred.parameters);
   if (query.direction !== undefined) {
     if (query.direction !== "CREDIT" && query.direction !== "DEBIT") throw new ListQueryError("流水收支方向无效");
     where.push("entry.direction = ?"); parameters.push(query.direction);
@@ -318,18 +322,13 @@ function normalizeQuery(query: AdminLedgerQuery) {
     if (typeof query.hasReversals !== "boolean") throw new ListQueryError("关联撤销历史筛选无效");
     groupWhere.push("COALESCE(match_metrics.reversed_match_count, 0) " + (query.hasReversals ? "> 0" : "= 0"));
   }
-  try {
-    const dates = listCreatedDates("associated_match.created_at", query.associatedFrom, query.associatedTo);
-    if (dates.where) {
-      groupWhere.push(`EXISTS (SELECT 1 FROM members AS associated_member
-        CROSS JOIN payment_matches AS associated_match
-        WHERE associated_member.external_event_id = anchor.external_event_id
-          AND associated_match.ledger_entry_id = associated_member.ledger_entry_id AND ${dates.where})`);
-      groupParameters.push(...dates.parameters);
-    }
-  } catch (error) {
-    if (error instanceof CreatedDateError) throw new ListQueryError(error.message);
-    throw error;
+  const associated = dateFilter("associated_match.created_at", query.associatedFrom, query.associatedTo);
+  if (associated.where) {
+    groupWhere.push(`EXISTS (SELECT 1 FROM members AS associated_member
+      CROSS JOIN payment_matches AS associated_match
+      WHERE associated_member.external_event_id = anchor.external_event_id
+        AND associated_match.ledger_entry_id = associated_member.ledger_entry_id AND ${associated.where})`);
+    groupParameters.push(...associated.parameters);
   }
   const cursor = query.cursor ?? null;
   const cursorValue = cursor && ("sort_value" in cursor ? cursor.sort_value : cursor.occurred_at_ms);
@@ -372,6 +371,8 @@ function groupedQuery(
 ) {
   const { endpoint, where: predicates, parameters: filterParameters, order, sortBy, cursor,
     includeDuplicateVariants, groupWhere, groupParameters, includeMatchMetrics } = options;
+  const environment = endpoint === null ? "1 = 1" : "binding.provider_endpoint = ?";
+  const bindings = endpoint === null ? [] : [endpoint];
   const conflictSources = accounts ? siblingProviderAccountKeysSql(connection, "entry") : "SELECT entry.provider_account_key";
   const scopedEntries = `account_entries AS NOT MATERIALIZED (
     SELECT scoped_ledger.ledger_entry_id, scoped_ledger.provider_account_key, scoped_ledger.raw_event_id,
@@ -413,7 +414,6 @@ function groupedQuery(
         UNION ALL
         SELECT duplicate.external_event_id, json_extract(duplicate.facts, '$.amount_cents') AS amount_cents
           FROM duplicate_inputs AS duplicate
-         WHERE EXISTS (SELECT 1 FROM members WHERE members.external_event_id = duplicate.external_event_id)
       ) GROUP BY external_event_id
   ), ` : "";
   const sortExpression = {
@@ -429,7 +429,7 @@ function groupedQuery(
       FROM provider_account_bindings AS binding
       CROSS JOIN account_entries AS source
      WHERE source.provider_account_key = binding.provider_account_key
-       AND ${endpoint === null ? "1 = 1" : "binding.provider_endpoint = ?"}
+       AND ${environment}
   ), duplicate_links AS MATERIALIZED (
     SELECT source.*, conflict.raw_event_id
       FROM duplicate_sources AS source CROSS JOIN ledger_conflicts AS conflict
@@ -455,13 +455,19 @@ function groupedQuery(
            json_extract(facts, '$.direction') AS direction
       FROM duplicate_inputs WHERE facts IS NOT NULL
   ), ` : "";
-  const duplicateEligibility = includeDuplicateVariants ? `
-    UNION
-    SELECT DISTINCT entry.external_event_id
-      FROM provider_account_bindings AS binding
-      CROSS JOIN duplicate_variants AS entry
+  // Without source filters every group in the environment qualifies. Otherwise
+  // seek by the indexed provider ID first, then verify the full account group.
+  const filterSources = predicates.length === 0 ? [] :
+    includeDuplicateVariants ? ["account_entries", "duplicate_variants"] : ["account_entries"];
+  const eligibility = filterSources.map(source => `
+    SELECT DISTINCT entry.external_provider_event_id, entry.external_event_id
+      FROM provider_account_bindings AS binding CROSS JOIN ${source} AS entry
      WHERE entry.provider_account_key = binding.provider_account_key
-       AND ${endpoint === null ? "1 = 1" : "binding.provider_endpoint = ?"}${predicates.length ? " AND " + predicates.join(" AND ") : ""}` : "";
+       AND ${environment} AND ${predicates.join(" AND ")}`).join(" UNION ");
+  const eligible = eligibility ? `eligible_ids AS MATERIALIZED (${eligibility}), ` : "";
+  const members = eligibility ? `eligible_ids AS eligible CROSS JOIN account_entries AS entry
+        ON entry.external_provider_event_id = eligible.external_provider_event_id
+       AND entry.external_event_id = eligible.external_event_id` : "account_entries AS entry";
   const newAccountSource = `binding.provider_account_key GLOB '${ALIPAY_ACCOUNT_GENERATION_PREFIX}*'`;
   // Preserve the complete legacy comparator, including unactivated bindings.
   // Native account generations follow that historical prefix and use their
@@ -473,23 +479,16 @@ function groupedQuery(
        CASE WHEN ${newAccountSource} THEN entry.account_generation_created_at END,
        binding.bound_at, binding.provider_account_key`
     : "activation.sequence IS NOT NULL, activation.sequence, binding.bound_at, binding.provider_account_key";
-  const sql = `WITH ${scopedEntries}${duplicateCandidates}eligible_ids AS MATERIALIZED (
-    SELECT DISTINCT entry.external_event_id
-      FROM provider_account_bindings AS binding
-      CROSS JOIN account_entries AS entry
-     WHERE entry.provider_account_key = binding.provider_account_key
-       AND ${endpoint === null ? "1 = 1" : "binding.provider_endpoint = ?"}${predicates.length ? " AND " + predicates.join(" AND ") : ""}${duplicateEligibility}
-  ), members AS MATERIALIZED (
+  const sql = `WITH ${scopedEntries}${duplicateCandidates}${eligible}members AS MATERIALIZED (
     SELECT entry.*, binding.external_account_id AS app_id, binding.provider_endpoint,
            ROW_NUMBER() OVER (
              PARTITION BY entry.external_event_id
               ORDER BY ${sourceOrder}
            ) AS source_rank
-      FROM eligible_ids AS eligible
-      JOIN account_entries AS entry ON entry.external_event_id = eligible.external_event_id
+      FROM ${members}
       JOIN provider_account_bindings AS binding ON binding.provider_account_key = entry.provider_account_key
       LEFT JOIN provider_account_activations AS activation ON activation.provider_account_key = binding.provider_account_key
-     WHERE ${endpoint === null ? "1 = 1" : "binding.provider_endpoint = ?"}
+     WHERE ${environment}
   ), ${matchMetrics}${amountMetrics}event_groups AS (
     -- Unactivated legacy bindings precede recorded generations. Generations
     -- activate once in append-only sequence order. A later source
@@ -566,9 +565,9 @@ function groupedQuery(
     LEFT JOIN conflict_payloads AS conflicts ON conflicts.external_event_id = selected.external_event_id
    ORDER BY selected.sort_at ${order === "asc" ? "ASC" : "DESC"} NULLS LAST, selected.external_event_id ${order === "asc" ? "ASC" : "DESC"}`;
   return { sql, parameters: [
-    ...(includeDuplicateVariants && endpoint !== null ? [endpoint] : []), ...(endpoint !== null ? [endpoint] : []), ...filterParameters,
-    ...(includeDuplicateVariants ? [...(endpoint !== null ? [endpoint] : []), ...filterParameters] : []),
-    ...(endpoint !== null ? [endpoint] : []), ...groupParameters, ...seek.parameters, limit,
+    ...(includeDuplicateVariants ? bindings : []),
+    ...filterSources.flatMap(() => [...bindings, ...filterParameters]),
+    ...bindings, ...groupParameters, ...seek.parameters, limit,
   ] };
 }
 

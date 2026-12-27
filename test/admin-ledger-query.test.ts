@@ -858,6 +858,32 @@ describe("administrator grouped ledger queries", () => {
     } finally { f.close(); }
   });
 
+  it("seeks filtered groups by provider ID without mixing unrelated accounts that share it", async t => {
+    const f = fixture();
+    try {
+      f.activate();
+      const original = f.entry({ id: "shared-number" });
+      migrateAccountQueries(f);
+      const store = new AlipayAccountStore(f.owner as AppDatabase, f.masterKey);
+      const other = await new AlipayAccountService({ store }).create({
+        name: "另一收款账号", enabled: false, environment: "PRODUCTION", app_id: "independent-app",
+        code_payload: "https://qr.alipay.com/other-test-account",
+      }, { actorId: "admin" });
+      assert.ok(other.provider_account_key);
+      const record = recorder(f.ledger, () => other.provider_account_key!, f.tick);
+      assert.equal(record({ id: "shared-number", amount: 7777 }).kind, "created");
+
+      const prepared = t.mock.method(f.connection, "prepare");
+      const page = readAdminLedgerPage(f.owner, { environment: null, alipayAccountId: "default" });
+      assert.deepEqual(page.items.map(row => row.ledger_entry_id), [original.ledgerEntryId]);
+      assert.equal(page.items[0]!.source_record_count, 1);
+      assert.equal(page.items[0]!.amount_cents, 1234);
+      const sql = prepared.mock.calls.at(-1)!.arguments[0];
+      const plan = f.connection.prepare("EXPLAIN QUERY PLAN " + sql).all("default", 21);
+      assert.ok(plan.some(row => String(row.detail).includes("ledger_entries_external_group_idx")));
+    } finally { f.close(); }
+  });
+
   it("paginates every association and amount sort with deterministic ties and null values last", () => {
     const sortBase = Date.now() + 3_600_000;
     const f = fixture(true, sortBase - 60_000);
