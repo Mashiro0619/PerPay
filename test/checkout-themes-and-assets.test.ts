@@ -987,6 +987,28 @@ describe("safe scoped custom CSS, calibrated QR foreground colors & Studio v2 to
     assert.match(combined, /\[data-checkout-page\] \.checkout-card \{ border-width: 2px; \}/);
   });
 
+  it("keeps quoted separators and nested selectors inside a scoped rule", () => {
+    const input = `
+      .dark .checkout-page [data-label="x,y"], :is(.card, .note) {
+        font-family: "A; B", sans-serif;
+        color: var(--primary, rgb(1, 2, 3));
+      }
+    `;
+    assert.deepEqual(sanitizeCheckoutCustomCss(input), {
+      ok: true,
+      css: '.dark [data-checkout-page] [data-label="x,y"], [data-checkout-page] :is(.card, .note) ' +
+        '{ font-family: "A; B", sans-serif; color: var(--primary, rgb(1, 2, 3)); }',
+    });
+    for (const bad of [
+      '.dark [data-checkout-page] /**/ ~ .note { color: red; }',
+      '.note, [data-qr-trigger] { color: red; }',
+      '.note, [data-payable-amount] { opacity: 0; }',
+      '.note { color: [red; font-family: "]"; }',
+    ]) {
+      assert.equal(sanitizeCheckoutCustomCss(bad).ok, false, bad);
+    }
+  });
+
   it("calibrates custom QR foreground colors to >= 8:1 contrast and stays 100% jsQR-scannable", () => {
     const payload = "https://qr.alipay.com/fkx19283746501928374650";
     for (const rawColor of ["#003a8c", "#10b981", "#facc15", "#ff7eb6", "#0f172a"]) {

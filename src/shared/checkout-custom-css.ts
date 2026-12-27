@@ -102,8 +102,7 @@ const PAYMENT_INTEGRITY_DISALLOWED_PROPS = new Set([
   "margin-right",
 ]);
 
-const PAYMENT_CRITICAL_SELECTOR_PATTERN =
-  /(?:data-payable-amount|data-checkout-amount|data-qr-image|data-qr-trigger|data-qr-dialog|checkout-qr-box|\bimg\b)/i;
+const AMOUNT_SELECTOR_PATTERN = /(?:data-payable-amount|data-checkout-amount)/i;
 const PAYMENT_DETAIL_SELECTOR_PATTERN =
   /(?:data-checkout-status|checkout-status-badge|data-countdown|checkout-adjustment-pill|checkout-breakdown|checkout-payment-instructions|checkout-instructions-(?:touch|desktop))/i;
 const QR_CRITICAL_SELECTOR_PATTERN =
@@ -137,173 +136,81 @@ export interface CustomCssSanitizeError {
 }
 
 function stripCssComments(input: string): string | null {
+  let start = 0;
   let out = "";
-  let i = 0;
-  let quote: string | null = null;
-  while (i < input.length) {
+  for (let i = 0; i < input.length; i += 1) {
     const ch = input[i]!;
-    if (quote) {
-      out += ch;
-      if (ch === quote) quote = null;
-      i += 1;
-      continue;
-    }
     if (ch === '"' || ch === "'") {
-      quote = ch;
-      out += ch;
-      i += 1;
-      continue;
-    }
-    if (ch === "/" && input[i + 1] === "*") {
+      // Escapes are forbidden globally, so only the next matching quote can close this string.
+      i = input.indexOf(ch, i + 1);
+      if (i === -1) return null;
+    } else if (ch === "/" && input[i + 1] === "*") {
       const end = input.indexOf("*/", i + 2);
       if (end === -1) return null;
-      // Replace comment with a single space so adjacent tokens can never fuse into `/*` or `url(`.
-      out += " ";
-      i = end + 2;
-      continue;
-    }
-    if (ch === "*" && input[i + 1] === "/") {
+      // Keep adjacent tokens separate even when the comment is empty.
+      out += input.slice(start, i) + " ";
+      start = end + 2;
+      i = end + 1;
+    } else if (ch === "*" && input[i + 1] === "/") {
       return null;
     }
-    out += ch;
-    i += 1;
   }
-  if (quote !== null) return null;
-  // Defense-in-depth: forbid any residual comment markers anywhere (including inside quotes).
-  if (out.includes("/*") || out.includes("*/")) return null;
-  return out;
+  out += input.slice(start);
+  // Residual comment markers, even inside quoted strings, are never allowed.
+  return out.includes("/*") || out.includes("*/") ? null : out;
 }
 
-function hasBalancedDelimiters(text: string, allowQuotesOnlyInBrackets: boolean): boolean {
-  let parenDepth = 0;
-  let bracketDepth = 0;
-  let quote: string | null = null;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i]!;
-    if (quote) {
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      if (allowQuotesOnlyInBrackets && bracketDepth === 0) return false;
-      quote = ch;
-      continue;
-    }
-    if (ch === "(") parenDepth += 1;
-    else if (ch === ")") {
-      parenDepth -= 1;
-      if (parenDepth < 0) return false;
-    } else if (ch === "[") bracketDepth += 1;
-    else if (ch === "]") {
-      bracketDepth -= 1;
-      if (bracketDepth < 0) return false;
-    }
-  }
-  return quote === null && parenDepth === 0 && bracketDepth === 0;
-}
-
-function splitTopLevelCommas(text: string): string[] | null {
+// Selectors can quote only inside attributes. A declaration ends at a top-level
+// semicolon even for a malformed bracket. Pass null to validate one value
+// without splitting it, including any square brackets.
+function scanCssList(text: string, separator: "," | ";" | null): string[] | "unbalanced" | "extra-paren" {
   const parts: string[] = [];
-  let current = "";
-  let parenDepth = 0;
-  let bracketDepth = 0;
-  let quote: string | null = null;
+  let start = 0;
+  let parens = 0;
+  let brackets = 0;
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]!;
-    if (quote) {
-      current += ch;
-      if (ch === quote) quote = null;
-      continue;
-    }
     if (ch === '"' || ch === "'") {
-      if (bracketDepth === 0) return null;
-      quote = ch;
-      current += ch;
-      continue;
-    }
-    if (ch === "(") parenDepth += 1;
-    else if (ch === ")") {
-      parenDepth -= 1;
-      if (parenDepth < 0) return null;
-    } else if (ch === "[") bracketDepth += 1;
-    else if (ch === "]") {
-      bracketDepth -= 1;
-      if (bracketDepth < 0) return null;
-    }
-    if (ch === "," && parenDepth === 0 && bracketDepth === 0) {
-      const trimmed = current.trim();
-      if (!trimmed) return null;
-      parts.push(trimmed);
-      current = "";
-    } else {
-      current += ch;
+      if (separator === "," && !brackets) return "unbalanced";
+      i = text.indexOf(ch, i + 1);
+      if (i === -1) return "unbalanced";
+    } else if (ch === "(") {
+      parens += 1;
+    } else if (ch === ")") {
+      parens -= 1;
+      if (parens < 0) return "extra-paren";
+    } else if (ch === "[" && separator !== ";") {
+      brackets += 1;
+    } else if (ch === "]" && separator !== ";") {
+      brackets -= 1;
+      if (brackets < 0) return "unbalanced";
+    } else if (ch === separator && !parens && !brackets) {
+      parts.push(text.slice(start, i).trim());
+      start = i + 1;
     }
   }
-  if (quote !== null || parenDepth !== 0 || bracketDepth !== 0) return null;
-  const trimmed = current.trim();
-  if (!trimmed) return null;
-  parts.push(trimmed);
+  if (parens || brackets) return "unbalanced";
+  if (separator !== null) parts.push(text.slice(start).trim());
   return parts;
 }
 
-function isValidRootSuffix(suffix: string): boolean {
-  if (!suffix) return true;
-  const trimmed = suffix.trimStart();
-  // Reject sibling combinators (`+` / `~`) escaping `[data-checkout-page]`.
-  if (trimmed.startsWith("+") || trimmed.startsWith("~")) return false;
-  return true;
-}
+const CHECKOUT_ROOT = "[data-checkout-page]";
+const ROOT_SELECTORS = [CHECKOUT_ROOT, ".checkout-page"];
 
 function scopeSingleSelector(rawSelector: string): string | null {
-  const sel = rawSelector.trim().replace(/\s+/g, " ");
-  if (!sel || sel.length > 200) return null;
-  if (!SAFE_SELECTOR_PATTERN.test(sel)) return null;
-  if (!hasBalancedDelimiters(sel, true)) return null;
-  if (
-    sel.includes("@") ||
-    sel.includes("{") ||
-    sel.includes("}") ||
-    sel.includes(";") ||
-    sel.includes("/*") ||
-    sel.includes("*/")
-  ) {
-    return null;
-  }
-  // Reject leading combinators that could escape or produce invalid selectors.
-  if (/^[>+~]/.test(sel) || /[>+~]$/.test(sel)) return null;
+  const sel = rawSelector.replace(/\s+/g, " ");
+  if (!sel || sel.length > 200 || !SAFE_SELECTOR_PATTERN.test(sel) || /[>+~]$/.test(sel)) return null;
+  if (sel === ":root" || sel === "body" || sel === "html") return CHECKOUT_ROOT;
+  if (sel === ".dark") return ".dark " + CHECKOUT_ROOT;
 
-  if (sel === ":root" || sel === "body" || sel === "html") {
-    return "[data-checkout-page]";
-  }
-  if (sel === ".dark") {
-    return ".dark [data-checkout-page]";
-  }
-  if (sel.startsWith(".dark ")) {
-    const rest = sel.slice(6).trim();
-    if (!rest || /^[>+~]/.test(rest)) return null;
-    if (rest.startsWith("[data-checkout-page]")) {
-      const suffix = rest.slice("[data-checkout-page]".length);
-      if (!isValidRootSuffix(suffix)) return null;
-      return `.dark ${rest}`;
-    }
-    if (rest.startsWith(".checkout-page")) {
-      const suffix = rest.slice(".checkout-page".length);
-      if (!isValidRootSuffix(suffix)) return null;
-      return `.dark [data-checkout-page]${suffix}`;
-    }
-    return `.dark [data-checkout-page] ${rest}`;
-  }
-  if (sel.startsWith("[data-checkout-page]")) {
-    const suffix = sel.slice("[data-checkout-page]".length);
-    if (!isValidRootSuffix(suffix)) return null;
-    return sel;
-  }
-  if (sel.startsWith(".checkout-page")) {
-    const suffix = sel.slice(".checkout-page".length);
-    if (!isValidRootSuffix(suffix)) return null;
-    return `[data-checkout-page]${suffix}`;
-  }
-  return `[data-checkout-page] ${sel}`;
+  const prefix = sel.startsWith(".dark ") ? ".dark " : "";
+  const rest = sel.slice(prefix.length);
+  if (/^[>+~]/.test(rest)) return null;
+  const root = ROOT_SELECTORS.find((selector) => rest.startsWith(selector));
+  if (!root) return prefix + CHECKOUT_ROOT + " " + rest;
+  const suffix = rest.slice(root.length);
+  // A sibling combinator immediately after the root could escape the checkout.
+  return /^\s*[+~]/.test(suffix) ? null : prefix + CHECKOUT_ROOT + suffix;
 }
 
 function parseDeclarations(
@@ -311,43 +218,17 @@ function parseDeclarations(
   selectors: readonly string[],
 ): { readonly ok: true; readonly decls: string[] } | CustomCssSanitizeError {
   const decls: string[] = [];
-  let current = "";
-  let parenDepth = 0;
-  let quote: string | null = null;
-  const rawItems: string[] = [];
-
-  for (let i = 0; i < body.length; i += 1) {
-    const ch = body[i]!;
-    if (quote) {
-      current += ch;
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      current += ch;
-      continue;
-    }
-    if (ch === "(") parenDepth += 1;
-    else if (ch === ")") parenDepth -= 1;
-    if (parenDepth < 0) {
-      return { ok: false, error: "CSS 属性值中存在多余的右括号。" };
-    }
-    if (ch === ";" && parenDepth === 0) {
-      if (current.trim()) rawItems.push(current.trim());
-      current = "";
-    } else {
-      current += ch;
-    }
+  const rawItems = scanCssList(body, ";");
+  if (rawItems === "extra-paren") {
+    return { ok: false, error: "CSS 属性值中存在多余的右括号。" };
   }
-  if (quote || parenDepth !== 0) {
+  if (rawItems === "unbalanced") {
     return { ok: false, error: "CSS 属性值引号或括号未闭合。" };
   }
-  if (current.trim()) rawItems.push(current.trim());
 
-  const targetsPaymentCritical = selectors.some((s) => PAYMENT_CRITICAL_SELECTOR_PATTERN.test(s));
-  const targetsPaymentDetails = selectors.some((s) => PAYMENT_DETAIL_SELECTOR_PATTERN.test(s));
   const targetsQrCritical = selectors.some((s) => QR_CRITICAL_SELECTOR_PATTERN.test(s));
+  const targetsPaymentCritical = targetsQrCritical || selectors.some((s) => AMOUNT_SELECTOR_PATTERN.test(s));
+  const targetsPaymentDetails = selectors.some((s) => PAYMENT_DETAIL_SELECTOR_PATTERN.test(s));
   if (targetsPaymentCritical && selectors.some((s) => PSEUDO_ELEMENT_PATTERN.test(s))) {
     return {
       ok: false,
@@ -356,6 +237,7 @@ function parseDeclarations(
   }
 
   for (const item of rawItems) {
+    if (!item) continue;
     const colonIndex = item.indexOf(":");
     if (colonIndex === -1) {
       return { ok: false, error: `无效的 CSS 声明：「${item.slice(0, 32)}」` };
@@ -375,16 +257,10 @@ function parseDeclarations(
         error: `不支持的 CSS 属性「${prop}」（仅允许安全视觉样式与 --checkout-* 变量）。`,
       };
     }
-    if (
-      FORBIDDEN_GLOBAL_PATTERN.test(val) ||
-      val.includes("{") ||
-      val.includes("}") ||
-      val.includes(">") ||
-      val.includes("<")
-    ) {
+    if (FORBIDDEN_GLOBAL_PATTERN.test(val) || /[{}<>]/.test(val)) {
       return { ok: false, error: `属性「${prop}」包含不允许的外部链接、!important 或表达式。` };
     }
-    if (!hasBalancedDelimiters(val, false)) {
+    if (!Array.isArray(scanCssList(val, null))) {
       return { ok: false, error: `属性「${prop}」括号或引号未闭合。` };
     }
     if (prop === "background-image" && !SAFE_BG_IMAGE_PATTERN.test(val)) {
@@ -399,51 +275,27 @@ function parseDeclarations(
         error: `出于扫码安全限制，二维码图像元素不支持修改「${prop}」属性。`,
       };
     }
-    if (targetsPaymentCritical) {
-      if (PAYMENT_INTEGRITY_DISALLOWED_PROPS.has(prop)) {
-        return {
-          ok: false,
-          error: `出于支付完整性限制，金额或二维码元素不支持修改「${prop}」属性。`,
-        };
-      }
-      if (prop === "color" && TRANSPARENT_COLOR_PATTERN.test(val)) {
-        return {
-          ok: false,
-          error: "出于支付完整性限制，禁止将应付金额颜色设为透明。",
-        };
-      }
+    const obscuresPayment = PAYMENT_INTEGRITY_DISALLOWED_PROPS.has(prop);
+    const transparent = prop === "color" && TRANSPARENT_COLOR_PATTERN.test(val);
+    if (targetsPaymentCritical && obscuresPayment) {
+      return {
+        ok: false,
+        error: `出于支付完整性限制，金额或二维码元素不支持修改「${prop}」属性。`,
+      };
+    }
+    if (targetsPaymentCritical && transparent) {
+      return { ok: false, error: "出于支付完整性限制，禁止将应付金额颜色设为透明。" };
     }
     if (val.length > 260) {
       return { ok: false, error: `属性「${prop}」取值过长。` };
     }
     // Existing sites may have saved these declarations before payment details became mandatory.
     // Drop them from the rendered CSS without invalidating the site's stored configuration.
-    if (targetsPaymentDetails && (
-      PAYMENT_INTEGRITY_DISALLOWED_PROPS.has(prop) ||
-      (prop === "color" && TRANSPARENT_COLOR_PATTERN.test(val))
-    )) continue;
+    if (targetsPaymentDetails && (obscuresPayment || transparent)) continue;
     decls.push(`${prop}: ${val};`);
   }
 
   return { ok: true, decls };
-}
-
-function findNextOpenBrace(css: string, from: number): number {
-  let quote: string | null = null;
-  for (let i = from; i < css.length; i += 1) {
-    const ch = css[i]!;
-    if (quote) {
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === "{") return i;
-    if (ch === "}") return -2;
-  }
-  return quote !== null ? -3 : -1;
 }
 
 function parseRuleList(
@@ -452,51 +304,31 @@ function parseRuleList(
   counter: { total: number },
 ): { readonly ok: true; readonly rules: string[] } | CustomCssSanitizeError {
   const rules: string[] = [];
-  let i = 0;
-  const len = css.length;
-
-  while (i < len) {
-    while (i < len && /\s/.test(css[i]!)) i += 1;
-    if (i >= len) break;
-
-    const openBrace = findNextOpenBrace(css, i);
-    if (openBrace === -2) {
-      return { ok: false, error: "存在多余的闭合大括号 }。" };
+  let start = 0;
+  let depth = 0;
+  let prelude = "";
+  for (let i = 0; i < css.length; i += 1) {
+    const ch = css[i]!;
+    if (ch === '"' || ch === "'") {
+      i = css.indexOf(ch, i + 1);
+      if (i === -1) return { ok: false, error: "CSS 选择器中存在未闭合的引号。" };
+      continue;
     }
-    if (openBrace === -3) {
-      return { ok: false, error: "CSS 选择器中存在未闭合的引号。" };
-    }
-    if (openBrace === -1) {
-      return { ok: false, error: "存在缺少大括号的 CSS 规则。" };
-    }
-    const prelude = css.slice(i, openBrace).trim();
-    if (!prelude) {
-      return { ok: false, error: "存在缺少选择器的 CSS 规则。" };
-    }
-
-    // Match closing brace respecting nesting depth & quotes
-    let depth = 1;
-    let cursor = openBrace + 1;
-    let quote: string | null = null;
-    while (cursor < len && depth > 0) {
-      const ch = css[cursor]!;
-      if (quote) {
-        if (ch === quote) quote = null;
-      } else if (ch === '"' || ch === "'") {
-        quote = ch;
-      } else if (ch === "{") {
-        depth += 1;
-      } else if (ch === "}") {
-        depth -= 1;
+    if (ch === "{") {
+      if (!depth) {
+        prelude = css.slice(start, i).trim();
+        if (!prelude) return { ok: false, error: "存在缺少选择器的 CSS 规则。" };
+        start = i + 1;
       }
-      cursor += 1;
+      depth += 1;
+      continue;
     }
-    if (depth !== 0 || quote) {
-      return { ok: false, error: "CSS 大括号或引号未正确闭合。" };
-    }
-
-    const inner = css.slice(openBrace + 1, cursor - 1).trim();
-    i = cursor;
+    if (ch !== "}") continue;
+    if (!depth) return { ok: false, error: "存在多余的闭合大括号 }。" };
+    depth -= 1;
+    if (depth) continue;
+    const inner = css.slice(start, i).trim();
+    start = i + 1;
 
     if (prelude.startsWith("@")) {
       if (!allowMedia || !SAFE_MEDIA_CONDITION_PATTERN.test(prelude)) {
@@ -513,8 +345,8 @@ function parseRuleList(
       continue;
     }
 
-    const selectors = splitTopLevelCommas(prelude);
-    if (!selectors || selectors.length === 0) {
+    const selectors = scanCssList(prelude, ",");
+    if (!Array.isArray(selectors) || selectors.includes("")) {
       return { ok: false, error: "CSS 选择器格式无效或括号/引号未闭合。" };
     }
     if (selectors.length > CHECKOUT_CUSTOM_CSS_MAX_SELECTORS_PER_RULE) {
@@ -545,15 +377,12 @@ function parseRuleList(
       rules.push(`${scopedSelectors.join(", ")} { ${parsedDecls.decls.join(" ")} }`);
     }
   }
-
+  if (depth) return { ok: false, error: "CSS 大括号或引号未正确闭合。" };
+  if (css.slice(start).trim()) return { ok: false, error: "存在缺少大括号的 CSS 规则。" };
   return { ok: true, rules };
 }
 
-/**
- * Strictly validates, allowlist-filters, and scopes merchant custom CSS so it can
- * safely execute inside the checkout's CSP-nonce `<style>` tag with zero XSS,
- * comment-resurrection bypass, scope-escape, or payment-integrity risk.
- */
+/** Validate and scope each rule before embedding it in the checkout stylesheet. */
 export function sanitizeCheckoutCustomCss(
   raw: string | null | undefined,
 ): CustomCssSanitizeResult | CustomCssSanitizeError {
