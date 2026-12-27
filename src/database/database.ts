@@ -236,8 +236,14 @@ export class AppDatabase {
       }
       startupLeaseHeartbeat.assertHealthy();
       initializeFreshRuntimeConfiguration(connection);
-      initializeRuntimeSecrets(connection);
-      assertDatabaseIntegrity(connection, "database integrity check failed");
+      initializeCheckoutKey(connection);
+      // Verify checkout history and the rest of the data on the same WAL snapshot.
+      connection.exec("BEGIN");
+      try {
+        assertIntegrityResult(inspectIntegrity(connection, "startup"), "database integrity check failed");
+      } finally {
+        if (connection.isTransaction) connection.exec("ROLLBACK");
+      }
       recordApplicationVersion(connection);
       startupLeaseHeartbeat.assertHealthy();
       await startupLeaseHeartbeat.stop(true);
@@ -759,8 +765,16 @@ function validateAppliedMigrationNames(rows: readonly AppliedMigration[]): void 
 function recordApplicationVersion(connection: DatabaseSync): void {
   const applied = connection.prepare("SELECT max(version) AS version FROM schema_migrations").get() as { version: bigint | null };
   const schemaVersion = Number(applied.version ?? 0n);
-  if (schemaVersion < DATABASE_COMPATIBILITY.minimum || schemaVersion > DATABASE_COMPATIBILITY.maximum) throw new Error(`database schema ${schemaVersion} is outside application ${APP_VERSION} compatibility ${DATABASE_COMPATIBILITY.minimum}-${DATABASE_COMPATIBILITY.maximum}`);
-  connection.prepare("INSERT INTO system_metadata(key, value, updated_at) VALUES ('last_started_version', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at").run(APP_VERSION);
+  if (schemaVersion < DATABASE_COMPATIBILITY.minimum || schemaVersion > DATABASE_COMPATIBILITY.maximum) {
+    throw new Error(`database schema ${schemaVersion} is outside application ${APP_VERSION} compatibility ` +
+      `${DATABASE_COMPATIBILITY.minimum}-${DATABASE_COMPATIBILITY.maximum}`);
+  }
+  const result = connection.prepare(`
+    INSERT INTO system_metadata(key, value, updated_at)
+    VALUES ('last_started_version', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).run(APP_VERSION);
+  assertChangedOnce(result.changes, "startup version");
 }
 
 /** Seed current defaults without changing immutable migration SQL or saved settings. */
@@ -769,8 +783,7 @@ function initializeFreshRuntimeConfiguration(connection: DatabaseSync): void {
   // retryable if initialization was interrupted after schema creation.
   if (connection.prepare("SELECT 1 FROM system_metadata WHERE key = 'last_started_version'").get()) return;
 
-  connection.exec("BEGIN IMMEDIATE");
-  try {
+  immediateTransaction(connection, () => {
     const untouched = connection.prepare(
       `SELECT 1 FROM runtime_configuration
         WHERE singleton_key = 1 AND revision = 0 AND payment_revision = 0
@@ -786,7 +799,7 @@ function initializeFreshRuntimeConfiguration(connection: DatabaseSync): void {
       // Bootstrap is not a user edit: keep revision zero. Drop and restore only
       // this guard in the same transaction, before the instance starts serving.
       connection.exec("DROP TRIGGER runtime_configuration_revision_guard");
-      connection.prepare(
+      const result = connection.prepare(
         `UPDATE runtime_configuration
             SET provider_scan_interval_milliseconds = ?,
                 provider_active_scan_interval_milliseconds = ?,
@@ -799,61 +812,46 @@ function initializeFreshRuntimeConfiguration(connection: DatabaseSync): void {
         PROVIDER_TIMING_DEFAULTS.activeScanIntervalSeconds * 1_000,
         PROVIDER_TIMING_DEFAULTS.maximumSuccessAgeSeconds * 1_000,
       );
+      assertChangedOnce(result.changes, "initial provider timings");
       connection.exec(guard.sql);
     }
-    connection.exec("COMMIT");
-  } catch (error) {
-    if (connection.isTransaction) connection.exec("ROLLBACK");
-    throw error;
-  }
+  });
 }
 
-function initializeRuntimeSecrets(connection: DatabaseSync): void {
-  if (!tableExists(connection, "checkout_token_keys")) return;
-  let keys = readCheckoutTokenKeys(connection);
-  if (keys.length > 0) {
-    assertCheckoutTokenKeySet(keys);
-    assertCheckoutTokenKeysMatchSessions(connection, keys);
-    return;
-  }
+function initializeCheckoutKey(connection: DatabaseSync): void {
+  if (connection.prepare("SELECT 1 FROM checkout_token_keys LIMIT 1").get()) return;
+  immediateTransaction(connection, () => {
+    const used = connection.prepare(`
+      SELECT 1 WHERE EXISTS (SELECT 1 FROM payment_orders) OR EXISTS (SELECT 1 FROM checkout_sessions)
+    `).get();
+    if (used) throw new Error("checkout token key is missing from a database that already contains orders");
 
-  if (!tableExists(connection, "payment_orders") || !tableExists(connection, "checkout_sessions")) {
-    return;
-  }
-  const state = connection
-    .prepare(
-      `SELECT
-         EXISTS(SELECT 1 FROM payment_orders) AS has_orders,
-         EXISTS(SELECT 1 FROM checkout_sessions) AS has_checkouts`,
-    )
-    .get() as { has_orders: bigint | number; has_checkouts: bigint | number };
-  if (Number(state.has_orders) !== 0 || Number(state.has_checkouts) !== 0) {
-    throw new Error("checkout token key is missing from a database that already contains orders");
-  }
-
-  connection.exec("BEGIN IMMEDIATE");
-  try {
     const result = connection.prepare(
       `INSERT INTO checkout_token_keys(key_version, key_material, activated_at, retired_at)
        VALUES (1, ?, CAST(unixepoch('subsec') * 1000 AS INTEGER), NULL)`,
     ).run(randomBytes(32));
-    if (Number(result.changes) !== 1) {
-      throw new Error("checkout token key was not initialized");
-    }
-    connection.exec("COMMIT");
-  } catch (error) {
-    if (connection.isTransaction) connection.exec("ROLLBACK");
-    throw error;
-  }
-  keys = readCheckoutTokenKeys(connection);
-  assertCheckoutTokenKeySet(keys);
-  assertCheckoutTokenKeysMatchSessions(connection, keys);
+    if (Number(result.changes) !== 1) throw new Error("checkout token key was not initialized");
+  });
 }
 
 export function inspectDatabaseIntegrity(
   connection: DatabaseSync,
   options: { readonly allowRecoverableAdminAccess?: boolean | undefined } = {},
 ): DatabaseIntegrity {
+  return inspectIntegrity(connection, "report", options.allowRecoverableAdminAccess);
+}
+
+type IntegrityMode = "startup" | "report";
+
+function inspectIntegrity(
+  connection: DatabaseSync,
+  mode: IntegrityMode,
+  allowRecoverableAdminAccess?: boolean,
+): DatabaseIntegrity {
+  // Startup has already verified the current schema. Report checkout key
+  // failures directly before aggregating other findings, as operators need
+  // to distinguish lost keys from damaged sessions.
+  if (mode === "startup") assertCheckoutTokens(connection);
   let stage: IntegrityStage = "quick_check";
   let quickCheck = "not_checked";
   let foreignKeyViolations = -1;
@@ -868,12 +866,12 @@ export function inspectDatabaseIntegrity(
     stage = "access_settings";
     if (tableExists(connection, "schema_migrations") &&
         connection.prepare("SELECT 1 FROM schema_migrations WHERE version >= 32 LIMIT 1").get()) {
-      inspectAdminAccess(connection, options.allowRecoverableAdminAccess);
+      inspectAdminAccess(connection, allowRecoverableAdminAccess);
     }
     stage = "domain";
     const domainCount = countDomainViolations(connection);
     stage = "cryptographic";
-    domainViolations = domainCount + countCryptographicDomainViolations(connection);
+    domainViolations = domainCount + countCryptographicDomainViolations(connection, mode);
     stage = "schema";
     const schema = validateSchema(connection, { propagateExecutionErrors: true }) ? "ok" : "invalid";
     return {
@@ -904,7 +902,10 @@ export function assertDatabaseIntegrity(
   failurePrefix: string,
   options: { readonly allowRecoverableAdminAccess?: boolean | undefined } = {},
 ): void {
-  const integrity = inspectDatabaseIntegrity(connection, options);
+  assertIntegrityResult(inspectDatabaseIntegrity(connection, options), failurePrefix);
+}
+
+function assertIntegrityResult(integrity: DatabaseIntegrity, failurePrefix: string): void {
   if (integrity.failure) {
     const recoveryHint =
       integrity.failure.stage === "access_settings"
@@ -2428,15 +2429,15 @@ function migrationSchemaCatalog(connection: DatabaseSync): string {
   return JSON.stringify(rows);
 }
 
-function countCryptographicDomainViolations(connection: DatabaseSync): number {
+function countCryptographicDomainViolations(connection: DatabaseSync, mode: IntegrityMode): number {
   return inspectAuditContexts(connection) +
-    countOrderCryptographicDomainViolations(connection) +
+    countOrderCryptographicDomainViolations(connection, mode) +
     countLedgerCryptographicDomainViolations(connection) +
     countReconciliationCryptographicDomainViolations(connection) +
     countWebhookCryptographicDomainViolations(connection);
 }
 
-function countOrderCryptographicDomainViolations(connection: DatabaseSync): number {
+function countOrderCryptographicDomainViolations(connection: DatabaseSync, mode: IntegrityMode): number {
   if (
     !tableExists(connection, "collection_profiles") ||
     !tableExists(connection, "checkout_sessions") ||
@@ -2520,13 +2521,13 @@ function countOrderCryptographicDomainViolations(connection: DatabaseSync): numb
     }
   }
 
-  try {
-    const keys = readCheckoutTokenKeys(connection);
-    assertCheckoutTokenKeySet(keys);
-    assertCheckoutTokenKeysMatchSessions(connection, keys);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ERR_SQLITE_ERROR") throw error;
-    violations += 1;
+  if (mode !== "startup") {
+    try {
+      assertCheckoutTokens(connection);
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ERR_SQLITE_ERROR") throw error;
+      violations++;
+    }
   }
   return violations;
 }
@@ -3214,71 +3215,43 @@ interface CheckoutTokenKeyRow {
   readonly retired_at: bigint | number | null;
 }
 
-function readCheckoutTokenKeys(connection: DatabaseSync): CheckoutTokenKeyRow[] {
-  return connection.prepare(
+function assertCheckoutTokens(connection: DatabaseSync): void {
+  const keys = connection.prepare(
     `SELECT key_version, key_material, activated_at, retired_at
        FROM checkout_token_keys
       ORDER BY key_version`,
   ).all() as unknown as CheckoutTokenKeyRow[];
-}
 
-function assertCheckoutTokenKeySet(keys: readonly CheckoutTokenKeyRow[]): void {
-  let activeKeys = 0;
+  // Versions are contiguous from one. A missing retirement is valid only
+  // for the final key, and earlier lifetimes must not overlap.
+  let previousRetirement: number | null = 0;
   for (const [index, key] of keys.entries()) {
-    const version = Number(key.key_version);
-    const activatedAt = Number(key.activated_at);
-    const retiredAt = key.retired_at === null ? null : Number(key.retired_at);
+    const activated = Number(key.activated_at);
+    const retired = key.retired_at === null ? null : Number(key.retired_at);
     if (
-      version !== index + 1 ||
-      !(key.key_material instanceof Uint8Array) ||
-      key.key_material.byteLength !== 32 ||
-      !Number.isSafeInteger(activatedAt) ||
-      activatedAt < 0 ||
-      (retiredAt !== null &&
-        (!Number.isSafeInteger(retiredAt) || retiredAt < activatedAt))
+      Number(key.key_version) !== index + 1 ||
+      !(key.key_material instanceof Uint8Array) || key.key_material.byteLength !== 32 ||
+      !Number.isSafeInteger(activated) || previousRetirement === null || activated < previousRetirement ||
+      (retired !== null && (!Number.isSafeInteger(retired) || retired < activated))
     ) {
       throw new Error("checkout token key history is invalid");
     }
-    if (retiredAt === null) activeKeys += 1;
-    const previous = keys[index - 1];
-    if (previous !== undefined) {
-      const previousRetiredAt = previous.retired_at === null ? null : Number(previous.retired_at);
-      if (previousRetiredAt === null || previousRetiredAt > activatedAt) {
-        throw new Error("checkout token key history is invalid");
-      }
-    }
+    previousRetirement = retired;
   }
-  if (activeKeys !== 1 || keys.at(-1)?.retired_at !== null) {
-    throw new Error("checkout token key history has no unique active key");
-  }
-}
+  if (previousRetirement !== null) throw new Error("checkout token key history has no unique active key");
 
-function assertCheckoutTokenKeysMatchSessions(
-  connection: DatabaseSync,
-  keys: readonly CheckoutTokenKeyRow[],
-): void {
-  if (!tableExists(connection, "checkout_sessions")) return;
-  const keyByVersion = new Map(
-    keys.map((key) => [Number(key.key_version), key.key_material] as const),
-  );
-  for (const row of connection
-    .prepare("SELECT checkout_id, token_digest, token_key_version FROM checkout_sessions")
-    .iterate() as Iterable<{
-      checkout_id: string;
-      token_digest: string;
-      token_key_version: bigint | number;
-    }>) {
-    let digest: string;
+  const sessions = connection.prepare("SELECT checkout_id, token_digest, token_key_version FROM checkout_sessions");
+  for (const row of sessions.iterate()) {
+    const key = keys[Number(row.token_key_version) - 1];
     try {
-      const key = keyByVersion.get(Number(row.token_key_version));
-      if (key === undefined) throw new Error("checkout token key version is missing");
-      digest = digestCheckoutToken(deriveCheckoutToken(key, row.checkout_id));
+      if (key && typeof row.checkout_id === "string" &&
+          digestCheckoutToken(deriveCheckoutToken(key.key_material, row.checkout_id)) === row.token_digest) {
+        continue;
+      }
     } catch {
-      throw new Error("checkout token key history does not match persisted checkout sessions");
+      // Invalid stored checkout IDs and mismatched digests have the same recovery path.
     }
-    if (digest !== row.token_digest) {
-      throw new Error("checkout token key history does not match persisted checkout sessions");
-    }
+    throw new Error("checkout token key history does not match persisted checkout sessions");
   }
 }
 

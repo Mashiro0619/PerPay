@@ -109,6 +109,32 @@ describe("provider timing defaults", () => {
     });
   });
 
+  it("retries first-start defaults when the timing update is silently skipped", async t => {
+    await withDatabasePath(async path => {
+      baselineDatabase(path);
+      const prepare = DatabaseSync.prototype.prepare;
+      const hook = t.mock.method(DatabaseSync.prototype, "prepare", function(this: DatabaseSync, sql: string) {
+        if (/UPDATE runtime_configuration\s+SET provider_scan_interval_milliseconds/u.test(sql)) {
+          this.exec(`CREATE TEMP TRIGGER skip_defaults BEFORE UPDATE ON main.runtime_configuration
+            BEGIN SELECT RAISE(IGNORE); END`);
+        }
+        return prepare.call(this, sql);
+      });
+      try {
+        await assert.rejects(async () => (await AppDatabase.open(path)).close(), /initial provider timings changed 0 rows/);
+      } finally {
+        hook.mock.restore();
+      }
+      const retry = await AppDatabase.open(path);
+      try {
+        assert.deepEqual(retry.read(timings), initialTimings);
+        assert.equal(retry.integrityCheck().ok, true);
+      } finally {
+        retry.close();
+      }
+    });
+  });
+
   it("preserves a previously started v1.1.0 installation's old defaults and migration checksums", async () => {
     await withDatabasePath(async (databasePath) => {
       const legacy = createV1Database(databasePath, { schemaVersion: 52, lastStartedVersion: "1.1.0" });
