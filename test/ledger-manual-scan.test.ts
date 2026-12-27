@@ -261,6 +261,12 @@ describe("administrator manual ledger scan", () => {
       assert.ok(persistedSchedule !== null && persistedSchedule.cooldownUntil > now);
       assert.ok((gate.read()?.protectedUntil ?? 0) > now);
 
+      const previous = gate.read();
+      database.write(db => db.exec("CREATE TEMP TRIGGER skip_gate BEFORE UPDATE ON ledger_scan_gate BEGIN SELECT RAISE(IGNORE); END"));
+      assert.throws(() => gate.write({ completedAt: now, protectedUntil: 0, continuation: false }), /ledger scan schedule/);
+      assert.deepEqual(gate.read(), previous);
+      database.write(db => db.exec("DROP TRIGGER skip_gate"));
+
       // Push durable cooldown hours ahead to simulate days of IP outage
       database.write((connection) => {
         connection.prepare(

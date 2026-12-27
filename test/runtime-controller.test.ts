@@ -10,6 +10,8 @@ import {
   type ProviderSettings,
 } from "../src/settings/model.ts";
 import { LedgerIngestScheduler } from "../src/ledger/scheduler.ts";
+import { LedgerStore } from "../src/ledger/store.ts";
+import { createSiteFixture } from "./site-fixture.ts";
 import { ReconciliationScheduler } from "../src/reconciliation/scheduler.ts";
 import { WebhookScheduler } from "../src/notifications/scheduler.ts";
 import { SiteWebhookProcessor } from "../src/notifications/site-processor.ts";
@@ -88,16 +90,17 @@ describe("runtime settings controller", () => {
     t.mock.method(WebhookScheduler.prototype, "start", async () => ({
       reason: "startup", processed: 0, acknowledged: 0, failed: 0, pending: false,
     }));
-    const database = { read: (operation: (db: unknown) => unknown) => operation({ prepare: () => ({ get: () => undefined }) }),
-      write: (operation: (db: unknown) => unknown) => operation({ prepare: () => ({ run() {} }) }) };
+    const fixture = createSiteFixture();
+    t.after(fixture.close);
+    const ledgerStore = new LedgerStore(fixture.owner);
+    ledgerStore.bindProviderIdentity({
+      providerAccountKey: "primary", providerKind: "alipay",
+      endpoint: provider.endpoint, externalAccountId: provider.appId,
+    }, 1);
     const runtime = new RuntimeController({
-      database: database as never, clock: () => now, orders: { initialize() {} } as never,
+      database: fixture.owner as never, clock: () => now, orders: { initialize() {} } as never,
       sites: {} as never, accounts: () => accounts,
-      ledger: {
-        activeProviderIdentity: () => ({ providerAccountKey: "primary", activatedAt: 1 }),
-        providerIdentity: () => ({ providerAccountKey: "primary", boundAt: 1 }),
-        providerIdentityHistory: () => [{ providerAccountKey: "primary", activatedAt: 1 }],
-      } as never,
+      ledger: ledgerStore,
       reconciliation: {
         pendingLedgerPage: () => ({ ledgerEntryIds: failReconciliation ? ["failed-entry"] : [], nextCursor: null, hasMore: false }),
         reconcileEntry: () => { throw new Error("reconciliation failed"); },
@@ -120,6 +123,9 @@ describe("runtime settings controller", () => {
       assert.deepEqual(logs.filter(log => log.event === "ledger_scan_finished").map(log => log.status), ["COMPLETED", "FAILED", "COMPLETED"]);
       assert.equal(wakeReconciliation, 5);
       assert.equal(runtime.ledgerHealth().lastSuccessAt, now);
+      const gate = fixture.connection.prepare("SELECT * FROM ledger_scan_gate WHERE provider_account_key = 'primary'").get();
+      assert.equal(gate?.completed_at, BigInt(now));
+      assert.equal(gate?.protected_until, 0n);
       failReconciliation = true; await reconciliation.triggerSweep("scheduled");
       failReconciliation = false; await reconciliation.triggerSweep("scheduled");
       await reconciliation.triggerSweep("scheduled");
