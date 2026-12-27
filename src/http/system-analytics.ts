@@ -17,7 +17,6 @@ export async function warmSystemAnalyticsIndexes(database: AppDatabase): Promise
 }
 
 export const ANALYTICS_RANGES = [7, 30, 90] as const;
-export type AnalyticsRange = (typeof ANALYTICS_RANGES)[number];
 
 const DAY_MILLISECONDS = 86_400_000;
 const CHINA_OFFSET_MILLISECONDS = 8 * 60 * 60 * 1000;

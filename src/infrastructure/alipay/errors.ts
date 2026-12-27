@@ -120,10 +120,6 @@ function copyResponseHeaders(headers: V3Headers | undefined): V3Headers | null {
   }
 }
 
-export function isAlipayProviderError(error: unknown): error is AlipayProviderError {
-  return error instanceof AlipayProviderError;
-}
-
 export function classifyTransportError(error: unknown): AlipayProviderError {
   if (error instanceof AlipayProviderError) return error;
 

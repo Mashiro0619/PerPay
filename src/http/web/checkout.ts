@@ -48,16 +48,6 @@ export interface CheckoutPageInput {
   readonly cspNonce?: string;
 }
 
-export type CheckoutVisualState =
-  | "UNPAID"
-  | "CONFIRMED"
-  | "DISPUTED"
-  | "CLOSED"
-  | "EXPIRED"
-  | "NOT_FOUND"
-  | "RATE_LIMITED"
-  | "UNAVAILABLE";
-
 export function checkoutApiPath(checkoutToken: string): string {
   if (checkoutToken.length === 0 || checkoutToken.length > 512) {
     throw new TypeError("checkout token length is invalid");

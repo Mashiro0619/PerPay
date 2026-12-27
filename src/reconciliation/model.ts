@@ -34,18 +34,12 @@ export const financialDecisionRequestSchema = z
   })
   .strict();
 
-export type FinancialDecisionRequest = z.infer<typeof financialDecisionRequestSchema>;
-
 export const linkedFinancialDecisionRequestSchema = financialDecisionRequestSchema
   .extend({
     order_id: financialOperationIdSchema,
     ledger_entry_id: financialOperationIdSchema,
   })
   .strict();
-
-export type LinkedFinancialDecisionRequest = z.infer<
-  typeof linkedFinancialDecisionRequestSchema
->;
 
 // Missing, null and blank manual notes are the same canonical absence. Nonempty
 // notes retain the existing length, control-character and trimming rules.

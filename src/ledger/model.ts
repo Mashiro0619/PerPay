@@ -483,10 +483,6 @@ export function normalizeProviderIdentity(input: ProviderIdentityInput): Provide
   };
 }
 
-export function providerIdentityFingerprint(input: ProviderIdentityInput): string {
-  return normalizeProviderIdentity(input).identityFingerprint;
-}
-
 const FIRST_LEDGER_SECOND = Date.UTC(2000, 0, 1) - 8 * 3_600_000;
 
 function windowBounds(window: LedgerWindow): readonly [number, number] {

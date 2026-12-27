@@ -21,7 +21,6 @@ export const MAX_WEBHOOK_BATCH_ITEMS = 50;
 
 const uuidV4Pattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const fingerprintPattern = /^[0-9a-f]{64}$/;
 const controlCharacterPattern = /\p{Cc}/u;
 
 export type WebhookTargetFormat = "NATIVE_JSON_V2" | "EPAY_V1" | "EPAY_V2";
@@ -131,8 +130,6 @@ export const webhookReplayRequestSchema = z
   })
   .strict();
 
-export type WebhookReplayRequest = z.infer<typeof webhookReplayRequestSchema>;
-
 export const webhookRetryRequestSchema = z.object({}).strict();
 
 export const webhookBatchRetryRequestSchema = z
@@ -141,8 +138,6 @@ export const webhookBatchRetryRequestSchema = z
   })
   .strict();
 
-export type WebhookBatchRetryRequest = z.infer<typeof webhookBatchRetryRequestSchema>;
-
 export const webhookBatchRedeliverRequestSchema = z
   .object({
     operation_id: z.string().regex(uuidV4Pattern),
@@ -150,8 +145,6 @@ export const webhookBatchRedeliverRequestSchema = z
     delivery_ids: z.array(z.string().regex(uuidV4Pattern)).min(1).max(MAX_WEBHOOK_BATCH_ITEMS),
   })
   .strict();
-
-export type WebhookBatchRedeliverRequest = z.infer<typeof webhookBatchRedeliverRequestSchema>;
 
 export interface WebhookBatchRetryItemResult {
   readonly deliveryId: string;
@@ -500,10 +493,6 @@ export function webhookRetryDelayMilliseconds(input: {
     .readUInt32BE(0) / 0xffffffff;
   const jittered = Math.floor(unjittered * (0.8 + entropy * 0.4));
   return Math.max(1, Math.min(input.maximumMilliseconds, jittered));
-}
-
-export function isCanonicalFingerprint(value: string): boolean {
-  return fingerprintPattern.test(value);
 }
 
 const httpTokenPattern = /^[!#$%&'*+\-.^_`|~0-9a-z]+$/;

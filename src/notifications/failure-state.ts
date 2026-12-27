@@ -44,13 +44,3 @@ export function endedNotificationFailureSql(includeInactiveOrigin = false): stri
   ${includeInactiveOrigin ? `OR ${TARGET_ORIGIN_INACTIVE}` : ""}
   OR ${REVOKED_PAYMENT_CONFIRMATION} OR ${HAS_SUCCESSOR})`;
 }
-
-export const ACTIONABLE_NOTIFICATION_FAILURE = actionableNotificationFailureSql(false);
-
-export const ENDED_NOTIFICATION_FAILURE = endedNotificationFailureSql(false);
-
-export const ACTIVE_NOTIFICATION_FAILURE = `(${ACTIONABLE_NOTIFICATION_FAILURE} AND NOT EXISTS (
-  SELECT 1 FROM admin_work_item_states AS reminder
-   WHERE reminder.kind = 'NOTIFICATION_FAILURE' AND reminder.item_id = delivery.delivery_id
-     AND reminder.ignored = 1
-))`;

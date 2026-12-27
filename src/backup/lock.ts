@@ -13,7 +13,6 @@ import {
   validateFileLockClock,
   type FileLockInspection,
   type FileLockRecord,
-  type FileLockStatus,
 } from "../infrastructure/storage/file-lock.ts";
 
 const LABEL = "backup lock";
@@ -29,7 +28,6 @@ export const BACKUP_CYCLE_TIMEOUT_MILLISECONDS = 6 * 60 * 60 * 1_000;
 export const BACKUP_LOCK_STALE_MILLISECONDS = FILE_LOCK_STALE_MILLISECONDS;
 
 export type BackupLockRecord = FileLockRecord;
-export type BackupLockStatus = FileLockStatus;
 export type BackupLockInspection = FileLockInspection;
 
 export interface BackupLock {
