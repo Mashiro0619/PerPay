@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { constants, createHash, createPrivateKey, createPublicKey, KeyObject, sign, timingSafeEqual, verify } from "node:crypto";
 
-export type EpayProtocol = "epay_v1" | "epay_v2";
+import type { EpayProtocol } from "./model.ts";
+export type { EpayProtocol };
 export type EpayParameters = Readonly<Record<string, string>>;
 export type EpaySignable = Readonly<Record<string, unknown>>;
 export type EpayKey = string | KeyObject;
@@ -29,7 +30,6 @@ export const EPAY_CREATE_PARAMETERS = Object.freeze([
   "channel_id", "auth_code", "sub_openid", "sub_appid", "biz_content",
 ]);
 
-const EPAY_CALLBACK_URL_FIELDS: ReadonlySet<string> = new Set(["notify_url", "return_url"]);
 const EPAY_CALLBACK_RESERVED_FIELDS: ReadonlySet<string> = new Set([
   ...EPAY_NOTIFICATION_FIELDS,
   "notify_url", "return_url", "sitename", "sub_appid", "sub_openid",
@@ -80,15 +80,14 @@ function isMirroredV1OrderQuery(query: EpayParameters, form: EpayParameters): bo
 
 function decodeFields(source: string, options?: ParseEpayParametersOptions): Record<string, string> {
   const parameters = Object.create(null) as Record<string, string>;
+  // Form order is arbitrary. Defer the out_trade_no check until all fields are available.
+  const callback = options?.allowCallbackUrlAmpersand ? { deferOutTradeNoMatch: true } : undefined;
   for (const pair of source.split("&")) {
     if (!pair) continue;
     const separator = pair.indexOf("=");
     const key = decodeComponent(separator < 0 ? pair : pair.slice(0, separator));
     const value = decodeComponent(separator < 0 ? "" : pair.slice(separator + 1));
-    validateField(key, value, {
-      allowCallbackUrlAmpersand: Boolean(options?.allowCallbackUrlAmpersand),
-      allowOutTradeNoInReturnUrl: true,
-    });
+    validateField(key, value, callback);
     if (Object.hasOwn(parameters, key)) throw new EpayProtocolError("invalid_parameters", "参数名不能重复。");
     parameters[key] = value;
   }
@@ -100,36 +99,23 @@ function decodeComponent(value: string): string {
   catch { throw new EpayProtocolError("invalid_parameters", "表单包含无效编码。"); }
 }
 
-function validateField(
-  key: string,
-  value: string,
-  options?: { allowCallbackUrlAmpersand?: boolean; allowOutTradeNoInReturnUrl?: boolean; matchingOutTradeNo?: string },
-): void {
-  if (!key || /[\[\]&=\x00-\x20\x7f]/.test(key) || !key.isWellFormed() || !value.isWellFormed()) {
+type CallbackRules = AppendEpayParametersOptions & { deferOutTradeNoMatch?: boolean };
+
+function validateField(key: string, value: string, callback?: CallbackRules): void {
+  const hasSeparator = value.includes("&");
+  if (!key || /[\[\]&=\x00-\x20\x7f]/.test(key) || !key.isWellFormed() || !value.isWellFormed() ||
+      (hasSeparator && (!callback || (key !== "return_url" && key !== "notify_url")))) {
     throw new EpayProtocolError("invalid_parameters", "参数包含数组、非法参数名或不支持的 & 字符。");
   }
-  if (!value.includes("&")) return;
-  if (options?.allowCallbackUrlAmpersand && EPAY_CALLBACK_URL_FIELDS.has(key)) {
-    validateCallbackUrlTarget(value, {
-      ...(key === "return_url" && options.matchingOutTradeNo !== undefined ? { allowMatchingOutTradeNo: options.matchingOutTradeNo } : {}),
-      ...(key === "return_url" && options.allowOutTradeNoInReturnUrl && options.matchingOutTradeNo === undefined ? { deferOutTradeNoMatch: true } : {}),
-    });
-    return;
-  }
-  throw new EpayProtocolError("invalid_parameters", "参数包含数组、非法参数名或不支持的 & 字符。");
+  if (hasSeparator) validateCallbackUrlTarget(value, key === "return_url" ? callback : undefined);
 }
 
 function validateCallbackUrlTarget(
   target: string,
-  options?: AppendEpayParametersOptions & { deferOutTradeNoMatch?: boolean },
+  options?: CallbackRules,
 ): { url: URL; existing: EpayParameters } {
-  if (target !== target.trim() || /\p{Cc}/u.test(target)) {
-    throw new EpayProtocolError("invalid_return_url", "回调地址格式无效。");
-  }
-  let url: URL;
-  try { url = new URL(target); }
-  catch { throw new EpayProtocolError("invalid_return_url", "回调地址格式无效。"); }
-  if (url.protocol !== "https:" && url.protocol !== "http:") {
+  const url = target === target.trim() && !/\p{Cc}/u.test(target) ? URL.parse(target) : null;
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) {
     throw new EpayProtocolError("invalid_return_url", "回调地址格式无效。");
   }
   if (target.includes("#") || url.hash) {
@@ -142,7 +128,7 @@ function validateCallbackUrlTarget(
   }
   if (queryIndex >= 0) {
     const rawQuery = target.slice(queryIndex + 1);
-    if (!rawQuery || rawQuery.split("&").some(pair => !pair)) {
+    if (!rawQuery || rawQuery.startsWith("&") || rawQuery.endsWith("&") || rawQuery.includes("&&")) {
       throw new EpayProtocolError("invalid_parameters", "回调地址查询参数格式无效。");
     }
   }
@@ -150,24 +136,28 @@ function validateCallbackUrlTarget(
   for (const name of Object.keys(existing)) {
     // PHP decodes dots as underscores in $_GET, changing the signed parameter name.
     if (name.includes(".")) throw new EpayProtocolError("invalid_return_url", "回调地址参数名不能包含点号，PHP 接收端会改变该名称。");
-    if (EPAY_CALLBACK_RESERVED_FIELDS.has(name)) {
-      if (name === "out_trade_no" && (
-        options?.deferOutTradeNoMatch ||
-        (options?.allowMatchingOutTradeNo !== undefined && existing[name] === options.allowMatchingOutTradeNo)
-      )) {
-        continue;
-      }
-      throw new EpayProtocolError("invalid_return_url", "返回地址已有易支付保留参数。");
-    }
+    if (!EPAY_CALLBACK_RESERVED_FIELDS.has(name)) continue;
+    if (name === "out_trade_no" &&
+        (options?.deferOutTradeNoMatch || existing[name] === options?.allowMatchingOutTradeNo)) continue;
+    throw new EpayProtocolError("invalid_return_url", "返回地址已有易支付保留参数。");
   }
   return { url, existing };
+}
+
+function signingKeys(parameters: EpaySignable): string[] {
+  const keys = Object.keys(parameters);
+  if (keys.every(key => /^[\x00-\x7f]*$/.test(key))) return keys.sort();
+  // PHP sorts by UTF-8 bytes. Encode each name once, including supplementary characters.
+  return keys.map(key => ({ key, bytes: Buffer.from(key) }))
+    .sort((a, b) => Buffer.compare(a.bytes, b.bytes))
+    .map(entry => entry.key);
 }
 
 /** PHP SDK skips arrays and trim-empty scalars, while preserving the original non-empty value. */
 export function epaySigningContent(parameters: EpaySignable, protocol: EpayProtocol = "epay_v2"): string {
   const entries: string[] = [];
-  const matchingOutTradeNo = typeof parameters.out_trade_no === "string" ? parameters.out_trade_no : undefined;
-  for (const key of Object.keys(parameters).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))) {
+  const callback = typeof parameters.out_trade_no === "string" ? { allowMatchingOutTradeNo: parameters.out_trade_no } : {};
+  for (const key of signingKeys(parameters)) {
     const value = parameters[key];
     if (key === "sign" || key === "sign_type" || value === null || value === undefined || typeof value === "object") continue;
     if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
@@ -176,10 +166,7 @@ export function epaySigningContent(parameters: EpaySignable, protocol: EpayProto
     if (typeof value === "number" && !Number.isFinite(value)) throw new EpayProtocolError("invalid_parameters", "签名参数包含无效数字。");
     const text = typeof value === "boolean" ? (value ? "1" : "") : String(value);
     if (protocol === "epay_v1" ? text === "" : PHP_EMPTY.test(text)) continue;
-    validateField(key, text, {
-      allowCallbackUrlAmpersand: true,
-      ...(matchingOutTradeNo !== undefined ? { matchingOutTradeNo } : {}),
-    });
+    validateField(key, text, callback);
     entries.push(`${key}=${text}`);
   }
   return entries.join("&");
@@ -242,6 +229,8 @@ export function assertEpayTimestamp(parameters: EpaySignable, nowMilliseconds = 
 export function epayMoneyToCents(value: string): number {
   if (!/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(value)) throw new EpayProtocolError("invalid_money", "金额须为最多两位小数的元字符串。");
   const [whole = "", fraction = ""] = value.split(".");
+  // MAX_SAFE_INTEGER cents has only 14 whole yuan digits. Bound the BigInt conversion.
+  if (whole.length > 14) throw new EpayProtocolError("invalid_money", "金额超出支持范围。");
   const cents = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, "0"));
   if (cents < 1n || cents > BigInt(Number.MAX_SAFE_INTEGER)) throw new EpayProtocolError("invalid_money", "金额超出支持范围。");
   return Number(cents);
@@ -253,6 +242,7 @@ export function moneyFromCents(cents: number): string {
 }
 
 export function truncateEpayName(value: string): string {
+  if (value.length <= 127 && Buffer.byteLength(value) <= 127) return value;
   let result = "";
   let bytes = 0;
   for (const character of value) {

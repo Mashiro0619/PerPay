@@ -32,6 +32,13 @@ test("V1 and V2 keep their PHP SDK empty-value rules and preserve zero", () => {
   assert.equal(verifyEpayV1({ ...fields, zero: "1", sign: expected }, "secret"), false);
 });
 
+test("EasyPay sorts signed names by UTF-8 bytes including supplementary characters", () => {
+  const fields = { "\u{10000}": "a", "\uE000": "b", "中文": "c", "10": "d", "2": "e" };
+  for (const version of ["epay_v1", "epay_v2"] as const) {
+    assert.equal(epaySigningContent(fields, version), "10=d&2=e&中文=c&\uE000=b&\u{10000}=a");
+  }
+});
+
 test("V2 signs scalar response fields including code zero while excluding list arrays", () => {
   const fields = { code: 0, msg: "success", data: [{ money: "1.00" }], timestamp: String(now / 1000) };
   const signature = signEpayV2(fields, keys.privateKey);
