@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { AppDatabase } from "../database/database.ts";
 import { normalizeIpAddress } from "../infrastructure/network/ip-policy.ts";
 import { csvCell } from "../http/order-csv.ts";
+import { cursorFingerprint, decodeCursorParts, encodeCursorParts } from "../http/list-cursor.ts";
 import { ACTIVITY_RETENTION_DAYS, ACTIVITY_RETENTION_MILLISECONDS, type ActivityCaptureStatus } from "./activity.ts";
 import { SENSITIVE_AUDIT_FIELD } from "./context.ts";
 import { createdDateRange, CreatedDateError } from "../shared/created-dates.ts";
@@ -115,20 +116,18 @@ export function readAuditPageQuery(values: URLSearchParams): AuditPageQuery {
   return { filters, limit, cursor: cursor === undefined ? null : decodeCursor(cursor, filters, limit) };
 }
 function queryFingerprint(filters: AuditFilters, limit: number): string {
-  return createHash("sha256").update(JSON.stringify([FILTER_KEYS.map(key => filters[key] ?? null), limit])).digest("hex");
+  return cursorFingerprint([FILTER_KEYS.map(key => filters[key] ?? null), limit]);
 }
 function encodeCursor(cursor: AuditCursor, filters: AuditFilters, limit: number): string {
-  return Buffer.from(JSON.stringify([CURSOR_PREFIX, queryFingerprint(filters, limit), cursor.snapshot.core_sequence,
-    cursor.snapshot.activity_sequence, cursor.snapshot.captured_at, cursor.position.occurredAt,
-    cursor.position.source, cursor.position.sequence])).toString("base64url");
+  return encodeCursorParts([
+    CURSOR_PREFIX, queryFingerprint(filters, limit),
+    cursor.snapshot.core_sequence, cursor.snapshot.activity_sequence, cursor.snapshot.captured_at,
+    cursor.position.occurredAt, cursor.position.source, cursor.position.sequence,
+  ]);
 }
 function decodeCursor(value: string, filters: AuditFilters, limit: number): AuditCursor {
   const invalid = () => new ListQueryError("分页信息无效或不属于当前筛选，请返回第一页");
-  if (!/^[A-Za-z0-9_-]{1,2048}$/.test(value)) throw invalid();
-  const bytes = Buffer.from(value, "base64url");
-  if (bytes.toString("base64url") !== value) throw invalid();
-  let parts: unknown;
-  try { parts = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); } catch { throw invalid(); }
+  const parts = decodeCursorParts(value, 2048, invalid);
   if (!Array.isArray(parts) || parts.length !== 8 || parts[0] !== CURSOR_PREFIX || parts[1] !== queryFingerprint(filters, limit) ||
     ![2, 3, 4, 5, 7].every(index => Number.isSafeInteger(parts[index]) && parts[index] >= 0) ||
     parts[4] > 8_640_000_000_000_000 || parts[5] > 8_640_000_000_000_000 ||

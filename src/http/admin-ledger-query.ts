@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { cursorFingerprint, decodeCursorParts, encodeCursorParts } from "./list-cursor.ts";
 import type { AppDatabase } from "../database/database.ts";
 import {
   ADMIN_LEDGER_SORT_FIELDS, type AdminLedgerAssociationStatus, type AdminLedgerCursor,
@@ -131,7 +131,7 @@ function fingerprint(query: AdminLedgerPageQuery, legacy = false): string {
   ];
   if (!legacy) values.push(query.associationStatus ?? null, query.hasReversals ?? null, query.associatedFrom ?? null, query.associatedTo ?? null);
   if (query.alipayAccountId !== undefined) values.push(query.alipayAccountId);
-  return createHash("sha256").update(JSON.stringify(values)).digest("hex");
+  return cursorFingerprint(values);
 }
 
 function legacyQuery(query: AdminLedgerPageQuery): boolean {
@@ -141,19 +141,15 @@ function legacyQuery(query: AdminLedgerPageQuery): boolean {
 
 export function encodeAdminLedgerCursor(position: AdminLedgerCursor | null, query: AdminLedgerPageQuery): string | null {
   const legacy = legacyQuery(query);
-  return position ? Buffer.from(JSON.stringify([
+  return position ? encodeCursorParts([
     legacy ? CURSOR_PREFIX : EXTENDED_CURSOR_PREFIX, fingerprint(query, legacy),
     "sort_value" in position ? position.sort_value : position.occurred_at_ms, position.external_event_id,
-  ]), "utf8").toString("base64url") : null;
+  ]) : null;
 }
 
 function decodeAdminLedgerCursor(value: string, query: AdminLedgerPageQuery): AdminLedgerCursor {
   const invalid = () => new ListQueryError("翻页信息无效或与当前筛选不符，请返回第一页重新查询");
-  if (!/^[A-Za-z0-9_-]{1,4096}$/.test(value)) throw invalid();
-  const bytes = Buffer.from(value, "base64url");
-  if (bytes.toString("base64url") !== value) throw invalid();
-  let parts: unknown;
-  try { parts = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); } catch { throw invalid(); }
+  const parts = decodeCursorParts(value, 4096, invalid);
   if (!Array.isArray(parts) || parts.length !== 4) throw invalid();
   const legacy = parts[0] === CURSOR_PREFIX;
   if ((legacy ? !legacyQuery(query) : parts[0] !== EXTENDED_CURSOR_PREFIX) || parts[1] !== fingerprint(query, legacy) ||

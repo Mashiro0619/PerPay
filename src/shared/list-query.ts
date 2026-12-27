@@ -26,14 +26,10 @@ export type DeliverySort = (typeof DELIVERY_SORT_FIELDS)[number];
 export class ListQueryError extends Error {}
 export function normalizeKeyword(value: string): string {
   const q = value.trim();
-  if (
-    Array.from(q).length > 100 ||
-    q.includes("\0") ||
-    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(
-      q,
-    )
-  )
+  // At most two UTF-16 code units per Unicode scalar.
+  if (q.length > 200 || !q.isWellFormed() || q.includes("\0") || (q.length > 100 && Array.from(q).length > 100)) {
     throw new ListQueryError("关键词须为不超过 100 个字符的普通文本");
+  }
   return q;
 }
 export function normalizeListQuery<S extends string>(
