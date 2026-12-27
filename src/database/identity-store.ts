@@ -3,7 +3,7 @@ import { API_NONCE_PATTERN } from "../security/api-signature.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "./database.ts";
-import { statementFor } from "./statement.ts";
+import { assertChangedOnce, statementFor } from "./statement.ts";
 import { currentAuditContext, serializeAuditContext, type AuditContextInput } from "../audit/context.ts";
 
 const MAX_AUDIT_DETAILS_BYTES = 8 * 1024;
@@ -277,9 +277,10 @@ export class IdentityTransaction extends IdentityReadTransaction {
     if (!Number.isSafeInteger(nextArrival)) {
       throw new RangeError("anonymous password budget time is outside the safe integer range");
     }
-    this.connection.prepare(
+    const { changes } = this.connection.prepare(
       "UPDATE anonymous_password_budget SET theoretical_arrival_at = ?, updated_at = ? WHERE singleton_key = 1",
     ).run(nextArrival, effectiveNow);
+    assertChangedOnce(changes, "anonymous password budget update");
     return undefined;
   }
 
@@ -292,7 +293,7 @@ export class IdentityTransaction extends IdentityReadTransaction {
       return false;
     }
 
-    this.connection
+    const { changes } = this.connection
       .prepare(
         `INSERT INTO admin_identity(
            singleton_key, username, password_hash, session_generation,
@@ -300,6 +301,7 @@ export class IdentityTransaction extends IdentityReadTransaction {
          ) VALUES (1, ?, ?, 1, ?, ?, ?)`,
       )
       .run(ADMIN_USERNAME, passwordHash, now, now, now);
+    assertChangedOnce(changes, "administrator setup");
     return true;
   }
 
@@ -360,7 +362,7 @@ export class IdentityTransaction extends IdentityReadTransaction {
     readonly userAgent: string | null;
     readonly sourceAddress: string | null;
   }): void {
-    this.connection
+    const { changes } = this.connection
       .prepare(
         `INSERT INTO admin_sessions(
            session_id, token_digest, csrf_digest, generation, created_at,
@@ -379,6 +381,7 @@ export class IdentityTransaction extends IdentityReadTransaction {
         input.userAgent,
         input.sourceAddress,
       );
+    assertChangedOnce(changes, "session creation");
   }
 
   touchSession(sessionId: string, now: number): void {
@@ -441,11 +444,12 @@ export class IdentityTransaction extends IdentityReadTransaction {
     const identity = this.adminIdentity();
     if (!identity) throw new Error("administrator identity has not been initialized");
     const nextGeneration = identity.sessionGeneration + 1;
-    this.connection
+    const { changes } = this.connection
       .prepare(
         "UPDATE admin_identity SET session_generation = ?, updated_at = ? WHERE singleton_key = 1",
       )
       .run(nextGeneration, input.now);
+    assertChangedOnce(changes, "session generation");
     const result = this.connection
       .prepare(
         `UPDATE admin_sessions
@@ -464,7 +468,7 @@ export class IdentityTransaction extends IdentityReadTransaction {
     const windowStartedAt = inWindow ? existing.windowStartedAt : now;
     const delay = authFailureDelay(failureCount);
     const blockedUntil = now + delay;
-    this.connection
+    const { changes } = this.connection
       .prepare(
         `INSERT INTO admin_auth_limits(
            source_hash, window_started_at, failure_count, blocked_until, updated_at
@@ -476,6 +480,7 @@ export class IdentityTransaction extends IdentityReadTransaction {
            updated_at = excluded.updated_at`,
       )
       .run(sourceHash, windowStartedAt, failureCount, blockedUntil, now);
+    assertChangedOnce(changes, "authentication failure record");
     return { failureCount, blockedUntil, windowStartedAt };
   }
 
@@ -498,11 +503,12 @@ export class IdentityTransaction extends IdentityReadTransaction {
       return undefined;
     }
     const blockedUntil = now + authFailureDelay(remaining);
-    this.connection.prepare(
+    const { changes } = this.connection.prepare(
       `UPDATE admin_auth_limits
           SET window_started_at = ?, failure_count = ?, blocked_until = ?, updated_at = ?
         WHERE source_hash = ?`,
     ).run(now, remaining, blockedUntil, now, sourceHash);
+    assertChangedOnce(changes, "authentication failure reset");
     return { failureCount: remaining, blockedUntil, windowStartedAt: now };
   }
 

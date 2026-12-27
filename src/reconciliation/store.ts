@@ -14,7 +14,7 @@ import { normalizeListQuery, MATCH_SORT_FIELDS, EXCEPTION_SORT_FIELDS, type Matc
 import { listKeyset, listSearch } from "../database/list-query.ts";
 import { randomUUID } from "node:crypto";
 import { enqueueFirstDelivery } from "../notifications/live-target.ts";
-import { readByKey, statementFor } from "../database/statement.ts";
+import { assertChangedOnce, readByKey, statementFor } from "../database/statement.ts";
 import { auditOrderSnapshot } from "../audit/context.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -2407,10 +2407,6 @@ function parseObject(value: string, label: string): Readonly<Record<string, unkn
     throw new Error(`${label} is invalid`);
   }
   return Object.freeze(parsed as Record<string, unknown>);
-}
-
-function assertChangedOnce(changes: bigint | number, action: string): void {
-  if (Number(changes) !== 1) throw new Error(`${action} changed ${String(changes)} rows`);
 }
 
 function nullableSafeInteger(value: bigint | number | null, label: string): number | null {

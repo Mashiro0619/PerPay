@@ -230,6 +230,32 @@ describe("IdentityService", () => {
     }
   });
 
+  it("does not report login or global revocation when the required write is skipped", async () => {
+    const test = await fixture();
+    try {
+      const execute = (sql: string) => test.database.write(db => db.exec(sql));
+      const audits = () => test.identity.store.read(tx => tx.auditEvents());
+      const before = audits();
+      execute("CREATE TEMP TRIGGER skip_insert BEFORE INSERT ON admin_sessions BEGIN SELECT RAISE(IGNORE); END");
+      await assert.rejects(test.identity.login(adminPassword), /session creation changed 0 rows/);
+      assert.deepEqual(audits(), before);
+      execute("DROP TRIGGER skip_insert");
+
+      const login = await test.identity.login(adminPassword);
+      const current = test.identity.authenticate(login.sessionToken)!;
+      const loggedIn = audits();
+      execute("CREATE TEMP TRIGGER skip_generation BEFORE UPDATE OF session_generation ON admin_identity BEGIN SELECT RAISE(IGNORE); END");
+      assert.throws(() => test.identity.revokeAllSessions(current), /session generation changed 0 rows/);
+      assert.deepEqual(audits(), loggedIn);
+      assert.ok(test.identity.verifyCsrf(current, login.csrfToken));
+      execute("DROP TRIGGER skip_generation");
+      assert.equal(test.identity.revokeAllSessions(current), 1);
+      assert.equal(test.identity.authenticate(login.sessionToken), undefined);
+    } finally {
+      test.close();
+    }
+  });
+
   it("creates an opaque session, enforces CSRF, idle expiry, and logout revocation", async () => {
     const test = await fixture();
     try {

@@ -9,6 +9,7 @@ import { insertEpayOrder, readEpayOrder } from "../epay/store.ts";
 import type { EpayOrderCreation } from "../epay/order.ts";
 import { assertSiteCanCreate, SiteError } from "../sites/store.ts";
 import { normalizeListQuery, isDefaultQuery, ORDER_SORT_FIELDS, type ListQuery, type OrderSort } from "../shared/list-query.ts";
+import { assertChangedOnce } from "./statement.ts";
 import { listKeyset, listSearch, listCreatedDates } from "./list-query.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -2163,10 +2164,6 @@ function readOrderClock(connection: DatabaseSync): number {
   const now = storedOrderTime(connection);
   if (now === undefined) throw new Error("order clock is not initialized");
   return toSafeInteger(now, "logical order time");
-}
-
-function assertChangedOnce(changes: bigint | number, action: string): void {
-  if (Number(changes) !== 1) throw new Error(`${action} changed ${String(changes)} rows`);
 }
 
 function nullableSafeInteger(value: bigint | number | null, label: string): number | null {

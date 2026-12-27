@@ -22,3 +22,7 @@ export function readByKey<Row, Value>(sql: string, map: (row: Row) => Value) {
     return row ? map(row) : null;
   };
 }
+
+export function assertChangedOnce(changes: bigint | number, action: string): void {
+  if (Number(changes) !== 1) throw new Error(`${action} changed ${String(changes)} rows`);
+}
