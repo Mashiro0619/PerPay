@@ -33,6 +33,7 @@ import {
   OrderPolicyCard,
 } from "@/features/sites/site-policy-fields";
 import { useOperationKey } from "@/lib/idempotency";
+import { siteDefaultsQuery } from "@/lib/site-api";
 import { siteBasePath } from "@/lib/scope";
 
 const SITE_CLIENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/;
@@ -65,10 +66,7 @@ export function SiteCreatePage() {
   const { allowNextNavigation } = useDraftNavigation();
   const getOpKey = useOperationKey();
 
-  const defaultsQuery = useQuery({
-    queryKey: ["site-defaults"],
-    queryFn: ({ signal }) => result(api.getSiteDefaults({ signal })),
-  });
+  const defaultsQuery = useQuery(siteDefaultsQuery);
   const accountsQuery = useQuery({
     queryKey: accountsKey,
     queryFn: ({ signal }) => result(api.listAlipayAccounts({ signal })),

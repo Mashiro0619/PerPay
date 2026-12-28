@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { waitFor } from "@testing-library/react";
-import { api, ApiError, csvResult, invalidateSessionRequests, queryClient, readCsrfToken, result } from "../src/api/client";
+import { api, ApiError, confirmRevision, csvResult, invalidateSessionRequests, queryClient, readCsrfToken, result } from "../src/api/client";
 import { client } from "../src/api/generated/client.gen";
 import { apiError, json } from "./fixtures";
 import { deleteCheckoutAsset, uploadCheckoutAsset } from "../src/lib/checkout-asset-upload";
@@ -93,6 +93,37 @@ describe("administrator API boundary", () => {
     invalidateSessionRequests(); finish("old result");
     await rejected;
     expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  it("protects acknowledged revisions from delayed reads and never recreates cleared data", async () => {
+    const key = ["site", "delayed"];
+    const old = { data: { revision: 3 } };
+    const saved = { data: { revision: 4 } };
+    const get = Promise.withResolvers<typeof old>();
+    queryClient.setQueryData(key, old);
+    try {
+      const abort = vi.fn();
+      const delayed = queryClient.fetchQuery({
+        queryKey: key,
+        queryFn: ({ signal }) => {
+          signal.addEventListener("abort", abort);
+          return get.promise;
+        },
+        staleTime: 0,
+      });
+      confirmRevision(key, saved);
+      expect(abort).toHaveBeenCalledOnce();
+      get.resolve(old);
+      await expect(delayed).resolves.toEqual(saved);
+      expect(queryClient.getQueryData(key)).toEqual(saved);
+      confirmRevision(key, old);
+      expect(queryClient.getQueryData(key)).toEqual(saved);
+      queryClient.removeQueries({ queryKey: key });
+      confirmRevision(key, saved);
+      expect(queryClient.getQueryState(key)).toBeUndefined();
+    } finally {
+      queryClient.removeQueries({ queryKey: key });
+    }
   });
 
   it("localizes server errors without dropping diagnostics", () => {

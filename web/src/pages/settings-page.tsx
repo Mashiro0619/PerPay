@@ -19,9 +19,11 @@ import { cn } from "cn";
 import {
   api,
   ApiError,
+  confirmRevision,
   isAccessLostError,
   queryClient,
   result,
+  type AdminAccessEnvelope,
   type AdminLoginSession,
   type AdvancedSettings,
   type BackupSettings,
@@ -63,6 +65,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
+import { saveSiteDefaults, siteDefaultsQuery } from "@/lib/site-api";
 import { useRevisionDraft } from "@/hooks/use-revision-draft";
 import { useDraftNavigation } from "@/context/drafts";
 import { settingsKey, statusKey, useWorkspace } from "@/context/workspace";
@@ -198,17 +201,12 @@ const accessKey = ["admin-access"] as const;
 const pollKey = ["collection-policy"] as const;
 
 function syncRuntimeSettingsCaches({ data }: RuntimeSettingsEnvelope) {
-  // A PUT confirms all three views. Don't recreate evicted entries or regress a newer read.
-  for (const [queryKey, update] of [
-    [settingsKey, data],
-    [pollKey, data.collection_policy],
-    [accessKey, { ...data.admin_access, revision: data.revision }],
-  ] as const) {
-    const current = queryClient.getQueryData<{ data: { revision: number } }>(queryKey)?.data;
-    if (!current || current.revision > update.revision) continue;
-    void queryClient.cancelQueries({ queryKey, exact: true });
-    queryClient.setQueryData(queryKey, { data: { ...current, ...update } });
-  }
+  confirmRevision(settingsKey, { data });
+  confirmRevision(pollKey, { data: data.collection_policy });
+  const access = queryClient.getQueryData<AdminAccessEnvelope>(accessKey);
+  if (access) confirmRevision(accessKey, {
+    data: { ...access.data, ...data.admin_access, revision: data.revision },
+  });
   // Only the access endpoint reports the request's current IP.
   void queryClient.invalidateQueries({ queryKey: accessKey });
 }
@@ -1298,10 +1296,7 @@ function PollingAndDefaultsSection({
     queryKey: pollKey,
     queryFn: ({ signal }) => result(api.getCollectionPolicy({ signal })),
   });
-  const defaultsQuery = useQuery({
-    queryKey: ["site-defaults"],
-    queryFn: ({ signal }) => result(api.getSiteDefaults({ signal })),
-  });
+  const defaultsQuery = useQuery(siteDefaultsQuery);
 
   const pollData = isAccessLostError(pollQuery.error) ? undefined : pollQuery.data?.data;
   const defaultsData = defaultsQuery.data?.data;
@@ -1349,14 +1344,9 @@ function PollingAndDefaultsSection({
         const bodyPolicy = appearanceOnly
           ? { ...policy.state.base, display: policy.state.draft.display }
           : policy.state.draft;
-        const res = await result(
-          api.updateSiteDefaults({
-            body: { revision: policy.state.revision, policy: bodyPolicy },
-          }),
-        );
-        queryClient.setQueryData(["site-defaults"], res);
+        const savedPolicy = await saveSiteDefaults(policy.state.revision, bodyPolicy);
         const submitted = policy.state.draft;
-        policy.sync(res.data, (current, saved) => {
+        policy.sync(savedPolicy, (current, saved) => {
           if (!appearanceOnly) return current === submitted ? saved : current;
           return current.display === submitted.display ? { ...current, display: saved.display } : current;
         });

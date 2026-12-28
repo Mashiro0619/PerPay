@@ -11,7 +11,7 @@ import {
   UploadIcon,
 } from "lucide-react";
 import { cn } from "cn";
-import { api, ApiError, queryClient, refreshOperationalData, result, type AlipayAccount, type AlipayAccountEnvelope } from "@/api/client";
+import { api, ApiError, confirmRevision, queryClient, refreshOperationalData, result, type AlipayAccount, type AlipayAccountEnvelope } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyText } from "@/components/copy-text";
 import { DetailPageHeader, MobileBackLink, SettingsSectionRow } from "@/components/detail-layout";
@@ -211,10 +211,10 @@ function AccountEditor({ accountId }: { accountId: string }) {
   }, [account?.revision]);
 
   const applyAccount = (updated: AlipayAccount, previousRevision?: number) => {
-    queryClient.setQueryData(["alipay-account", updated.id], { data: updated });
-    if (updated.id === accountId) {
+    const current = confirmRevision(["alipay-account", updated.id], { data: updated });
+    if (current && updated.id === accountId) {
       if (previousRevision !== undefined && isDirtyRef.current) syncKeys(updated, previousRevision);
-      else syncFromAccount(updated);
+      else syncFromAccount(current.data);
     }
     void invalidateAccountQueries();
   };

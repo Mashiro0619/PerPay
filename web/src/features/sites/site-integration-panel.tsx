@@ -10,7 +10,7 @@ import {
   PencilIcon,
   RefreshCwIcon,
 } from "lucide-react";
-import { api, queryClient, result, type Site } from "@/api/client";
+import { api, confirmRevision, result, type Site } from "@/api/client";
 import {
   exportSiteIntegration,
   getSiteEpay,
@@ -419,7 +419,7 @@ export function SiteIntegrationPanel({
           rotateTarget.revision,
           controller.signal,
         );
-        queryClient.setQueryData(siteEpayKey(site.client_id), rotated.configuration);
+        confirmRevision(siteEpayKey(site.client_id), rotated.configuration);
         showRotated({
           title: isInitial ? rotateTarget.label : `新的${rotateTarget.label}`,
           secret: rotated.secret,
@@ -458,7 +458,7 @@ export function SiteIntegrationPanel({
         },
         controller.signal,
       );
-      queryClient.setQueryData(siteEpayKey(site.client_id), updated);
+      confirmRevision(siteEpayKey(site.client_id), updated);
       toast.add({ title: "协议开关已保存", type: "success" });
     } catch (err) {
       toast.add({

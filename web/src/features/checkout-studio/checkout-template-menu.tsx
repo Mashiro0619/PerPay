@@ -10,7 +10,8 @@ import {
   Trash2Icon,
   RotateCcwIcon,
 } from "lucide-react";
-import { api, queryClient, result } from "@/api/client";
+import { queryClient } from "@/api/client";
+import { saveSiteDefaults, siteDefaultsQuery } from "@/lib/site-api";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -165,11 +166,7 @@ export function CheckoutTemplateMenu({
   const copy = MODAL_COPY[kind];
   const saveDefaults = kind === "save-defaults";
   const usesDefaults = saveDefaults || kind === "apply-defaults";
-  const defaultsQuery = useQuery({
-    queryKey: ["site-defaults"],
-    enabled: open && usesDefaults,
-    queryFn: ({ signal }) => result(api.getSiteDefaults({ signal })),
-  });
+  const defaultsQuery = useQuery({ ...siteDefaultsQuery, enabled: open && usesDefaults });
   const defaults = defaultsQuery.data?.data;
   const selected = otherSites.find((s) => s.client_id === sourceSiteId) ?? otherSites[0];
   const raw = kind === "copy-site" ? selected?.configuration.policy.display : defaults?.policy.display;
@@ -244,14 +241,11 @@ export function CheckoutTemplateMenu({
     if (!defaults) return;
     setSavingDefaults(true);
     try {
-      const res = await result(api.updateSiteDefaults({
-        body: { revision: defaults.revision, policy: { ...defaults.policy, display } },
-      }));
-      queryClient.setQueryData(["site-defaults"], res);
+      await saveSiteDefaults(defaults.revision, { ...defaults.policy, display });
       toast.add({ title: "已保存为新站点默认外观", type: "success" });
       closeModal();
     } catch (err) {
-      void queryClient.invalidateQueries({ queryKey: ["site-defaults"] });
+      void queryClient.invalidateQueries({ queryKey: siteDefaultsQuery.queryKey });
       toast.add({
         title: "保存默认模板失败",
         description: err instanceof Error ? err.message : undefined,

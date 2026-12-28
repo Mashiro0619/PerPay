@@ -1,5 +1,7 @@
+import { queryOptions } from "@tanstack/react-query";
 import {
   api,
+  confirmRevision,
   csvResult,
   result,
   type AdminCloseOrderRequest,
@@ -14,8 +16,20 @@ import {
   type ManualSettlementRequest,
   type WebhookBatchRedeliverRequest,
   type WebhookRedeliveryRequest,
+  type SitePolicy,
   type WorkItemTarget,
 } from "@/api/client";
+
+export const siteDefaultsQuery = queryOptions({
+  queryKey: ["site-defaults"],
+  queryFn: ({ signal }) => result(api.getSiteDefaults({ signal })),
+});
+
+export async function saveSiteDefaults(revision: number, policy: SitePolicy) {
+  const saved = await result(api.updateSiteDefaults({ body: { revision, policy } }));
+  confirmRevision(siteDefaultsQuery.queryKey, saved);
+  return saved.data;
+}
 
 export type OrdersQueryParams = NonNullable<ListAdministratorOrdersData["query"]>;
 

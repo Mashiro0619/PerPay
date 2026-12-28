@@ -252,6 +252,22 @@ export const queryClient = new QueryClient({
   },
 });
 
+type Versioned = { revision: number };
+type RevisionEntry = Versioned | { data: Versioned };
+
+function revisionOf(entry: RevisionEntry) {
+  return "data" in entry ? entry.data.revision : entry.revision;
+}
+
+/** A write may finish after another read, a permission loss, or a session change. */
+export function confirmRevision<T extends RevisionEntry>(queryKey: readonly string[], saved: T): T | undefined {
+  const entry = queryClient.getQueryState<T>(queryKey);
+  if (!entry?.data || revisionOf(entry.data) > revisionOf(saved)) return entry?.data;
+  if (entry.fetchStatus !== "idle") void queryClient.cancelQueries({ queryKey, exact: true });
+  queryClient.setQueryData(queryKey, saved);
+  return saved;
+}
+
 export async function refreshOperationalData({ includeStatus = true }: { includeStatus?: boolean } = {}): Promise<void> {
   const preserved = new Set([
     "session",

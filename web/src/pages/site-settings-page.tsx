@@ -6,6 +6,7 @@ import { Trash2Icon } from "lucide-react";
 import {
   api,
   ApiError,
+  confirmRevision,
   queryClient,
   result,
   type AlipayAccountListEnvelope,
@@ -193,10 +194,7 @@ function SiteSettingsEditor({
   async function publishSite(updated: Site, previousRevision?: number) {
     if (updated.client_id !== clientId) return;
     if (previousRevision !== undefined) editor.advanceRevision(previousRevision, updated.revision);
-    // Do not recreate a cleared cache entry or supersede a newer read after leaving the page.
-    queryClient.setQueryData<SiteEnvelope>(["site", clientId], (current) =>
-      current && current.data.revision <= updated.revision ? { data: updated } : undefined,
-    );
+    confirmRevision(["site", clientId], { data: updated });
     await invalidateSiteConsumers();
   }
 
