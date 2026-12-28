@@ -88,11 +88,15 @@ export function cursorPagination(
 
 type PreviousPages = Pick<CursorPaginationProps, "hasPrev" | "pageNumber" | "onPrev" | "onFirst" | "loading">;
 
-function PageButtons({ page }: { page: CursorPaginationProps | PreviousPages }) {
+export function PageButtons({ page, compact = false }: {
+  page: CursorPaginationProps | PreviousPages;
+  compact?: boolean;
+}) {
+  const buttonClass = compact ? undefined : "max-w-full flex-1 sm:flex-none";
   const canAdvance = "onNext" in page;
   return (
-    <div className="flex flex-wrap items-center gap-2 sm:gap-1.5">
-      {page.onFirst && (!canAdvance || page.pageNumber > 2) && (
+    <div className={compact ? "flex items-center gap-1.5" : "flex flex-wrap items-center gap-2 sm:gap-1.5"}>
+      {!compact && page.onFirst && (!canAdvance || page.pageNumber > 2) && (
         <Button
           type="button"
           variant="outline"
@@ -108,7 +112,7 @@ function PageButtons({ page }: { page: CursorPaginationProps | PreviousPages }) 
         type="button"
         variant="outline"
         size="sm"
-        className="max-w-full flex-1 sm:flex-none"
+        className={buttonClass}
         disabled={!page.hasPrev || page.loading}
         onClick={page.onPrev}
       >
@@ -120,7 +124,7 @@ function PageButtons({ page }: { page: CursorPaginationProps | PreviousPages }) 
           type="button"
           variant="outline"
           size="sm"
-          className="max-w-full flex-1 sm:flex-none"
+          className={buttonClass}
           disabled={!page.hasNext || page.loading}
           onClick={page.onNext}
         >
