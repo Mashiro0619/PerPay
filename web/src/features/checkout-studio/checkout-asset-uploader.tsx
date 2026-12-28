@@ -138,8 +138,8 @@ export function CheckoutAssetUploader({
 
   return (
     <div className="flex flex-col gap-2.5 rounded-lg border border-border/80 bg-card/60 p-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex flex-col gap-2 @min-[16rem]/inspector:flex-row @min-[16rem]/inspector:items-center @min-[16rem]/inspector:justify-between">
+        <div className="flex min-w-0 items-center gap-2.5 @max-[16rem]/inspector:flex-wrap">
           <div
             className={cn(
               "flex shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-muted/40",
@@ -172,7 +172,7 @@ export function CheckoutAssetUploader({
             </div>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           <Input
             ref={inputRef}
             id={`${idPrefix}-file`}
@@ -243,9 +243,9 @@ export function CheckoutAssetUploader({
       </ConfirmDialog>
 
       {kind === "banner" && bannerHeight && onBannerHeightChange && (
-        <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
           <span className="text-xs text-muted-foreground">横幅高度</span>
-          <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+          <div className="inline-flex max-w-full flex-wrap rounded-md border border-border bg-muted/40 p-0.5">
             {CHECKOUT_BANNER_HEIGHTS.map((h) => (
               <Button
                 key={h}

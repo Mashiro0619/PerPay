@@ -467,9 +467,9 @@ function InlineChoiceRow<T extends string>(props: {
   onChange: (next: T) => void;
 }) {
   return (
-    <div className={cn("flex items-center justify-between gap-2", props.className)}>
+    <div className={cn("flex flex-wrap items-center justify-between gap-2", props.className)}>
       <span className="text-xs text-muted-foreground">{props.label}</span>
-      <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+      <div className="inline-flex max-w-full flex-wrap rounded-md border border-border bg-muted/40 p-0.5">
         {props.options.map((option) => (
           <Button
             key={option}
@@ -624,10 +624,8 @@ function PreviewStateButtons(props: {
   return (
     <div
       className={cn(
-        "admin-scroll-fade inline-flex max-w-full border border-border bg-muted/40 p-0.5",
-        isHeader
-          ? "flex-nowrap items-center overflow-x-auto rounded-lg"
-          : "flex-wrap rounded-md",
+        "inline-flex max-w-full flex-wrap items-center gap-y-0.5 border border-border bg-muted/40 p-0.5",
+        isHeader ? "rounded-lg" : "rounded-md",
       )}
     >
       {PREVIEW_STATES.map((item) => {
@@ -644,7 +642,7 @@ function PreviewStateButtons(props: {
               "h-6 shrink-0",
               isHeader
                 ? cn(
-                    "rounded-md px-2 text-[11px] font-medium transition-colors",
+                    "rounded-md px-2 text-[11px] font-medium transition-colors @max-[15rem]/studio-header:px-[8px]",
                     segmentedButtonCls(active),
                   )
                 : cn(
@@ -1181,12 +1179,12 @@ export function CheckoutStudio({
   return (
     <>
       <div
-        className="checkout-studio-workbench flex h-dvh min-h-0 min-w-0 flex-col overflow-hidden bg-card pb-[env(safe-area-inset-bottom)]"
+        className="checkout-studio-workbench @container/workbench flex h-dvh min-h-0 min-w-0 flex-col overflow-hidden bg-card pb-[env(safe-area-inset-bottom)]"
         data-checkout-studio
       >
-        <header className="@container/studio-header grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b bg-background px-2 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2 sm:px-3 xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
-          <div className="contents lg:flex lg:min-w-0 lg:items-center lg:gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 @max-[15rem]/studio-header:col-span-2">
+        <header className="@container/studio-header grid max-h-[54dvh] shrink-0 overflow-y-auto grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b bg-background px-2 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2 @max-[15rem]/workbench:gap-[5px] sm:px-3 @min-[80rem]/workbench:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+          <div className="contents lg:flex lg:min-w-0 lg:flex-wrap lg:items-center lg:gap-2">
+            <div className="flex min-w-0 flex-1 items-center lg:min-w-[min(100%,8rem)] gap-1.5 @max-[15rem]/studio-header:col-span-2">
               {onBack && (
                 <Button type="button" variant="ghost" size="icon-sm" aria-label="返回" title="返回" onClick={onBack} disabled={saving}>
                   <ArrowLeftIcon aria-hidden="true" />
@@ -1304,11 +1302,13 @@ export function CheckoutStudio({
           {/* Center: Order States + Device + Theme + Locale + Zoom (hidden on mobile editor mode; shown in mobile preview mode and always on desktop) */}
           <div
             className={cn(
-              "lg:order-4 lg:col-span-2 lg:flex lg:min-w-0 lg:flex-wrap lg:items-center lg:justify-center lg:gap-1.5 lg:border-t lg:pt-2 xl:order-2 xl:col-span-1 xl:border-t-0 xl:pt-0",
-              mobilePane === "preview" ? "contents" : "hidden",
+              "lg:order-4 lg:col-span-2 lg:flex lg:min-w-0 lg:flex-wrap lg:items-center lg:justify-center lg:gap-1.5 lg:border-t lg:pt-2 @min-[80rem]/workbench:order-2 @min-[80rem]/workbench:col-span-1 @min-[80rem]/workbench:border-t-0 @min-[80rem]/workbench:pt-0",
+              mobilePane === "preview"
+                ? "contents @max-[15rem]/studio-header:order-4 @max-[15rem]/studio-header:col-span-2 @max-[15rem]/studio-header:flex @max-[15rem]/studio-header:flex-wrap @max-[15rem]/studio-header:gap-[5px]"
+                : "hidden",
             )}
           >
-            <div className="order-5 col-span-2 flex min-w-0 flex-wrap items-center gap-1.5 border-t pt-2 lg:contents">
+            <div className="order-5 col-span-2 flex min-w-0 flex-wrap items-center gap-1.5 border-t pt-2 @max-[15rem]/studio-header:contents lg:contents">
               {/* Order state switcher */}
               <PreviewStateButtons
                 value={previewState}
@@ -1373,7 +1373,7 @@ export function CheckoutStudio({
                     title={`预览语言：${RESOLVED_CHECKOUT_LOCALE_LABELS[code]}`}
                     onClick={() => setPreviewLocale(code)}
                     className={cn(
-                      "h-6 rounded-md px-1.5 text-[10.5px] font-medium transition-colors",
+                      "h-6 rounded-md px-1.5 text-[10.5px] font-medium transition-colors @max-[15rem]/studio-header:px-[6px]",
                       segmentedButtonCls(previewLocale === code),
                     )}
                   >
@@ -1400,7 +1400,7 @@ export function CheckoutStudio({
                 type="button"
                 variant="outline"
                 size="xs"
-                className="lg:size-7 lg:p-0"
+                className="lg:size-7 lg:p-0 @max-[15rem]/studio-header:px-1"
                 aria-label="全屏预览"
                 title="全屏预览"
                 onClick={() => {
@@ -1415,7 +1415,7 @@ export function CheckoutStudio({
           </div>
 
           {/* Right: Theme Library + Template Menu + Reset + Save */}
-          <div className="order-2 flex flex-wrap items-center justify-end gap-1 @max-[15rem]/studio-header:col-span-2 sm:gap-1.5 xl:order-3">
+          <div className="order-2 flex flex-wrap items-center justify-end gap-1 @max-[15rem]/studio-header:col-span-2 sm:gap-1.5 @min-[80rem]/workbench:order-3">
             <Button
               type="button"
               variant="outline"
@@ -1458,14 +1458,14 @@ export function CheckoutStudio({
             className={cn(
               "min-h-0 shrink-0 flex-col border-b border-border bg-card lg:flex lg:flex-row lg:border-r lg:border-b-0",
               mobilePane === "editor" ? "flex flex-1 lg:flex-none" : "hidden",
-              drawerOpen ? "lg:w-[372px]" : "lg:w-[60px]",
+              drawerOpen ? "lg:w-[min(23.25rem,54vw)]" : "lg:w-[60px]",
             )}
           >
             {/* Slim Vertical Tool Rail (6-column bar on mobile so all tabs stay visible without overflow) */}
             <div
               role="tablist"
               aria-label="设计器工具栏"
-              className="grid shrink-0 grid-cols-6 gap-1 border-b border-border/70 bg-muted/25 p-1.5 lg:flex lg:w-[60px] lg:flex-col lg:justify-start lg:border-r lg:border-b-0 lg:px-1.5 lg:py-2"
+              className="grid w-full shrink-0 grid-cols-6 gap-1 border-b border-border/70 bg-muted/25 p-1.5 lg:flex lg:w-[60px] lg:flex-col lg:overflow-y-auto lg:justify-start lg:border-r lg:border-b-0 lg:px-1.5 lg:py-2"
             >
               {RAIL_TABS.map((item, idx) => {
                 const Icon = item.icon;
@@ -1541,7 +1541,7 @@ export function CheckoutStudio({
                 id={`${idPrefix}-rail-panel`}
                 role="tabpanel"
                 aria-labelledby={`${idPrefix}-rail-tab-${tab}`}
-                className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
+                className="@container/inspector flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
               >
                 {/* ═══════════════════ RAIL 1: 模板库与成品皮肤 ═══════════════════ */}
                 {tab === "templates" && (
@@ -1647,7 +1647,7 @@ export function CheckoutStudio({
                   <>
                     <section className={sectionCls("layout")} data-inspector-section="layout">
                       <h3 className="text-xs font-semibold text-foreground">页面版式</h3>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2">
                         {CHECKOUT_DESKTOP_LAYOUTS.map((layout) => {
                           const active = display.checkout_desktop_layout === layout;
                           return (
@@ -1698,7 +1698,7 @@ export function CheckoutStudio({
 
                     <section className={sectionCls("spacing")} data-inspector-section="spacing">
                       <h3 className="text-xs font-semibold text-foreground">宽度与间距</h3>
-                      <div className="grid grid-cols-2 gap-2.5">
+                      <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2.5">
                         <ChoiceButtonGroup
                           label="页面宽度"
                           options={CHECKOUT_CARD_WIDTHS}
@@ -1783,7 +1783,7 @@ export function CheckoutStudio({
                       </div>
 
                       {/* Designer Circular Color Swatch Matrix */}
-                      <div className="grid grid-cols-5 gap-1.5">
+                      <div className="grid grid-cols-3 @min-[12rem]/inspector:grid-cols-5 gap-1.5">
                         {DESIGNER_HEX_SWATCHES.map((swatch) => {
                           const active = display.checkout_brand_color === swatch.hex;
                           return (
@@ -1820,7 +1820,7 @@ export function CheckoutStudio({
                       </div>
 
                       {/* Primary + Secondary Gradient Hex Pickers */}
-                      <div className="grid grid-cols-2 gap-2 pt-0.5">
+                      <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2 pt-0.5">
                         <HexColorField {...colorFieldProps("checkout_brand_color")} />
                         <HexColorField {...colorFieldProps("checkout_brand_secondary_color")} />
                       </div>
@@ -1899,7 +1899,7 @@ export function CheckoutStudio({
                         buttonClassName="w-full px-2 py-1.5 text-[11px] transition-colors"
                         onChange={(checkout_surface_style) => patch({ checkout_surface_style })}
                       />
-                      <div className="grid grid-cols-2 gap-2 pt-1">
+                      <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2 pt-1">
                         <HexColorField {...colorFieldProps("checkout_bg_color_light")} />
                         <HexColorField {...colorFieldProps("checkout_bg_color_dark")} />
                       </div>
@@ -1920,12 +1920,12 @@ export function CheckoutStudio({
                           labels={CHECKOUT_CARD_STYLE_LABELS}
                           value={display.checkout_card_style}
                           disabled={disabled}
-                          gridClassName="grid grid-cols-4 gap-1"
+                          gridClassName="grid grid-cols-2 @min-[16rem]/inspector:grid-cols-4 gap-1"
                           buttonClassName="w-full px-1.5 py-1 text-[11px]"
                           onChange={(checkout_card_style) => patch({ checkout_card_style })}
                         />
 
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2">
                           <ChoiceButtonGroup
                             label="圆角大小"
                             options={CHECKOUT_CORNER_STYLES}
@@ -1965,7 +1965,7 @@ export function CheckoutStudio({
                           labels={BUTTON_STYLE_SHORT_LABELS}
                           value={display.checkout_button_style}
                           disabled={disabled}
-                          gridClassName="grid grid-cols-4 gap-1"
+                          gridClassName="grid grid-cols-2 @min-[16rem]/inspector:grid-cols-4 gap-1"
                           buttonClassName="w-full px-1.5 py-1 text-[11px]"
                           onChange={(checkout_button_style) => patch({ checkout_button_style })}
                         />
@@ -2015,7 +2015,7 @@ export function CheckoutStudio({
                   <>
                     <section className={sectionCls("logo")} data-inspector-section="logo">
                       <h3 className="text-xs font-semibold text-foreground">商户 Logo</h3>
-                      <div className="flex items-center justify-between gap-2.5">
+                      <div className="flex flex-col @min-[16rem]/inspector:flex-row @min-[16rem]/inspector:items-center @min-[16rem]/inspector:justify-between gap-2.5">
                         <div className="flex min-w-0 items-center gap-2.5">
                           <div className="flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-muted/40">
                             {logoBlobUrl ? (
@@ -2169,7 +2169,7 @@ export function CheckoutStudio({
                             maxLength: CHECKOUT_SUBTITLE_MAX_LENGTH,
                           })}
                         />
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2">
                           <ShortTextField
                             {...optionalTextProps("checkout_help_url", "help-url", "帮助 / 客服链接", {
                               placeholder: "https://...",
@@ -2199,7 +2199,7 @@ export function CheckoutStudio({
                         labels={CHECKOUT_NOTICE_TONE_LABELS}
                         value={display.checkout_notice_tone}
                         disabled={disabled}
-                        gridClassName="grid grid-cols-4 gap-1"
+                        gridClassName="grid grid-cols-2 @min-[16rem]/inspector:grid-cols-4 gap-1"
                         buttonClassName="w-full px-1 py-1 text-[10.5px]"
                         onChange={(checkout_notice_tone) => patch({ checkout_notice_tone })}
                       />
@@ -2272,7 +2272,7 @@ export function CheckoutStudio({
                     {/* Payment Copy */}
                     <section className={sectionCls("payment_copy")} data-inspector-section="payment_copy">
                       <h3 className="text-xs font-semibold text-foreground">付款区标题与指引</h3>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2">
                         <ShortTextField
                           {...optionalTextProps("checkout_pay_heading", "pay-head", "付款主标题", {
                             placeholder: "支付宝付款",
@@ -2463,7 +2463,7 @@ export function CheckoutStudio({
                             className="text-xs"
                             onChange={(e) => patchConfirmedGuide({ body: e.target.value || null })}
                           />
-                          <div className="grid grid-cols-2 gap-2">
+                          <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2">
                             <Input
                               aria-label="付款成功引导按钮文字"
                               value={display.checkout_confirmed_guide.cta_label ?? ""}
@@ -2715,7 +2715,7 @@ export function CheckoutStudio({
                           if (typeof v === "string") setSampleId(v);
                         }}
                       >
-                        <SelectTrigger aria-label="切换预览样例订单" className="h-8 text-xs">
+                        <SelectTrigger aria-label="切换预览样例订单" className="h-8 max-w-full text-xs">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
