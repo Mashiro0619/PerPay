@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { CheckIcon, RefreshCwIcon, SendIcon } from "lucide-react";
 import { cn } from "cn";
 import {
@@ -114,6 +114,15 @@ function renderHttpResultCell(row: WebhookDeliverySummary) {
   );
 }
 
+interface DeliverySelection {
+  owner: string;
+  ids: Set<string>;
+  confirming: boolean;
+  // Only a user change starts a new selection. Refetches may prune the same one.
+  key: symbol;
+}
+const NO_IDS = new Set<string>();
+
 export function NotificationsPage() {
   const { demoReadOnly } = useAuth();
   const { siteId, status: sysStatus, siteName } = useWorkspace();
@@ -123,14 +132,13 @@ export function NotificationsPage() {
   const latestOnly = route.searchParams.get("latest") === "1";
   const tabScrollRef = useScrollFade<HTMLDivElement>(status);
 
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [selection, setSelection] = useState<DeliverySelection | null>(null);
   const [batchAction, setBatchAction] = useState<"retry" | "resend" | null>(null);
   const batchBusy = batchAction !== null;
-  const [batchRedeliverOpen, setBatchRedeliverOpen] = useState(false);
   const settledStatusRef = useRef(status);
 
   const globalQueue = !siteId && sysStatus?.webhook;
-  const clearSelection = () => setSelected(new Set());
+  const clearSelection = () => setSelection(null);
 
   const list = useSiteRecords(route, siteId, {
     name: "notifications",
@@ -148,87 +156,61 @@ export function NotificationsPage() {
   const resetFilters = (includeStatus = false) =>
     list.reset("latest", "site", "from", "to", ...(includeStatus ? ["status"] : []));
 
-  useEffect(() => {
-    setSelected(new Set());
-    setBatchRedeliverOpen(false);
-  }, [owner]);
-
   if (!query.isPlaceholderData) {
     settledStatusRef.current = status;
   }
   const effectiveStatus = query.isPlaceholderData ? settledStatusRef.current : status;
 
-  // A refetch can make a previously selected delivery ineligible.
-  useEffect(() => {
-    if (query.isPlaceholderData || selected.size === 0) return;
-    const eligible = rows.filter((r) => selected.has(r.delivery_id) && canBatchProcess(r));
-    if (eligible.length !== selected.size) setSelected(new Set(eligible.map((r) => r.delivery_id)));
-  }, [rows, selected, query.isPlaceholderData]);
+  // Only a choice made on this page can own its dialog and its eventual response.
+  const selected = selection?.owner === owner ? selection.ids : NO_IDS;
+  const selectedRows = selected.size > 0 && !query.isPlaceholderData
+    ? rows.filter((row) => selected.has(row.delivery_id) && canBatchProcess(row))
+    : [];
+  if (selection && selection.owner !== owner) {
+    clearSelection();
+  } else if (selection && !query.isPlaceholderData && selectedRows.length !== selected.size) {
+    // A background refresh may revoke eligibility. Do not reselect the row if it later returns.
+    setSelection({ ...selection, ids: new Set(selectedRows.map((row) => row.delivery_id)) });
+  }
 
-  const selectedRows = useMemo(
-    () => rows.filter((r) => selected.has(r.delivery_id) && canBatchProcess(r)),
-    [rows, selected],
-  );
-  const retryableIds = useMemo(
-    () => selectedRows.filter(isRetryableRow).map((r) => r.delivery_id),
-    [selectedRows],
-  );
-  const redeliverableRows = useMemo(
-    () => selectedRows.filter(isBatchRedeliverableRow),
-    [selectedRows],
-  );
-  const redeliverableIds = redeliverableRows.map((row) => row.delivery_id);
+  const retryableIds = selectedRows.filter(isRetryableRow).map((row) => row.delivery_id);
+  const redeliverableRows = selectedRows.filter(isBatchRedeliverableRow);
+  const batchRedeliverOpen = selection?.confirming === true;
+  const setBatchRedeliverOpen = (confirming: boolean) =>
+    setSelection((current) => current && { ...current, confirming });
 
-  const handleBatchRetry = async () => {
-    if (query.isPlaceholderData || retryableIds.length === 0) return;
-    setBatchAction("retry");
+  async function submitBatch(action: "retry" | "resend", reason = "") {
+    if (batchBusy || query.isPlaceholderData || !selection) return;
+    const retry = action === "retry";
+    const ids = retry ? retryableIds : redeliverableRows.map((row) => row.delivery_id).sort();
+    if (!ids.length) return;
+    setBatchAction(action);
     try {
-      const res = await batchRetryWebhooks(siteId, retryableIds);
-      toast.add({
-        title: res.data.accepted_count ? `已提交 ${res.data.accepted_count} 条重试` : "未能重试通知",
-        description:
-          res.data.skipped_count > 0 ? `跳过 ${res.data.skipped_count} 条不可重试记录` : undefined,
-        type: res.data.skipped_count ? "warning" : "success",
-      });
-      setSelected(new Set());
+      if (retry) {
+        const { data } = await batchRetryWebhooks(siteId, ids);
+        toast.add({
+          title: data.accepted_count ? `已提交 ${data.accepted_count} 条重试` : "未能重试通知",
+          description: data.skipped_count > 0 ? `跳过 ${data.skipped_count} 条不可重试记录` : undefined,
+          type: data.skipped_count ? "warning" : "success",
+        });
+      } else {
+        const operationId = getOpKey({ siteId, ids, reason });
+        const { data } = await batchRedeliverWebhooks(siteId, { operation_id: operationId, reason, delivery_ids: ids });
+        toast.add(batchRedeliveryFeedback(data));
+        getOpKey.reset();
+      }
+      setSelection((current) => current?.key === selection.key ? null : current);
       await refreshOperationalData();
     } catch (err) {
       toast.add({
-        title: "批量重试失败",
+        title: retry ? "批量重试失败" : "批量补发失败",
         description: err instanceof Error ? err.message : undefined,
         type: "error",
       });
     } finally {
       setBatchAction(null);
     }
-  };
-
-  const handleBatchRedeliver = async (reason: string) => {
-    if (query.isPlaceholderData || redeliverableIds.length === 0) return;
-    const sortedIds = [...redeliverableIds].sort();
-    setBatchAction("resend");
-    try {
-      const opId = getOpKey({ siteId: siteId ?? null, ids: sortedIds, reason });
-      const res = await batchRedeliverWebhooks(siteId, {
-        operation_id: opId,
-        reason,
-        delivery_ids: sortedIds,
-      });
-      toast.add(batchRedeliveryFeedback(res.data));
-      setBatchRedeliverOpen(false);
-      setSelected(new Set());
-      getOpKey.reset();
-      await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "批量补发失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setBatchAction(null);
-    }
-  };
+  }
 
   const columns = useMemo<ColumnDef<WebhookDeliverySummary>[]>(() => {
     const cols: ColumnDef<WebhookDeliverySummary>[] = [
@@ -446,13 +428,9 @@ export function NotificationsPage() {
         className={cn(query.isPlaceholderData && "opacity-60")}
         columns={columns}
         selectedIds={!demoReadOnly && rows.some(canBatchProcess) ? selected : undefined}
-        onSelectionChange={
-          !demoReadOnly
-            ? (next) => {
-                if (!query.isPlaceholderData) setSelected(next);
-              }
-            : undefined
-        }
+        onSelectionChange={demoReadOnly ? undefined : (ids) => {
+          if (!query.isPlaceholderData) setSelection({ owner, ids, confirming: false, key: Symbol() });
+        }}
         isRowSelectable={(row) => !query.isPlaceholderData && canBatchProcess(row)}
         rowSelectionLabel={(row) =>
           `选择 ${row.order_summary?.merchant_order_no ?? shortId(row.event.order_id)}，${webhookEventLabel(row.event.event_type)}，${preciseDateTime(row.created_at)}`
@@ -523,9 +501,9 @@ export function NotificationsPage() {
 
       {!demoReadOnly && (
         <SelectionBar
-          count={query.isPlaceholderData ? 0 : selectedRows.length}
+          count={selectedRows.length}
           disabled={batchBusy || query.isPlaceholderData}
-          onClear={() => setSelected(new Set())}
+          onClear={clearSelection}
         >
           <Button
             type="button"
@@ -538,7 +516,7 @@ export function NotificationsPage() {
                 : undefined
             }
             className="tabular-nums"
-            onClick={() => void handleBatchRetry()}
+            onClick={() => void submitBatch("retry")}
           >
             {batchAction === "retry" ? (
               <Spinner data-icon="inline-start" aria-hidden="true" />
@@ -553,17 +531,17 @@ export function NotificationsPage() {
             type="button"
             size="sm"
             className="tabular-nums"
-            disabled={batchBusy || query.isPlaceholderData || redeliverableIds.length === 0}
+            disabled={batchBusy || query.isPlaceholderData || redeliverableRows.length === 0}
             title={
-              redeliverableIds.length === 0
+              redeliverableRows.length === 0
                 ? "请选择可补发的失败通知。已送达的通知请在详情中单独补发。"
                 : undefined
             }
             onClick={() => setBatchRedeliverOpen(true)}
           >
             <SendIcon data-icon="inline-start" aria-hidden="true" />
-            {redeliverableIds.length > 0 && redeliverableIds.length < selectedRows.length
-              ? `补发通知 (${redeliverableIds.length})`
+            {redeliverableRows.length > 0 && redeliverableRows.length < selectedRows.length
+              ? `补发通知 (${redeliverableRows.length})`
               : "补发通知"}
           </Button>
         </SelectionBar>
@@ -572,9 +550,9 @@ export function NotificationsPage() {
       <ConfirmDialog
         open={batchRedeliverOpen && !query.isPlaceholderData}
         onOpenChange={setBatchRedeliverOpen}
-        title={`批量补发通知（${redeliverableIds.length} 条）`}
+        title={`批量补发通知（${redeliverableRows.length} 条）`}
         description={
-          redeliverableIds.length === 0
+          redeliverableRows.length === 0
             ? "所选通知均无法补发，请重新选择。"
             : "每条失败通知将新建一个批次。已撤销的收款通知会跳过，请确认商户不会重复处理。"
         }
@@ -590,11 +568,11 @@ export function NotificationsPage() {
           </ul>
         )}
         confirmLabel="确认补发"
-        confirmDisabled={redeliverableIds.length === 0}
+        confirmDisabled={redeliverableRows.length === 0}
         pending={batchAction === "resend"}
         reasonLabel="补发原因"
         reasonRequired
-        onConfirm={handleBatchRedeliver}
+        onConfirm={(reason) => submitBatch("resend", reason)}
       />
 
       <DetailSheet

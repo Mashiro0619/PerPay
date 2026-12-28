@@ -639,6 +639,71 @@ describe("pre-release audit UI regressions", () => {
     expect((updateSpy.mock.calls[0]![0] as { body: { revision: number } }).body.revision).toBe(3);
   });
 
+  it("keeps a new notification selection when a retry from the previous page finishes", async () => {
+    const gate = Promise.withResolvers<void>();
+    const send = vi.spyOn(siteApi, "batchRetryWebhooks").mockImplementation(async () => {
+      await gate.promise;
+      return { data: { accepted_count: 1, started_count: 1, queued_count: 0, skipped_count: 0, items: [] } };
+    });
+    vi.spyOn(siteApi, "fetchWebhookDeliveries").mockImplementation(async (_, params) => {
+      const id = params.cursor ? "SECOND" : "FIRST";
+      const { delivery, target, event } = makeDeliveryDetail(id, id);
+      return {
+        data: [{ ...delivery, target, event, is_latest: true }],
+        page: { next_cursor: params.cursor ? null : "more" },
+      };
+    });
+    renderRoute("/notifications", <NotificationsPage />, {
+      entry: "/notifications",
+      client: createIsolatedQueryClient(),
+    });
+    const user = userEvent.setup();
+    const retry = () => screen.getByRole("button", { name: "立即重试" });
+    const select = async (id: string) => {
+      const [box] = await screen.findAllByRole("checkbox", { name: new RegExp(id) });
+      await user.click(box!);
+      expect(box).toHaveAttribute("aria-checked", "true");
+    };
+    await select("FIRST");
+    await user.click(retry());
+    expect(send).toHaveBeenCalledWith(null, ["FIRST"]);
+    await user.click(screen.getAllByRole("button", { name: "下一页" })[0]!);
+    await select("SECOND");
+    await act(async () => gate.resolve());
+    for (const box of screen.getAllByRole("checkbox", { name: /SECOND/ })) {
+      expect(box).toHaveAttribute("aria-checked", "true");
+    }
+    await user.click(retry());
+    expect(send).toHaveBeenLastCalledWith(null, ["SECOND"]);
+  });
+
+  it("closes a successful batch dialog even if a refresh already removed the selected delivery", async () => {
+    const client = createIsolatedQueryClient();
+    const gate = Promise.withResolvers<void>();
+    const send = vi.spyOn(siteApi, "batchRedeliverWebhooks").mockImplementation(async (_, body) => {
+      await gate.promise;
+      return { data: { operation_id: body.operation_id, created_count: 1, replayed_count: 0, skipped_count: 0, items: [] } };
+    });
+    const { delivery, target, event } = makeDeliveryDetail("dead", "ord_1");
+    const row = { ...delivery, target, event, status: "DEAD_LETTER" as const, is_latest: true };
+    vi.spyOn(siteApi, "fetchWebhookDeliveries").mockResolvedValue({
+      data: [row], page: { next_cursor: null },
+    });
+    renderRoute("/notifications", <NotificationsPage />, { entry: "/notifications", client });
+    const user = userEvent.setup();
+    await user.click((await screen.findAllByRole("checkbox", { name: /ord_1/ }))[0]!);
+    await user.click(screen.getByRole("button", { name: "补发通知" }));
+    await user.type(await screen.findByLabelText(/补发原因/), "核实后重发");
+    await user.click(screen.getByRole("button", { name: "确认补发" }));
+    expect(send).toHaveBeenCalledOnce();
+    act(() => {
+      client.setQueriesData({ queryKey: ["notifications"] }, { data: [], page: { next_cursor: null } });
+    });
+    await screen.findByText("所选通知均无法补发，请重新选择。");
+    await act(async () => gate.resolve());
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+  });
+
   it("disables selection and batch retry on NotificationsPage while new site filter data is loading", async () => {
     const rowSite1 = {
       delivery_id: "del_site1_1",
