@@ -766,6 +766,37 @@ describe("pre-release audit UI regressions", () => {
     await screen.findByRole("button", { name: /人工关联订单/ });
   });
 
+  it("keeps confirmed access rules after failed IP refresh, then clears them on denial", async () => {
+    const user = userEvent.setup();
+    const access = { ...baseSettings.admin_access, revision: baseSettings.revision, current_ip: "192.0.2.17" };
+    const saved = { enabled: false, cidrs: ["192.0.2.17/32"] };
+    const next = { ...baseSettings, admin_access: saved, revision: access.revision + 1 };
+    vi.spyOn(api, "listAdminTokens").mockResolvedValue(apiOk([]));
+    vi.spyOn(api, "listAdministratorSessions").mockResolvedValue(apiOk([]));
+    vi.spyOn(api, "getAdminAccessSettings")
+      .mockResolvedValueOnce(apiOk(access))
+      .mockRejectedValueOnce(new Error("IP 回读失败"))
+      .mockResolvedValue({
+        data: undefined,
+        error: { error: { code: "admin_ip_not_allowed", message: "拒绝访问", request_id: "acl-denied" } },
+        response: new Response(null, { status: 403 }),
+      });
+    vi.spyOn(api, "updateAdminAccessSettings").mockResolvedValue(apiOk(next));
+    renderRoute("/settings/:tab", <SettingsPage />, { entry: "/settings/security" });
+    await user.click(await screen.findByRole("button", { name: "加入当前 IP" }));
+    await user.click(screen.getByRole("button", { name: /保存更改/ }));
+    expect(await screen.findByText("IP 回读失败")).toBeVisible();
+    expect(screen.getByText(saved.cidrs[0]!)).toBeVisible();
+    expect(appQueryClient.getQueryData(["admin-access"])).toMatchObject({
+      data: { ...saved, revision: next.revision },
+    });
+
+    await act(async () => { await appQueryClient.refetchQueries({ queryKey: ["admin-access"] }); });
+    await waitFor(() => expect(screen.queryByLabelText("新增白名单 CIDR")).toBeNull());
+    expect(screen.queryByText(saved.cidrs[0]!)).toBeNull();
+    expect(appQueryClient.getQueryData(["admin-access"])).toBeUndefined();
+  });
+
   it("keeps one revision for backup and advanced fields until a manual undo", async () => {
     const user = userEvent.setup();
     const fields = () => <Routes><Route path="/settings/:tab" element={<SettingsPage />} /></Routes>;

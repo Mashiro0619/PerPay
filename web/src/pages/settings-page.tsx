@@ -19,6 +19,7 @@ import { cn } from "cn";
 import {
   api,
   ApiError,
+  isAccessLostError,
   queryClient,
   result,
   type AdminLoginSession,
@@ -26,6 +27,7 @@ import {
   type BackupSettings,
   type CollectionPolicyRequest,
   type DashboardChartType,
+  type RuntimeSettingsEnvelope,
   type SitePolicy,
 } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -192,15 +194,23 @@ function backupIntervalUnit(seconds: number): "hours" | "days" {
   return seconds >= 86_400 && seconds % 86_400 === 0 ? "days" : "hours";
 }
 
-/** Keep all runtime-settings revision caches aligned after any PUT to prevent 409 conflicts. */
-function syncRuntimeSettingsCaches(envelope: unknown, skipKey?: "admin-access" | "collection-policy") {
-  queryClient.setQueryData(settingsKey, envelope);
-  if (skipKey !== "admin-access") {
-    void queryClient.invalidateQueries({ queryKey: ["admin-access"] });
+const accessKey = ["admin-access"] as const;
+const pollKey = ["collection-policy"] as const;
+
+function syncRuntimeSettingsCaches({ data }: RuntimeSettingsEnvelope) {
+  // A PUT confirms all three views. Don't recreate evicted entries or regress a newer read.
+  for (const [queryKey, update] of [
+    [settingsKey, data],
+    [pollKey, data.collection_policy],
+    [accessKey, { ...data.admin_access, revision: data.revision }],
+  ] as const) {
+    const current = queryClient.getQueryData<{ data: { revision: number } }>(queryKey)?.data;
+    if (!current || current.revision > update.revision) continue;
+    void queryClient.cancelQueries({ queryKey, exact: true });
+    queryClient.setQueryData(queryKey, { data: { ...current, ...update } });
   }
-  if (skipKey !== "collection-policy") {
-    void queryClient.invalidateQueries({ queryKey: ["collection-policy"] });
-  }
+  // Only the access endpoint reports the request's current IP.
+  void queryClient.invalidateQueries({ queryKey: accessKey });
 }
 
 /** Maps both new 4-group slugs and all legacy 7-tab URLs cleanly without 404s. */
@@ -768,10 +778,10 @@ function SecurityAndAccessSection({
 
   // IP Allowlist state
   const accessQuery = useQuery({
-    queryKey: ["admin-access"],
+    queryKey: accessKey,
     queryFn: ({ signal }) => result(api.getAdminAccessSettings({ signal })),
   });
-  const accessData = accessQuery.data?.data;
+  const accessData = isAccessLostError(accessQuery.error) ? undefined : accessQuery.data?.data;
   const [newCidr, setNewCidr] = useState("");
   const [cidrHint, setCidrHint] = useState<string | null>(null);
   const [ipSaving, setIpSaving] = useState(false);
@@ -917,15 +927,8 @@ function SecurityAndAccessSection({
           },
         }),
       );
-      syncRuntimeSettingsCaches(res, "admin-access");
-      access.setRevision(res.data.revision);
-      const refreshed = await accessQuery.refetch();
-      access.sync(refreshed.data?.data ?? {
-        ...accessData,
-        revision: res.data.revision,
-        enabled: ipEnabled,
-        cidrs: nextCidrs,
-      });
+      syncRuntimeSettingsCaches(res);
+      access.sync({ ...accessData, ...res.data.admin_access, revision: res.data.revision });
       setNewCidr("");
       setCidrHint(null);
       toast.add({ title: "访问白名单已保存", type: "success" });
@@ -1104,9 +1107,10 @@ function SecurityAndAccessSection({
         >
           {accessQuery.isPending ? (
             <Skeleton className="h-28 w-full rounded-xl" />
-          ) : accessQuery.error || !accessData ? (
-            <ErrorState error={accessQuery.error} onRetry={() => void accessQuery.refetch()} />
-          ) : (
+          ) : (accessQuery.error || !accessData) && (
+            <ErrorState title={accessData ? "刷新失败" : undefined} error={accessQuery.error} onRetry={() => void accessQuery.refetch()} />
+          )}
+          {accessData && (
             <div className="flex flex-col gap-3.5">
               <Field
                 orientation="horizontal"
@@ -1292,7 +1296,7 @@ function PollingAndDefaultsSection({
 }) {
   const navigate = useNavigate();
   const pollQuery = useQuery({
-    queryKey: ["collection-policy"],
+    queryKey: pollKey,
     queryFn: ({ signal }) => result(api.getCollectionPolicy({ signal })),
   });
   const defaultsQuery = useQuery({
@@ -1300,7 +1304,7 @@ function PollingAndDefaultsSection({
     queryFn: ({ signal }) => result(api.getSiteDefaults({ signal })),
   });
 
-  const pollData = pollQuery.data?.data;
+  const pollData = isAccessLostError(pollQuery.error) ? undefined : pollQuery.data?.data;
   const defaultsData = defaultsQuery.data?.data;
 
   const poll = useRevisionDraft(
@@ -1338,10 +1342,9 @@ function PollingAndDefaultsSection({
     try {
       if (!appearanceOnly && poll.dirty && poll.state) {
         const res = await result(api.updateCollectionPolicy({ body: poll.state.draft }));
-        syncRuntimeSettingsCaches(res, "collection-policy");
+        syncRuntimeSettingsCaches(res);
         pollSaved = true;
-        const refreshed = await pollQuery.refetch();
-        poll.sync(refreshed.data?.data ?? poll.state.draft);
+        poll.sync(res.data.collection_policy);
       }
       if (policy.dirty && policy.state && defaultsData) {
         const bodyPolicy = appearanceOnly
@@ -1416,9 +1419,10 @@ function PollingAndDefaultsSection({
           title="支付宝查账节奏"
           description="有待付订单时会加快查账，调整需保存后生效。付款确认还需等待支付宝更新账单。"
         >
-          {pollQuery.error || !pollDraft ? (
-            <ErrorState error={pollQuery.error} onRetry={() => void pollQuery.refetch()} />
-          ) : (
+          {(pollQuery.error || !pollDraft) && (
+            <ErrorState title={pollDraft ? "刷新失败" : undefined} error={pollQuery.error} onRetry={() => void pollQuery.refetch()} />
+          )}
+          {pollDraft && (
             <div className="flex flex-col gap-3.5">
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                 {POLLING_PRESETS.map((preset) => {
