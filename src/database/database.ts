@@ -1754,100 +1754,89 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
     "payment match event",
   );
 
+  // CROSS JOIN keeps prior slots ahead of the indexed ledger lookup in SQLite.
+  // Bound the search with observed precision, then check each exact half-open interval.
+  // Several conflicting slots still count as one violation per automatic settlement.
   const automaticOverlapViolations = readViolationCount(
     connection,
-    `SELECT COUNT(*) AS violations
-       FROM payment_matches AS current_match
-       JOIN ledger_entries AS entry
-         ON entry.ledger_entry_id = current_match.ledger_entry_id
-       JOIN payment_match_events AS current_event
+    `WITH inferred_bounds AS (
+       SELECT entry.direction, MAX(entry.occurred_at_precision_ms) AS max_ms
+         FROM payment_matches AS inferred
+         JOIN ledger_entries AS entry USING (ledger_entry_id)
+        WHERE inferred.evidence_type = 'AMOUNT_INFERRED'
+        GROUP BY entry.direction
+     ), prior_settlements AS (
+       SELECT prior_match.payment_match_id, prior_event.event_sequence, owner.provider_account_key,
+              slot.payable_amount_cents, orders.currency,
+              MAX(orders.eligible_from, slot.occupied_from) AS window_start,
+              MIN(orders.expires_at, COALESCE(slot.released_at, orders.expires_at)) AS window_end
+         FROM payment_match_events AS prior_event
+         JOIN payment_matches AS prior_match USING (payment_match_id)
+         JOIN payment_orders AS orders USING (order_id)
+         JOIN amount_slots AS slot USING (order_id, collection_profile_id, payable_amount_cents)
+         JOIN collection_profile_provider_accounts AS owner ON owner.profile_id = slot.collection_profile_id
+        WHERE prior_event.status = 'SETTLED' AND orders.payment_status IN ('CONFIRMED', 'DISPUTED')
+     )
+     SELECT COUNT(DISTINCT current_event.event_sequence) AS violations
+       FROM inferred_bounds
+       CROSS JOIN prior_settlements AS prior
+       CROSS JOIN ledger_entries AS entry
+         ON entry.provider_account_key = prior.provider_account_key
+        AND entry.direction = inferred_bounds.direction
+        AND entry.amount_cents = prior.payable_amount_cents
+        AND entry.currency = prior.currency
+        AND entry.occurred_at >= prior.window_start - inferred_bounds.max_ms
+        AND entry.occurred_at < prior.window_end
+        AND entry.occurred_at + entry.occurred_at_precision_ms > prior.window_start
+       CROSS JOIN payment_matches AS current_match USING (ledger_entry_id)
+       CROSS JOIN payment_match_events AS current_event
          ON current_event.payment_match_id = current_match.payment_match_id
+      WHERE prior.window_start < prior.window_end
+        AND current_match.evidence_type = 'AMOUNT_INFERRED'
         AND current_event.status = 'SETTLED'
-      WHERE current_match.evidence_type = 'AMOUNT_INFERRED'
-        AND EXISTS (
-          SELECT 1
-            FROM amount_slots AS prior_slot
-            JOIN payment_orders AS prior_orders
-              ON prior_orders.order_id = prior_slot.order_id
-             AND prior_orders.collection_profile_id = prior_slot.collection_profile_id
-             AND prior_orders.payable_amount_cents = prior_slot.payable_amount_cents
-            JOIN payment_matches AS prior_match
-              ON prior_match.order_id = prior_orders.order_id
-            JOIN payment_match_events AS prior_event
-              ON prior_event.payment_match_id = prior_match.payment_match_id
-             AND prior_event.status = 'SETTLED'
-           WHERE prior_match.payment_match_id != current_match.payment_match_id
-             AND prior_event.event_sequence < current_event.event_sequence
-             AND prior_slot.collection_profile_id IN (
-               SELECT profile_id
-                 FROM collection_profile_provider_accounts
-                WHERE provider_account_key = entry.provider_account_key
-             )
-             AND prior_slot.payable_amount_cents = entry.amount_cents
-             AND prior_orders.currency = entry.currency
-             AND prior_orders.eligible_from < prior_orders.expires_at
-             AND prior_slot.occupied_from < prior_orders.expires_at
-             AND (
-               prior_slot.released_at IS NULL OR
-               (prior_orders.eligible_from < prior_slot.released_at AND prior_slot.occupied_from < prior_slot.released_at)
-             )
-             AND entry.occurred_at + entry.occurred_at_precision_ms > prior_orders.eligible_from
-             AND entry.occurred_at + entry.occurred_at_precision_ms > prior_slot.occupied_from
-             AND entry.occurred_at < prior_orders.expires_at
-             AND (prior_slot.released_at IS NULL OR entry.occurred_at < prior_slot.released_at)
-             AND prior_orders.payment_status IN ('CONFIRMED', 'DISPUTED')
-        )`,
+        AND prior.payment_match_id != current_match.payment_match_id
+        AND prior.event_sequence < current_event.event_sequence`,
     "automatic settlement historical overlap",
   );
 
+  // FILTER keeps the lookup on order_id even before SQLite has collected statistics.
   const effectiveStateViolations = readViolationCount(
     connection,
     `SELECT COUNT(*) AS violations
        FROM (
-         SELECT entry.ledger_entry_id AS subject
+         SELECT ledger_entry_id
            FROM ledger_entries AS entry
-          WHERE (
-                  entry.state = 'ALLOCATED' AND
-                  (
-                    (SELECT COUNT(*) FROM payment_matches AS active
-                      WHERE active.ledger_entry_id = entry.ledger_entry_id
-                        AND active.status = 'SETTLED') +
-                    (SELECT COUNT(*) FROM refund_records AS refund
-                      WHERE refund.ledger_entry_id = entry.ledger_entry_id)
-                  ) != 1
-                )
-             OR (
-                  entry.state IN ('UNALLOCATED', 'CONFLICT', 'ISOLATED', 'IGNORED') AND
-                  EXISTS (SELECT 1 FROM payment_matches AS active
-                           WHERE active.ledger_entry_id = entry.ledger_entry_id
-                             AND active.status = 'SETTLED')
-                )
-             OR (
-                  entry.state = 'CANDIDATE' AND
-                  NOT EXISTS (SELECT 1 FROM payment_matches AS active
-                               WHERE active.ledger_entry_id = entry.ledger_entry_id
-                                 AND active.status = 'SETTLED') AND
-                  (SELECT COUNT(*) FROM match_candidates AS possible
-                    WHERE possible.ledger_entry_id = entry.ledger_entry_id
-                      AND possible.status = 'ELIGIBLE') < 2
-                )
+          WHERE entry.state = 'ALLOCATED'
+            AND (SELECT COUNT(*) FROM payment_matches AS active
+                  WHERE active.ledger_entry_id = entry.ledger_entry_id AND active.status = 'SETTLED') +
+                (SELECT COUNT(*) FROM refund_records AS refund
+                  WHERE refund.ledger_entry_id = entry.ledger_entry_id) != 1
 
          UNION ALL
 
-         SELECT orders.order_id AS subject
+         SELECT ledger_entry_id
+           FROM ledger_entries
+          WHERE state IN ('UNALLOCATED', 'CONFLICT', 'ISOLATED', 'IGNORED')
+            AND ledger_entry_id IN (SELECT ledger_entry_id FROM payment_matches WHERE status = 'SETTLED')
+
+         UNION ALL
+
+         SELECT ledger_entry_id
+           FROM ledger_entries AS entry
+          WHERE entry.state = 'CANDIDATE'
+            AND NOT EXISTS (SELECT 1 FROM payment_matches AS active
+                             WHERE active.ledger_entry_id = entry.ledger_entry_id AND active.status = 'SETTLED')
+            AND (SELECT COUNT(*) FROM match_candidates AS possible
+                  WHERE possible.ledger_entry_id = entry.ledger_entry_id AND possible.status = 'ELIGIBLE') < 2
+
+         UNION ALL
+
+         SELECT orders.order_id
            FROM payment_orders AS orders
-          WHERE (
-                  orders.payment_status = 'CONFIRMED' AND
-                  (SELECT COUNT(*) FROM payment_matches AS active
-                    WHERE active.order_id = orders.order_id
-                      AND active.status = 'SETTLED') != 1
-                )
-             OR (
-                  orders.payment_status IN ('UNPAID', 'DISPUTED') AND
-                  EXISTS (SELECT 1 FROM payment_matches AS active
-                           WHERE active.order_id = orders.order_id
-                             AND active.status = 'SETTLED')
-                )
+          WHERE orders.payment_status IN ('CONFIRMED', 'UNPAID', 'DISPUTED')
+            AND (SELECT COUNT(*) FILTER (WHERE active.status = 'SETTLED')
+                   FROM payment_matches AS active
+                  WHERE active.order_id = orders.order_id) != (orders.payment_status = 'CONFIRMED')
        )`,
     "reconciliation effective state",
   );

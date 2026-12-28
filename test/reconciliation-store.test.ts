@@ -414,6 +414,24 @@ describe("automatic reconciliation settlement", () => {
       );
       assert.equal(reconciliation.ledgerEntry(broadEntry.ledgerEntryId)?.state, "UNALLOCATED");
       assert.equal(database.integrityCheck().ok, true);
+
+      // Swap the two confirmations. The automatic match now follows a manual
+      // one in a different slot covered by the same one-second timestamp.
+      database.write((db) => {
+        const guard = db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'payment_match_events_no_update'")
+          .get() as { sql: string };
+        db.exec(`
+          DROP TRIGGER payment_match_events_no_update;
+          UPDATE payment_match_events SET event_sequence = 3 WHERE event_sequence = 1;
+          UPDATE payment_match_events SET event_sequence = 1 WHERE event_sequence = 2;
+          UPDATE payment_match_events SET event_sequence = 2 WHERE event_sequence = 3;
+        `);
+        db.exec(guard.sql);
+      });
+      const damaged = database.integrityCheck();
+      assert.equal(damaged.schema, "ok");
+      assert.equal(damaged.domainViolations, 1);
+      assert.equal(damaged.ok, false);
     });
   });
 
