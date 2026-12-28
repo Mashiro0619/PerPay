@@ -173,11 +173,14 @@ describe("website overview period and global amount scale", () => {
         executed.length = 0;
         const result = siteOverview(database, new URLSearchParams(query), now);
         assert.equal(result.data.length, expectedSites);
-        const expectedStatements = expectedSites === 0 ? 3 : 6;
+        const byWork = new URLSearchParams(query).get("sort_by") === "work_items";
+        const expectedStatements = expectedSites === 0 || byWork ? 2 : 3;
         assert.equal(prepared.length, expectedStatements);
         assert.equal(executed.length, expectedStatements);
         assert.match(executed[0]!, /sqlite_schema/);
         assert.deepEqual(executed, prepared);
+        assert.equal(executed.filter(sql => sql.includes("sqlite_schema")).length, 1);
+        assert.equal(executed.some(sql => sql.includes("json_each(?)")), expectedSites > 0 && !byWork);
         assert.equal(result.total_confirmed_amount_cents, 1130000);
         for (const site of result.data) {
           const index = clientIds.indexOf(site.client_id);
@@ -190,6 +193,10 @@ describe("website overview period and global amount scale", () => {
 
       for (const days of [7, 30, 90]) {
         readPage(`range=${days}&limit=1`, 1, days);
+        for (const sort of ["amount", "work_items"]) {
+          readPage(`q=Batch&range=${days}&limit=10&sort_by=${sort}`, 10, days);
+          readPage(`q=missing&range=${days}&sort_by=${sort}`, 0, days);
+        }
         for (const limit of [1, 10, 100]) {
           readPage(`q=Batch&range=${days}&limit=${limit}`, Math.min(limit, clientIds.length), days);
         }

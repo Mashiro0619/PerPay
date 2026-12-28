@@ -16,31 +16,24 @@ import { ListQueryError } from "../shared/list-query.ts";
 import { indexedWorkItemCounts, workItemsCte } from "./admin-work-items.ts";
 import { decodeListCursor, encodeListCursor } from "./list-cursor.ts";
 
-const CONFIRMATION_TOTALS_SQL = `
-    SELECT o.api_client_id, count(*) AS n, sum(json_extract(e.payload_json, '$.received_amount_cents')) AS amount
-      FROM outbox_events AS e CROSS JOIN payment_orders AS o ON o.order_id = e.aggregate_id
-     WHERE e.event_type = 'PAYMENT_CONFIRMED'
-       AND e.created_at >= ? AND e.created_at < ?
-`;
-
-const INDEXED_CONFIRMATION_TOTALS_SQL = `
-    SELECT api_client_id, SUM(confirmed_count) AS n, SUM(confirmed_amount_cents) AS amount
-      FROM confirmed_daily_totals
-     WHERE day_index >= ? AND day_index < ?
-`;
-
-const PAGE_SITE_IDS = "SELECT value FROM json_each(?)";
-
-function confirmationTotals(indexed: boolean, pageOnly = false) {
-    const source = indexed ? INDEXED_CONFIRMATION_TOTALS_SQL : CONFIRMATION_TOTALS_SQL;
+function confirmationTotals(indexed: boolean, scope: "rank" | "page" | "total") {
     const id = indexed ? "api_client_id" : "o.api_client_id";
-    const scope = pageOnly ? PAGE_SITE_IDS : "SELECT client_id FROM sites WHERE deleted_at IS NULL";
-    return `${source} AND ${id} IN (${scope}) GROUP BY ${id}`;
+    const count = indexed ? "SUM(confirmed_count)" : "COUNT(*)";
+    const amount = indexed ? "SUM(confirmed_amount_cents)" : "SUM(json_extract(e.payload_json, '$.received_amount_cents'))";
+    const source = indexed ? `
+        FROM confirmed_daily_totals WHERE day_index >= ? AND day_index < ?` : `
+        FROM outbox_events e CROSS JOIN payment_orders o ON o.order_id = e.aggregate_id
+        WHERE e.event_type = 'PAYMENT_CONFIRMED' AND e.created_at >= ? AND e.created_at < ?`;
+    const filter = scope === "page" ? "SELECT id FROM selected" : "SELECT client_id FROM sites WHERE deleted_at IS NULL";
+    const group = scope !== "total";
+    return `
+        SELECT ${group ? `${id} AS api_client_id, ${count} AS n,` : ""} ${amount} AS amount
+        ${source} AND ${id} IN (${filter}) ${group ? "GROUP BY " + id : ""}`;
 }
 
 function workTotals(indexed: boolean, hasTargetOrigin: boolean, pageOnly: boolean) {
-    const scope = pageOnly ? `IN (${PAGE_SITE_IDS})` : "IS NOT NULL";
-    const counts = indexed ? `
+    const scope = pageOnly ? "IN (SELECT id FROM selected)" : "IS NOT NULL";
+    return indexed ? `
         SELECT site_id AS api_client_id, SUM(n) AS n
           FROM (${indexedWorkItemCounts("site_id " + scope)}) GROUP BY site_id` : `
         ${workItemsCte(hasTargetOrigin, true)}
@@ -48,7 +41,6 @@ function workTotals(indexed: boolean, hasTargetOrigin: boolean, pageOnly: boolea
           JOIN payment_orders o ON o.order_id = w.order_id
          WHERE w.ignored = 0 AND w.actionable = 1 AND o.api_client_id ${scope}
          GROUP BY o.api_client_id`;
-    return pageOnly ? counts : `WITH work_totals AS (${counts})`;
 }
 
 export async function warmSiteOverviewIndexes(database: AppDatabase): Promise<void> {
@@ -108,110 +100,77 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
         const useWorkItemsIndex = hasWorkItemsIndex && ensureWorkItemsIndex(db);
         const confirmedFrom = useConfirmedIndex ? dayRange!.startDay : start;
         const confirmedTo = useConfirmedIndex ? dayRange!.endDay : end;
-        const activeConfirmedSql = confirmationTotals(useConfirmedIndex);
         const hasTargetOrigin = Number(schema?.has_target_origin ?? 0) === 1;
         const publicId = hasPublicIds ? "identity.api_client_id" : "site.client_id";
         const publicJoin = hasPublicIds ? "JOIN site_api_client_ids AS identity ON identity.client_id=site.client_id AND identity.is_current=1" : "";
         const searchPredicate = `(? IS NULL OR json_extract(site.configuration,'$.accepting_orders') = ?)
                    AND (? = '' OR instr(lower(${publicId}),lower(?)) > 0 OR instr(lower(json_extract(site.configuration,'$.name')),lower(?)) > 0)`;
-        type SiteOverviewRow = {
-            client_id: string;
-            api_client_id: string;
-            configuration: string;
-            confirmed_count?: number | bigint;
-            confirmed_amount?: number | bigint;
-            work_count?: number | bigint;
-        };
-        type SiteOverviewTotals = {
-            total_sites?: number | bigint | null;
-            accepting_sites?: number | bigint | null;
-            total_amount?: number | bigint | null;
-        };
-        type CombinedRow = SiteOverviewRow & SiteOverviewTotals & { is_total: number | bigint };
-        let rows: SiteOverviewRow[];
-        let totals: SiteOverviewTotals | undefined;
-        if (sortBy !== "client_id") {
-            const byWork = sortBy === "work_items";
-            const prefix = byWork ? workTotals(useWorkItemsIndex, hasTargetOrigin, false) + "," : "WITH";
-            const rank = byWork
-                ? "coalesce(wt.n, 0) AS work_count"
-                : "CASE WHEN json_extract(site.configuration,'$.accepting_orders') = 1 THEN 1 ELSE 0 END AS accepting_order";
-            const first = byWork ? "work_count" : "confirmed_amount";
-            const second = byWork ? "confirmed_amount" : "accepting_order";
-            const order = `${first} DESC, ${second} DESC, client_id ASC`;
-            const primary = position ? Number(position.value) : null;
-            const secondary = position ? Number(position.keys[0]) : null;
-            const combined = db.prepare(`
-                ${prefix} confirmed_totals AS MATERIALIZED (${activeConfirmedSql}),
-                ranked AS (
-                    SELECT site.client_id, ${publicId} AS api_client_id, site.configuration,
-                           coalesce(ct.n, 0) AS confirmed_count, coalesce(ct.amount, 0) AS confirmed_amount,
-                           ${rank}
-                      FROM sites AS site
-                      ${publicJoin}
-                      ${byWork ? "LEFT JOIN work_totals AS wt ON wt.api_client_id = site.client_id" : ""}
-                      LEFT JOIN confirmed_totals AS ct ON ct.api_client_id = site.client_id
-                     WHERE site.deleted_at IS NULL AND ${searchPredicate}
-                ), page_rows AS (
-                    SELECT * FROM ranked
-                     WHERE ? IS NULL OR (${first}, ${second}) < (?, ?)
-                        OR (${first} = ? AND ${second} = ? AND client_id > ?)
-                     ORDER BY ${order} LIMIT ?
-                )
-                SELECT 0 AS is_total, page_rows.*,
-                       NULL AS total_sites, NULL AS accepting_sites, NULL AS total_amount
-                  FROM page_rows
-                UNION ALL
-                SELECT 1, NULL, NULL, NULL, NULL, NULL, NULL, ${OVERVIEW_TOTALS}
-                ORDER BY is_total ASC, ${order}
-            `).all(
-                confirmedFrom, confirmedTo, accepting, accepting, q, q, q,
-                primary, primary, secondary, primary, secondary, position?.keys[1] ?? null, limit + 1,
-            ) as unknown as CombinedRow[];
-            totals = combined.find(row => Number(row.is_total) === 1);
-            rows = combined.filter(row => Number(row.is_total) === 0);
-        } else {
-            rows = db.prepare(`
-                SELECT site.client_id, ${publicId} AS api_client_id, site.configuration
+        const byId = sortBy === "client_id";
+        const byWork = sortBy === "work_items";
+        const first = byWork ? "work_count" : "confirmed_amount";
+        const second = byWork ? "confirmed_amount" : "accepting_order";
+        const order = byId ? "client_id ASC" : `${first} DESC, ${second} DESC, client_id ASC`;
+        const seek = !position ? "" : byId ? "WHERE client_id > ?"
+            : `WHERE (${first}, ${second}) < (?, ?) OR (${first} = ? AND ${second} = ? AND client_id > ?)`;
+        const secondary = position && !byId ? Number(position.keys[0]) : null;
+        const parameters = !position ? [] : byId ? [position.value]
+            : [position.value, secondary, position.value, secondary, position.keys[1]!];
+        const work = workTotals(useWorkItemsIndex, hasTargetOrigin, !byWork);
+        const rank = byWork ? "COALESCE(wt.n, 0) AS work_count" :
+            "CASE WHEN json_extract(site.configuration,'$.accepting_orders') = 1 THEN 1 ELSE 0 END AS accepting_order";
+        const receipts = "COALESCE(ct.n, 0) AS confirmed_count, COALESCE(ct.amount, 0) AS confirmed_amount";
+        const period = [confirmedFrom, confirmedTo];
+
+        // ID order only needs per-site receipts for the page. Monetary rankings need every site.
+        const rows = db.prepare(`
+            WITH confirmed_totals AS MATERIALIZED (${confirmationTotals(useConfirmedIndex, byId ? "total" : "rank")}),
+            ${byWork ? `work_totals AS (${work}),` : ""}
+            ranked AS (
+                SELECT site.client_id, ${publicId} AS api_client_id
+                       ${byId ? "" : `, ${receipts}, ${rank}`}
                   FROM sites AS site
                   ${publicJoin}
-                 WHERE site.deleted_at IS NULL AND (? IS NULL OR site.client_id > ?)
-                   AND ${searchPredicate}
-                 ORDER BY site.client_id LIMIT ?
-            `).all(position?.value ?? null, position?.value ?? null, accepting, accepting, q, q, q, limit + 1) as typeof rows;
-        }
-        const selected = rows.slice(0, limit), ids = JSON.stringify(selected.map(row => row.client_id));
-        const pending = selected.length === 0
-            ? []
-            : db.prepare(`
-                SELECT selected.value AS api_client_id, count(*) AS n
-                  FROM json_each(?) AS selected
-                  CROSS JOIN payment_orders AS o
-                 WHERE o.api_client_id = selected.value
-                   AND o.checkout_status = 'OPEN'
-                   AND o.payment_status = 'UNPAID'
-                   AND o.expires_at > ?
-                 GROUP BY selected.value
-            `).all(ids, now);
-        const confirmed = sortBy === "client_id" && selected.length > 0
-            ? db.prepare(confirmationTotals(useConfirmedIndex, true)).all(confirmedFrom, confirmedTo, ids)
-            : [];
-        const work = sortBy === "work_items" || selected.length === 0
-            ? []
-            : db.prepare(workTotals(useWorkItemsIndex, hasTargetOrigin, true)).all(ids);
-        totals ??= db.prepare(`
-            WITH confirmed_totals AS (${activeConfirmedSql})
-            SELECT ${OVERVIEW_TOTALS}
-        `).get(confirmedFrom, confirmedTo) as SiteOverviewTotals | undefined;
-        const byId = (values: typeof pending) => new Map(values.map(row => [String(row.api_client_id), row]));
-        const p = byId(pending), c = byId(confirmed), w = byId(work);
+                  ${byWork ? "LEFT JOIN work_totals AS wt ON wt.api_client_id = site.client_id" : ""}
+                  ${byId ? "" : "LEFT JOIN confirmed_totals AS ct ON ct.api_client_id = site.client_id"}
+                 WHERE site.deleted_at IS NULL AND ${searchPredicate}
+            ), page AS MATERIALIZED (
+                SELECT * FROM ranked ${seek} ORDER BY ${order} LIMIT ?
+            )
+            SELECT totals.*, page.*,
+                   (SELECT configuration FROM sites WHERE client_id = page.client_id) AS configuration,
+                   CASE WHEN page.client_id IS NOT NULL THEN (
+                       SELECT COUNT(*) FROM payment_orders o
+                        WHERE o.api_client_id = page.client_id AND o.checkout_status = 'OPEN'
+                          AND o.payment_status = 'UNPAID' AND o.expires_at > ?
+                   ) END AS pending_orders
+              FROM (SELECT ${OVERVIEW_TOTALS}) totals LEFT JOIN page ON TRUE
+             ORDER BY ${order}
+        `).all(...period, accepting, accepting, q, q, q, ...parameters, limit + 1, now);
+        const totals = rows[0]!;
+        const selected = totals.client_id === null ? [] : rows.slice(0, limit);
+        const details = byWork || !selected.length ? [] : db.prepare(`
+            WITH selected AS (SELECT value AS id FROM json_each(?)),
+                 work AS (${work})
+            SELECT s.id, COALESCE(work.n, 0) AS work_count ${byId ? ", " + receipts : ""}
+            FROM selected s LEFT JOIN work ON work.api_client_id = s.id
+            ${byId ? `LEFT JOIN (${confirmationTotals(useConfirmedIndex, "page")}) ct ON ct.api_client_id = s.id` : ""}
+        `).all(JSON.stringify(selected.map(row => row.client_id)), ...(byId ? period : []));
+        const metrics = new Map(details.map(detail => [detail.id, detail]));
         const data = selected.map(row => {
-            const config = siteConfigurationSchema.parse(JSON.parse(row.configuration));
-            return { client_id: row.client_id, api_client_id: row.api_client_id, name: config.name, accepting_orders: config.accepting_orders, notifications_enabled: config.notifications_enabled,
-                confirmed_count: sortBy === "client_id" ? Number(c.get(row.client_id)?.n ?? 0) : Number(row.confirmed_count ?? 0),
-                confirmed_amount_cents: sortBy === "client_id" ? Number(c.get(row.client_id)?.amount ?? 0) : Number(row.confirmed_amount ?? 0),
-                pending_orders: Number(p.get(row.client_id)?.n ?? 0),
-                work_items: sortBy === "work_items" ? Number(row.work_count ?? 0) : Number(w.get(row.client_id)?.n ?? 0) };
+            const config = siteConfigurationSchema.parse(JSON.parse(row.configuration as string));
+            const clientId = row.client_id as string;
+            const facts = metrics.get(clientId);
+            return {
+                client_id: clientId,
+                api_client_id: row.api_client_id as string,
+                name: config.name,
+                accepting_orders: config.accepting_orders,
+                notifications_enabled: config.notifications_enabled,
+                confirmed_count: Number(row.confirmed_count ?? facts?.confirmed_count),
+                confirmed_amount_cents: Number(row.confirmed_amount ?? facts?.confirmed_amount),
+                pending_orders: Number(row.pending_orders),
+                work_items: Number(row.work_count ?? facts?.work_count),
+            };
         });
         const last = data.at(-1);
         const nextCursor = rows.length > limit && last
@@ -222,9 +181,9 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
                     : encodeListCursor("site-overview", cursorBinding, { value: last.client_id, keys: ["site"] })
             : null;
         return {
-            total_confirmed_amount_cents: Number(totals?.total_amount ?? 0),
-            total_sites: Number(totals?.total_sites ?? 0),
-            total_accepting_sites: Number(totals?.accepting_sites ?? 0),
+            total_confirmed_amount_cents: Number(totals.total_amount),
+            total_sites: Number(totals.total_sites),
+            total_accepting_sites: Number(totals.accepting_sites),
             data,
             page: { next_cursor: nextCursor },
         };
