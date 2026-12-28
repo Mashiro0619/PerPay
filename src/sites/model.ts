@@ -61,30 +61,7 @@ import {
   CHECKOUT_THEME_MODES,
   CHECKOUT_TRUST_BADGE_MAX_LENGTH,
   CHECKOUT_TRUST_BADGES_MAX_COUNT,
-  DEFAULT_CHECKOUT_AMOUNT_EMPHASIS,
-  DEFAULT_CHECKOUT_AUTO_RETURN_SECONDS,
-  DEFAULT_CHECKOUT_BANNER_ALIGN,
-  DEFAULT_CHECKOUT_BANNER_HEIGHT,
-  DEFAULT_CHECKOUT_BG_BLUR,
-  DEFAULT_CHECKOUT_BG_OVERLAY,
-  DEFAULT_CHECKOUT_BRAND_ACCENT,
-  DEFAULT_CHECKOUT_BUTTON_STYLE,
-  DEFAULT_CHECKOUT_CARD_STYLE,
-  DEFAULT_CHECKOUT_CARD_WIDTH,
-  DEFAULT_CHECKOUT_CORNER_STYLE,
-  DEFAULT_CHECKOUT_DENSITY,
-  DEFAULT_CHECKOUT_DESKTOP_LAYOUT,
-  DEFAULT_CHECKOUT_FONT_STYLE,
-  DEFAULT_CHECKOUT_LOGO_SHAPE,
-  DEFAULT_CHECKOUT_NOTICE_TONE,
-  DEFAULT_CHECKOUT_PAYMENT_BLOCKS,
-  DEFAULT_CHECKOUT_QR_CENTER_BADGE,
-  DEFAULT_CHECKOUT_QR_DOT_STYLE,
-  DEFAULT_CHECKOUT_QR_FRAME_STYLE,
-  DEFAULT_CHECKOUT_QR_SIZE,
-  DEFAULT_CHECKOUT_SUMMARY_BLOCKS,
-  DEFAULT_CHECKOUT_SURFACE_STYLE,
-  DEFAULT_CHECKOUT_THEME_MODE,
+  DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS,
   normalizeCheckoutBlockOrder,
   normalizeCheckoutHexColor,
   sanitizeCheckoutCustomCss,
@@ -93,10 +70,7 @@ import {
   CHECKOUT_LOGO_MAX_BASE64_LENGTH,
 } from "../shared/checkout-logo.ts";
 import { isVerifiedCheckoutLogoPngBase64 } from "./checkout-logo.ts";
-import {
-  CHECKOUT_LOCALES,
-  DEFAULT_CHECKOUT_LOCALE,
-} from "../shared/checkout-i18n.ts";
+import { CHECKOUT_LOCALES } from "../shared/checkout-i18n.ts";
 
 /** A website identity is independent of its credentials and collection source. */
 export const siteClientIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/);
@@ -241,7 +215,6 @@ export const checkoutConfirmedGuideSchema = z
 
 function checkoutBlockOrderSchema<T extends string>(
   allowed: readonly T[],
-  fallback: readonly T[],
   label: string,
 ) {
   return z
@@ -256,8 +229,7 @@ function checkoutBlockOrderSchema<T extends string>(
         return z.NEVER;
       }
       return [...normalized];
-    })
-    .default([...fallback]);
+    });
 }
 
 const checkoutCustomCssSchema = z
@@ -279,86 +251,61 @@ const checkoutCustomCssSchema = z
     return trimmed;
   });
 
-export const checkoutThemeConfigShape = {
-  checkout_theme_mode: z
-    .enum(CHECKOUT_THEME_MODES)
-    .default(DEFAULT_CHECKOUT_THEME_MODE),
-  checkout_desktop_layout: z
-    .enum(CHECKOUT_DESKTOP_LAYOUTS)
-    .default(DEFAULT_CHECKOUT_DESKTOP_LAYOUT),
-  checkout_split_reverse: z.boolean().default(false),
-  checkout_brand_accent: z
-    .enum(CHECKOUT_BRAND_ACCENTS)
-    .default(DEFAULT_CHECKOUT_BRAND_ACCENT),
-  checkout_brand_color: checkoutHexColorSchema.default(null),
-  checkout_brand_secondary_color: checkoutHexColorSchema.default(null),
-  checkout_bg_color_light: checkoutHexColorSchema.default(null),
-  checkout_bg_color_dark: checkoutHexColorSchema.default(null),
-  checkout_surface_style: z
-    .enum(CHECKOUT_SURFACE_STYLES)
-    .default(DEFAULT_CHECKOUT_SURFACE_STYLE),
-  checkout_card_style: z
-    .enum(CHECKOUT_CARD_STYLES)
-    .default(DEFAULT_CHECKOUT_CARD_STYLE),
-  checkout_card_width: z
-    .enum(CHECKOUT_CARD_WIDTHS)
-    .default(DEFAULT_CHECKOUT_CARD_WIDTH),
-  checkout_density: z
-    .enum(CHECKOUT_DENSITIES)
-    .default(DEFAULT_CHECKOUT_DENSITY),
-  checkout_corner_style: z
-    .enum(CHECKOUT_CORNER_STYLES)
-    .default(DEFAULT_CHECKOUT_CORNER_STYLE),
-  checkout_font_style: z
-    .enum(CHECKOUT_FONT_STYLES)
-    .default(DEFAULT_CHECKOUT_FONT_STYLE),
-  checkout_amount_emphasis: z
-    .enum(CHECKOUT_AMOUNT_EMPHASES)
-    .default(DEFAULT_CHECKOUT_AMOUNT_EMPHASIS),
-  checkout_button_style: z
-    .enum(CHECKOUT_BUTTON_STYLES)
-    .default(DEFAULT_CHECKOUT_BUTTON_STYLE),
-  checkout_button_pill: z.boolean().default(false),
-  checkout_logo_shape: z
-    .enum(CHECKOUT_LOGO_SHAPES)
-    .default(DEFAULT_CHECKOUT_LOGO_SHAPE),
-  checkout_qr_dot_style: z
-    .enum(CHECKOUT_QR_DOT_STYLES)
-    .default(DEFAULT_CHECKOUT_QR_DOT_STYLE),
-  checkout_qr_center_badge: z
-    .enum(CHECKOUT_QR_CENTER_BADGES)
-    .default(DEFAULT_CHECKOUT_QR_CENTER_BADGE),
-  checkout_qr_frame_style: z
-    .enum(CHECKOUT_QR_FRAME_STYLES)
-    .default(DEFAULT_CHECKOUT_QR_FRAME_STYLE),
-  checkout_qr_fg_color: checkoutHexColorSchema.default(null),
-  checkout_qr_size: z
-    .enum(CHECKOUT_QR_SIZES)
-    .default(DEFAULT_CHECKOUT_QR_SIZE),
+// Apply defaults once when constructing the validators, in the existing field order.
+// Keep the schema type for each key so site input and theme picks stay precise.
+function withDisplayDefaults<S extends Record<string, z.ZodType>>(
+  fields: S,
+  defaults: { [K in keyof S]: z.output<S[K]> },
+) {
+  const entries = Object.entries(fields).map(([key, schema]) => {
+    const value = defaults[key];
+    return [key, schema.default(Array.isArray(value) ? [...value] : value)];
+  });
+  return Object.fromEntries(entries) as { [K in keyof S]: z.ZodDefault<S[K]> };
+}
+
+export const checkoutThemeConfigShape = withDisplayDefaults({
+  checkout_theme_mode: z.enum(CHECKOUT_THEME_MODES),
+  checkout_desktop_layout: z.enum(CHECKOUT_DESKTOP_LAYOUTS),
+  checkout_split_reverse: z.boolean(),
+  checkout_brand_accent: z.enum(CHECKOUT_BRAND_ACCENTS),
+  checkout_brand_color: checkoutHexColorSchema,
+  checkout_brand_secondary_color: checkoutHexColorSchema,
+  checkout_bg_color_light: checkoutHexColorSchema,
+  checkout_bg_color_dark: checkoutHexColorSchema,
+  checkout_surface_style: z.enum(CHECKOUT_SURFACE_STYLES),
+  checkout_card_style: z.enum(CHECKOUT_CARD_STYLES),
+  checkout_card_width: z.enum(CHECKOUT_CARD_WIDTHS),
+  checkout_density: z.enum(CHECKOUT_DENSITIES),
+  checkout_corner_style: z.enum(CHECKOUT_CORNER_STYLES),
+  checkout_font_style: z.enum(CHECKOUT_FONT_STYLES),
+  checkout_amount_emphasis: z.enum(CHECKOUT_AMOUNT_EMPHASES),
+  checkout_button_style: z.enum(CHECKOUT_BUTTON_STYLES),
+  checkout_button_pill: z.boolean(),
+  checkout_logo_shape: z.enum(CHECKOUT_LOGO_SHAPES),
+  checkout_qr_dot_style: z.enum(CHECKOUT_QR_DOT_STYLES),
+  checkout_qr_center_badge: z.enum(CHECKOUT_QR_CENTER_BADGES),
+  checkout_qr_frame_style: z.enum(CHECKOUT_QR_FRAME_STYLES),
+  checkout_qr_fg_color: checkoutHexColorSchema,
+  checkout_qr_size: z.enum(CHECKOUT_QR_SIZES),
   checkout_bg_blur: z
     .number()
     .int()
     .min(CHECKOUT_BG_BLUR_MIN)
-    .max(CHECKOUT_BG_BLUR_MAX)
-    .default(DEFAULT_CHECKOUT_BG_BLUR),
+    .max(CHECKOUT_BG_BLUR_MAX),
   checkout_bg_overlay: z
     .number()
     .int()
     .min(CHECKOUT_BG_OVERLAY_MIN)
-    .max(CHECKOUT_BG_OVERLAY_MAX)
-    .default(DEFAULT_CHECKOUT_BG_OVERLAY),
-  checkout_banner_height: z
-    .enum(CHECKOUT_BANNER_HEIGHTS)
-    .default(DEFAULT_CHECKOUT_BANNER_HEIGHT),
-  checkout_banner_align: z
-    .enum(CHECKOUT_BANNER_ALIGNS)
-    .default(DEFAULT_CHECKOUT_BANNER_ALIGN),
-  checkout_custom_css: checkoutCustomCssSchema.default(null),
+    .max(CHECKOUT_BG_OVERLAY_MAX),
+  checkout_banner_height: z.enum(CHECKOUT_BANNER_HEIGHTS),
+  checkout_banner_align: z.enum(CHECKOUT_BANNER_ALIGNS),
+  checkout_custom_css: checkoutCustomCssSchema,
   checkout_support_qr_label: checkoutOptionalTextSchema(
     CHECKOUT_SUPPORT_QR_LABEL_MAX_LENGTH,
-  ).default(null),
-  checkout_locale: z.enum(CHECKOUT_LOCALES).default(DEFAULT_CHECKOUT_LOCALE),
-  checkout_show_locale_toggle: z.boolean().default(false),
+  ),
+  checkout_locale: z.enum(CHECKOUT_LOCALES),
+  checkout_show_locale_toggle: z.boolean(),
   checkout_auto_return_seconds: z
     .number()
     .int("自动返回秒数须为整数。")
@@ -370,67 +317,59 @@ export const checkoutThemeConfigShape = {
       CHECKOUT_AUTO_RETURN_MAX_SECONDS,
       `自动返回时间不能超过 ${CHECKOUT_AUTO_RETURN_MAX_SECONDS} 秒。`,
     )
-    .nullable()
-    .default(DEFAULT_CHECKOUT_AUTO_RETURN_SECONDS),
+    .nullable(),
   checkout_subtitle: checkoutOptionalTextSchema(
     CHECKOUT_SUBTITLE_MAX_LENGTH,
-  ).default(null),
+  ),
   checkout_help_label: checkoutOptionalTextSchema(
     CHECKOUT_HELP_LABEL_MAX_LENGTH,
-  ).default(null),
-  checkout_show_brand: z.boolean().default(true),
-  checkout_show_merchant_order_no: z.boolean().default(true),
-  checkout_show_countdown: z.boolean().default(true),
-  checkout_show_amount_adjustment: z.boolean().default(true),
-  checkout_show_alipay_launch: z.boolean().default(true),
-  checkout_show_theme_toggle: z.boolean().default(false),
-  checkout_show_payment_instructions: z.boolean().default(true),
-  checkout_show_expired_detail: z.boolean().default(true),
-  checkout_show_disputed_detail: z.boolean().default(true),
-  checkout_show_closed_detail: z.boolean().default(true),
-  checkout_payment_instructions: checkoutOptionalTextSchema().default(null),
-  checkout_adjustment_hint: checkoutOptionalTextSchema().default(null),
-  checkout_notice: checkoutOptionalTextSchema().default(null),
-  checkout_notice_tone: z
-    .enum(CHECKOUT_NOTICE_TONES)
-    .default(DEFAULT_CHECKOUT_NOTICE_TONE),
+  ),
+  checkout_show_brand: z.boolean(),
+  checkout_show_merchant_order_no: z.boolean(),
+  checkout_show_countdown: z.boolean(),
+  checkout_show_amount_adjustment: z.boolean(),
+  checkout_show_alipay_launch: z.boolean(),
+  checkout_show_theme_toggle: z.boolean(),
+  checkout_show_payment_instructions: z.boolean(),
+  checkout_show_expired_detail: z.boolean(),
+  checkout_show_disputed_detail: z.boolean(),
+  checkout_show_closed_detail: z.boolean(),
+  checkout_payment_instructions: checkoutOptionalTextSchema(),
+  checkout_adjustment_hint: checkoutOptionalTextSchema(),
+  checkout_notice: checkoutOptionalTextSchema(),
+  checkout_notice_tone: z.enum(CHECKOUT_NOTICE_TONES),
   checkout_trust_badges: z
     .array(checkoutListTextItemSchema(CHECKOUT_TRUST_BADGE_MAX_LENGTH, "信任标签"))
-    .max(CHECKOUT_TRUST_BADGES_MAX_COUNT, `信任标签最多 ${CHECKOUT_TRUST_BADGES_MAX_COUNT} 条。`)
-    .default([]),
+    .max(CHECKOUT_TRUST_BADGES_MAX_COUNT, `信任标签最多 ${CHECKOUT_TRUST_BADGES_MAX_COUNT} 条。`),
   checkout_pay_heading: checkoutOptionalTextSchema(
     CHECKOUT_PAY_HEADING_MAX_LENGTH,
-  ).default(null),
+  ),
   checkout_query_button_label: checkoutOptionalTextSchema(
     CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH,
-  ).default(null),
+  ),
   checkout_footer_text: checkoutOptionalTextSchema(
     CHECKOUT_FOOTER_TEXT_MAX_LENGTH,
-  ).default(null),
+  ),
   checkout_highlights: z
     .array(checkoutListTextItemSchema(CHECKOUT_HIGHLIGHT_MAX_LENGTH, "权益说明"))
-    .max(CHECKOUT_HIGHLIGHTS_MAX_COUNT, `权益与须知最多 ${CHECKOUT_HIGHLIGHTS_MAX_COUNT} 条。`)
-    .default([]),
+    .max(CHECKOUT_HIGHLIGHTS_MAX_COUNT, `权益与须知最多 ${CHECKOUT_HIGHLIGHTS_MAX_COUNT} 条。`),
   checkout_faq: z
     .array(checkoutFaqItemSchema)
-    .max(CHECKOUT_FAQ_MAX_COUNT, `常见问题最多 ${CHECKOUT_FAQ_MAX_COUNT} 条。`)
-    .default([]),
-  checkout_confirmed_guide: checkoutConfirmedGuideSchema.default(null),
+    .max(CHECKOUT_FAQ_MAX_COUNT, `常见问题最多 ${CHECKOUT_FAQ_MAX_COUNT} 条。`),
+  checkout_confirmed_guide: checkoutConfirmedGuideSchema,
   checkout_summary_blocks: checkoutBlockOrderSchema(
     CHECKOUT_SUMMARY_BLOCKS,
-    DEFAULT_CHECKOUT_SUMMARY_BLOCKS,
     "左侧信息区块排序",
   ),
   checkout_payment_blocks: checkoutBlockOrderSchema(
     CHECKOUT_PAYMENT_BLOCKS,
-    DEFAULT_CHECKOUT_PAYMENT_BLOCKS,
     "付款区块排序",
   ),
-  checkout_confirmed_detail: checkoutOptionalTextSchema().default(null),
-  checkout_expired_detail: checkoutOptionalTextSchema().default(null),
-  checkout_disputed_detail: checkoutOptionalTextSchema().default(null),
-  checkout_closed_detail: checkoutOptionalTextSchema().default(null),
-};
+  checkout_confirmed_detail: checkoutOptionalTextSchema(),
+  checkout_expired_detail: checkoutOptionalTextSchema(),
+  checkout_disputed_detail: checkoutOptionalTextSchema(),
+  checkout_closed_detail: checkoutOptionalTextSchema(),
+}, DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS);
 
 export const siteDisplaySchema = z.object({
   checkout_theme_id: z
