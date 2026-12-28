@@ -448,46 +448,29 @@ export function CheckoutApp({
     },
   );
 
+  const interactive = isPreview && previewInteractive;
   function studioTargetProps(target: CheckoutStudioTarget) {
-    if (!isPreview || !previewInteractive) return {};
+    if (!interactive) return {};
     return {
       tabIndex: 0,
       "data-studio-target": target,
       "data-studio-label": STUDIO_TARGET_LABELS[target],
       "data-studio-active": previewActiveTarget === target ? "true" : undefined,
-      onClick: (event: MouseEvent<HTMLElement>) => {
-        const hit =
-          event.target instanceof Element
-            ? event.target.closest("[data-studio-target]")
-            : null;
-        if (hit && hit !== event.currentTarget) return;
-        event.preventDefault();
-        event.stopPropagation();
-        onPreviewSelect?.(target);
-      },
-      onDoubleClick: (event: MouseEvent<HTMLElement>) => {
-        const hit =
-          event.target instanceof Element
-            ? event.target.closest("[data-studio-target]")
-            : null;
-        if (hit && hit !== event.currentTarget) return;
-        event.preventDefault();
-        event.stopPropagation();
-        onPreviewEdit?.(target);
-      },
-      onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
-        if (event.target !== event.currentTarget) return;
-        if (event.key === "Enter") {
-          event.preventDefault();
-          event.stopPropagation();
-          onPreviewEdit?.(target);
-        } else if (event.key === " ") {
-          event.preventDefault();
-          event.stopPropagation();
-          onPreviewSelect?.(target);
-        }
-      },
     };
+  }
+
+  // Capture pointer activation before buttons and links, including nested preview targets.
+  function activateTarget(event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) {
+    if (!(event.target instanceof Element)) return;
+    const hit = event.target.closest<HTMLElement>("[data-studio-target]");
+    const target = hit?.dataset.studioTarget as CheckoutStudioTarget | undefined;
+    if (!target || !Object.hasOwn(STUDIO_TARGET_LABELS, target)) return;
+    const key = "key" in event ? event.key : undefined;
+    if (key !== undefined && (hit !== event.target || (key !== "Enter" && key !== " "))) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (key === "Enter" || event.type === "dblclick") onPreviewEdit?.(target);
+    else onPreviewSelect?.(target);
   }
 
   async function copyField(field: "amount" | "orderNo" | "launch", amount = cents) {
@@ -1780,6 +1763,9 @@ export function CheckoutApp({
     <div
       className="checkout-page checkout-stage grid min-h-svh grid-cols-[minmax(0,1fr)] grid-rows-[1fr_auto_1fr]"
       data-checkout-page
+      onClickCapture={interactive ? activateTarget : undefined}
+      onDoubleClickCapture={interactive ? activateTarget : undefined}
+      onKeyDown={interactive ? activateTarget : undefined}
       data-payment-paused={paymentPaused || undefined}
       data-desktop-layout={desktopLayout}
       data-split-reverse={isFullBleedSplit && display.split_reverse ? "true" : undefined}

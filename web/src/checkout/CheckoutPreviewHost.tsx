@@ -8,7 +8,7 @@ import {
   CHECKOUT_STUDIO_SAMPLE_ORDERS,
   type CheckoutStudioParentToIframeMessage,
   type CheckoutStudioPreviewPayload,
-  type CheckoutStudioTarget,
+  type CheckoutStudioIframeToParentMessage,
 } from "./studio-preview-protocol";
 
 const PREVIEW_QR_PAYLOAD = "https://qr.alipay.com/perpay-checkout-studio-preview";
@@ -55,6 +55,21 @@ function createDefaultPreviewPayload(
   };
 }
 
+function notifyStudio(message: CheckoutStudioIframeToParentMessage) {
+  window.parent.postMessage(message, window.location.origin);
+}
+
+function handleShortcut(event: KeyboardEvent) {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.isComposing) return;
+  const key = event.key.toLowerCase();
+  const shortcut = key === "z" ? (event.shiftKey ? "redo" : "undo")
+    : key === "y" && !event.shiftKey ? "redo"
+    : key === "s" && !event.shiftKey ? "save" : null;
+  if (!shortcut) return;
+  event.preventDefault();
+  notifyStudio({ type: "perpay:studio-shortcut", shortcut });
+}
+
 export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutInitial }) {
   const baseTime = useRef(initial.serverTime || Date.now());
   const [payload, setPayload] = useState<CheckoutStudioPreviewPayload | null>(() =>
@@ -70,11 +85,11 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
       if (!data.payload || typeof data.payload !== "object") return;
       setPayload(data.payload);
     };
-    window.addEventListener("message", onMessage);
-    window.parent?.postMessage({ type: "perpay:studio-ready" }, window.location.origin);
-    return () => {
-      window.removeEventListener("message", onMessage);
-    };
+    const events = new AbortController();
+    window.addEventListener("message", onMessage, events);
+    window.addEventListener("keydown", handleShortcut, events);
+    notifyStudio({ type: "perpay:studio-ready" });
+    return () => events.abort();
   }, []);
 
   const hasPayload = payload !== null;
@@ -188,90 +203,6 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
     };
   }, [initial, payload, qrBlobUrl, logoBlobUrl]);
 
-  const interactiveRef = useRef(payload?.interactiveHotspots ?? true);
-  interactiveRef.current = payload?.interactiveHotspots ?? true;
-
-  // Document-level capture listeners guarantee click/double-click hotspot selection works
-  // reliably across nested buttons, disabled preview controls, and scaled iframes.
-  useEffect(() => {
-    const resolveTarget = (event: Event): CheckoutStudioTarget | null => {
-      if (!interactiveRef.current) return null;
-      const el = event.target instanceof Element ? event.target : null;
-      const hit = el?.closest?.("[data-studio-target]") as HTMLElement | null;
-      const target = hit?.dataset.studioTarget as CheckoutStudioTarget | undefined;
-      return target ?? null;
-    };
-
-    const onDocClick = (event: MouseEvent) => {
-      const target = resolveTarget(event);
-      if (!target) return;
-      event.preventDefault();
-      event.stopPropagation();
-      window.parent?.postMessage(
-        { type: "perpay:studio-select", target },
-        window.location.origin,
-      );
-    };
-
-    const onDocDblClick = (event: MouseEvent) => {
-      const target = resolveTarget(event);
-      if (!target) return;
-      event.preventDefault();
-      event.stopPropagation();
-      window.parent?.postMessage(
-        { type: "perpay:studio-edit", target },
-        window.location.origin,
-      );
-    };
-
-    const onDocKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.isComposing) return;
-      const key = event.key.toLowerCase();
-      if (key === "z") {
-        event.preventDefault();
-        window.parent?.postMessage(
-          { type: "perpay:studio-shortcut", shortcut: event.shiftKey ? "redo" : "undo" },
-          window.location.origin,
-        );
-      } else if (key === "y" && !event.shiftKey) {
-        event.preventDefault();
-        window.parent?.postMessage(
-          { type: "perpay:studio-shortcut", shortcut: "redo" },
-          window.location.origin,
-        );
-      } else if (key === "s" && !event.shiftKey) {
-        event.preventDefault();
-        window.parent?.postMessage(
-          { type: "perpay:studio-shortcut", shortcut: "save" },
-          window.location.origin,
-        );
-      }
-    };
-
-    document.addEventListener("click", onDocClick, true);
-    document.addEventListener("dblclick", onDocDblClick, true);
-    window.addEventListener("keydown", onDocKeyDown);
-    return () => {
-      document.removeEventListener("click", onDocClick, true);
-      document.removeEventListener("dblclick", onDocDblClick, true);
-      window.removeEventListener("keydown", onDocKeyDown);
-    };
-  }, []);
-
-  const handleStudioSelect = (target: CheckoutStudioTarget) => {
-    window.parent?.postMessage(
-      { type: "perpay:studio-select", target },
-      window.location.origin,
-    );
-  };
-
-  const handleStudioEdit = (target: CheckoutStudioTarget) => {
-    window.parent?.postMessage(
-      { type: "perpay:studio-edit", target },
-      window.location.origin,
-    );
-  };
-
   if (!payload || !liveInitial || (payload.orderState === "UNPAID" && !qrBlobUrl)) {
     return null;
   }
@@ -281,8 +212,8 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
       initial={liveInitial}
       previewActiveTarget={payload.activeTarget ?? null}
       previewInteractive={payload.interactiveHotspots ?? true}
-      onPreviewSelect={handleStudioSelect}
-      onPreviewEdit={handleStudioEdit}
+      onPreviewSelect={target => notifyStudio({ type: "perpay:studio-select", target })}
+      onPreviewEdit={target => notifyStudio({ type: "perpay:studio-edit", target })}
     />
   );
 }
