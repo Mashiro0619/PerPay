@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import {
   CheckIcon,
@@ -84,23 +84,25 @@ function refreshThemes() {
   ]);
 }
 
-export function CheckoutThemeLibraryDialog({
-  open,
-  onOpenChange,
-  currentDisplay,
-  currentAssetOwner,
-  disabled = false,
-  onApplyTheme,
-  onUnboundTheme,
-}: {
+interface ThemeLibraryProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  currentDisplay?: SiteCheckoutDisplay;
-  currentAssetOwner?: { readonly ownerType: CheckoutAssetOwnerType; readonly ownerId: string };
+  currentDisplay: SiteCheckoutDisplay;
+  currentAssetOwner: { readonly ownerType: CheckoutAssetOwnerType; readonly ownerId: string };
   disabled?: boolean;
-  onApplyTheme?: (nextDisplay: SiteCheckoutDisplay, theme: CheckoutThemeSnapshot) => void;
-  onUnboundTheme?: (themeId: string) => void;
-}) {
+  onApplyTheme: (display: SiteCheckoutDisplay) => void;
+  onChangeBinding: (themeId: string | null) => void;
+}
+
+export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
+  const { open, onOpenChange, currentDisplay, currentAssetOwner, disabled } = props;
+  // A request may finish after closing the library and editing the draft.
+  const editor = useRef<ThemeLibraryProps | null>(null);
+  useLayoutEffect(() => {
+    editor.current = props;
+    return () => { editor.current = null; };
+  }, [props]);
+
   const idPrefix = useId();
   const themesQuery = useQuery({ ...checkoutThemesQuery, enabled: open });
   const themes = themesQuery.data?.data ?? [];
@@ -117,7 +119,7 @@ export function CheckoutThemeLibraryDialog({
   const lastDeleteTargetRef = useRef<CheckoutThemeSnapshot | null>(null);
   if (deleteTarget) lastDeleteTargetRef.current = deleteTarget;
   const visibleDeleteTarget = deleteTarget ?? lastDeleteTargetRef.current;
-  const boundThemeId = currentDisplay?.checkout_theme_id ?? null;
+  const boundThemeId = currentDisplay.checkout_theme_id;
 
   function closeDialog() {
     setDialog((current) => current === dialog ? null : current);
@@ -129,13 +131,12 @@ export function CheckoutThemeLibraryDialog({
   }
 
   function applyTheme(theme: CheckoutThemeSnapshot) {
-    if (!currentDisplay || !onApplyTheme) return;
-    const next = applyCheckoutThemeConfigToDisplay(
+    props.onApplyTheme(applyCheckoutThemeConfigToDisplay(
       currentDisplay,
       theme.theme_config as Partial<CheckoutThemeConfig>,
       theme.theme_id,
-    );
-    onApplyTheme(next, theme);
+    ));
+    void queryClient.invalidateQueries({ queryKey: ["checkout-assets"] });
   }
 
   async function run(id: string, errorTitle: string, action: () => Promise<void>) {
@@ -155,38 +156,42 @@ export function CheckoutThemeLibraryDialog({
   }
 
   function handleCreate() {
-    if (!currentDisplay || !draft) return;
+    if (!draft || disabled) return;
     const name = draft.name.trim();
     if (!name) {
       toast.add({ title: "请输入主题名称", type: "warning" });
       return;
     }
     return run("create", "保存主题失败", async () => {
+      const config = extractCheckoutThemeConfig(currentDisplay);
       const { data } = await result(api.createCheckoutTheme({
         body: {
           name,
           description: draft.description.trim() || null,
-          theme_config: extractCheckoutThemeConfig(currentDisplay),
-          clone_assets_from: draft.cloneAssets && currentAssetOwner ? {
+          theme_config: config,
+          clone_assets_from: draft.cloneAssets ? {
             owner_type: currentAssetOwner.ownerType,
             owner_id: currentAssetOwner.ownerId,
-            inherit_theme_id: currentDisplay.checkout_theme_id,
+            inherit_theme_id: boundThemeId,
           } : undefined,
         },
       }));
       await refreshThemes();
+      const live = editor.current;
+      const bind = live && !live.disabled && live.currentDisplay.checkout_theme_id === boundThemeId &&
+        JSON.stringify(extractCheckoutThemeConfig(live.currentDisplay)) === JSON.stringify(config);
+      if (bind) live.onChangeBinding(data.theme_id);
       toast.add({
         title: `已保存主题「${data.name}」`,
-        description: onApplyTheme ? "已载入草稿，保存收银台后生效。" : undefined,
+        description: bind ? "已载入草稿，保存收银台后生效。" : undefined,
         type: "success",
       });
-      applyTheme(data);
-      setDraft(null);
+      setDraft((current) => current === draft ? null : current);
     });
   }
 
   function handleOverwrite() {
-    if (!overwriteTheme || !currentDisplay) return;
+    if (!overwriteTheme || disabled) return;
     const { theme_id, name, description, revision } = overwriteTheme;
     return run(theme_id, "更新主题失败", async () => {
       const { data } = await result(api.updateCheckoutTheme({
@@ -262,7 +267,8 @@ export function CheckoutThemeLibraryDialog({
         body: { revision },
       }));
       await Promise.all([refreshThemes(), queryClient.invalidateQueries({ queryKey: ["site-defaults"] })]);
-      onUnboundTheme?.(theme_id);
+      const live = editor.current;
+      if (live?.currentDisplay.checkout_theme_id === theme_id) live.onChangeBinding(null);
       toast.add({
         title: `已删除主题「${name}」`,
         description: data.unbound_site_count > 0
@@ -288,7 +294,7 @@ export function CheckoutThemeLibraryDialog({
             </DialogDescription>
           </DialogHeader>
 
-          {currentDisplay && !disabled && (
+          {!disabled && (
             <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3">
               {!draft ? (
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -336,21 +342,19 @@ export function CheckoutThemeLibraryDialog({
                       />
                     </Field>
                   </div>
-                  {currentAssetOwner && (
-                    <Field orientation="horizontal" className="items-center gap-2">
-                      <Checkbox
-                        id={`${idPrefix}-clone-assets`}
-                        checked={draft.cloneAssets}
-                        onCheckedChange={(c) => setDraft({ ...draft, cloneAssets: Boolean(c) })}
-                      />
-                      <FieldLabel
-                        htmlFor={`${idPrefix}-clone-assets`}
-                        className="cursor-pointer text-xs font-normal text-muted-foreground"
-                      >
-                        复制预览中的横幅和背景，不含 Logo 和客服码
-                      </FieldLabel>
-                    </Field>
-                  )}
+                  <Field orientation="horizontal" className="items-center gap-2">
+                    <Checkbox
+                      id={`${idPrefix}-clone-assets`}
+                      checked={draft.cloneAssets}
+                      onCheckedChange={(c) => setDraft({ ...draft, cloneAssets: Boolean(c) })}
+                    />
+                    <FieldLabel
+                      htmlFor={`${idPrefix}-clone-assets`}
+                      className="cursor-pointer text-xs font-normal text-muted-foreground"
+                    >
+                      复制预览中的横幅和背景，不含 Logo 和客服码
+                    </FieldLabel>
+                  </Field>
                   <div className="flex items-center justify-end gap-2">
                     <Button
                       type="button"
@@ -464,26 +468,24 @@ export function CheckoutThemeLibraryDialog({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {currentDisplay && onApplyTheme && (
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant={isBound ? "outline" : "default"}
-                              disabled={disabled}
-                              onClick={() => {
-                                applyTheme(theme);
-                                toast.add({
-                                  title: `已将「${theme.name}」载入草稿`,
-                                  description: "保存收银台后生效。",
-                                  type: "success",
-                                });
-                                setOpen(false);
-                              }}
-                            >
-                              {isBound ? "重新载入" : "套用并绑定"}
-                            </Button>
-                          )}
-                          {currentDisplay && !disabled && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant={isBound ? "outline" : "default"}
+                            disabled={disabled}
+                            onClick={() => {
+                              applyTheme(theme);
+                              toast.add({
+                                title: `已将「${theme.name}」载入草稿`,
+                                description: "保存收银台后生效。",
+                                type: "success",
+                              });
+                              setOpen(false);
+                            }}
+                          >
+                            {isBound ? "重新载入" : "套用并绑定"}
+                          </Button>
+                          {!disabled && (
                             <Button
                               type="button"
                               size="xs"

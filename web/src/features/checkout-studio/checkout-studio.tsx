@@ -2837,20 +2837,14 @@ export function CheckoutStudio({
 
       {/* Reusable Theme Library Dialog */}
       <CheckoutThemeLibraryDialog
+        key={ownerKey}
         open={themeLibraryOpen}
         onOpenChange={setThemeLibraryOpen}
         currentDisplay={display}
         currentAssetOwner={effectiveAssetOwner}
         disabled={disabled}
-        onApplyTheme={(next) => {
-          applySnapshot(next);
-          refreshAssets();
-        }}
-        onUnboundTheme={(removedId) => {
-          if (display.checkout_theme_id === removedId) {
-            patch({ checkout_theme_id: null }, { coalesce: false });
-          }
-        }}
+        onApplyTheme={applySnapshot}
+        onChangeBinding={(checkout_theme_id) => patch({ checkout_theme_id }, { coalesce: false })}
       />
     </>
   );

@@ -1624,15 +1624,10 @@ function PollingAndDefaultsSection({
                 currentDisplay={normDisplay}
                 currentAssetOwner={{ ownerType: "defaults", ownerId: "defaults" }}
                 disabled={locked}
-                onApplyTheme={(display) => {
-                  policy.patch({ display });
-                  void queryClient.invalidateQueries({ queryKey: ["checkout-assets"] });
-                }}
-                onUnboundTheme={(removedId) => {
-                  if (normDisplay.checkout_theme_id === removedId) {
-                      policy.patch({ display: { ...normDisplay, checkout_theme_id: null } });
-                  }
-                }}
+                onApplyTheme={(display) => policy.patch({ display })}
+                onChangeBinding={(checkout_theme_id) =>
+                  policy.patch({ display: { ...normDisplay, checkout_theme_id } })
+                }
               />
             </SettingsSectionRow>
           );

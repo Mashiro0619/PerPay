@@ -100,6 +100,36 @@ describe("CheckoutStudio 1:1 workbench", () => {
     return theme;
   }
 
+  it("binds a newly saved theme without reverting edits made after closing its dialog", async () => {
+    const user = userEvent.setup();
+    const data = mockTheme();
+    const pending = Promise.withResolvers<never>();
+    const create = vi.spyOn(api, "createCheckoutTheme").mockReturnValue(pending.promise);
+    render(<StudioHarness />);
+    await user.click(screen.getByRole("button", { name: "主题库" }));
+    await user.click(await screen.findByRole("button", { name: "保存为新主题" }));
+    fireEvent.change(screen.getByLabelText("主题名称"), { target: { value: data.name } });
+    await user.click(screen.getByRole("button", { name: "确认保存" }));
+    expect(create).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(screen.queryByText("收银台主题库")).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole("tab", { name: "内容" }));
+    const name = screen.getByLabelText("收银台品牌名");
+    fireEvent.change(name, { target: { value: "改名后" } });
+    await act(async () => pending.resolve({ data: { data }, response: Response.json({ data }) } as never));
+    expect(name).toHaveValue("改名后");
+    await user.click(screen.getByRole("button", { name: "主题库" }));
+    expect(await screen.findByText("已选用")).toBeVisible();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByText("收银台主题库")).not.toBeInTheDocument());
+    expect(name).toHaveValue("改名后");
+    await user.click(screen.getByRole("button", { name: "撤销更改" }));
+    expect(name).toHaveValue("改名后");
+    await user.click(screen.getByRole("button", { name: "撤销更改" }));
+    expect(name).toHaveValue("星辰商店");
+  });
+
   it("keeps the current confirmation when a dismissed update finishes", async () => {
     const theme = mockTheme();
     const pending = Promise.withResolvers<never>();
