@@ -19,8 +19,11 @@ export function useRevisionDraft<S extends { revision: number }, D extends objec
     : previous;
   if (state !== previous) setState(state);
 
-  function patch(changes: Partial<D>) {
-    setState((prev) => prev && { ...prev, draft: { ...prev.draft, ...changes } });
+  function patch(changes: Partial<D> | ((current: D) => D)) {
+    setState((prev) => prev && {
+      ...prev,
+      draft: typeof changes === "function" ? changes(prev.draft) : { ...prev.draft, ...changes },
+    });
   }
 
   function sync(source: S, merge?: (current: D, saved: D) => D) {

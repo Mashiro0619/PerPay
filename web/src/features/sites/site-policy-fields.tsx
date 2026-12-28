@@ -391,60 +391,69 @@ export function OrderPolicyCard({
   );
 }
 
-/**
- * Progressive-disclosure webhook retry & backoff tuning.
- * Folded by default so everyday merchants aren't greeted by raw ms/backoff knobs.
- */
-export function NotificationPolicyCard({
-  value,
+export function SitePolicyFields({
+  policy,
   onChange,
-  disabled = false,
-  defaultOpen = false,
+  disabled,
+  retryReveal = 0,
 }: {
-  value: SitePolicy["notification_delivery"];
-  onChange: (next: SitePolicy["notification_delivery"]) => void;
-  disabled?: boolean;
-  defaultOpen?: boolean;
+  policy: SitePolicy;
+  onChange: (next: SitePolicy) => void;
+  disabled: boolean;
+  retryReveal?: number;
 }) {
+  const value = policy.notification_delivery;
   const timeoutSec = Math.max(1, Math.min(30, Math.round(value.timeout_milliseconds / 1000)));
   const summaryHint = `超时 ${timeoutSec} 秒 · 最多 ${value.maximum_attempts} 次`;
 
   return (
-    <Disclosure
-      variant="bordered"
-      label="回调超时与重试"
-      hint={summaryHint}
-      defaultOpen={defaultOpen}
-    >
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        {RETRY_FIELDS.map(({ key, id, label, max, hint }) => {
-          const timeout = key === "timeout_milliseconds";
-          const current = timeout ? timeoutSec : value[key];
-          return (
-            <Field key={key}>
-              <FieldLabel htmlFor={id}>{label}</FieldLabel>
-              <IntegerInput
-                id={id}
-                min={1}
-                max={max}
-                value={current}
-                fallback={current}
-                disabled={disabled}
-                className="tabular-nums"
-                onCommit={(n) => onChange({ ...value, [key]: clamp(n, 1, max) * (timeout ? 1000 : 1) })}
-              />
-              <FieldDescription>{hint}</FieldDescription>
-            </Field>
-          );
-        })}
-      </div>
-      {value.retry_maximum_seconds < value.retry_base_seconds && (
-        <p className="mt-3 flex items-center gap-1.5 text-xs text-warning-foreground">
-          <AlertCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
-          最大重试间隔至少为 {value.retry_base_seconds} 秒。
-        </p>
-      )}
-    </Disclosure>
+    <div className="flex flex-col gap-5">
+      <OrderPolicyCard
+        value={policy.orders}
+        disabled={disabled}
+        onChange={orders => onChange({ ...policy, orders })}
+      />
+      <Disclosure
+        key={retryReveal}
+        variant="bordered"
+        label="回调超时与重试"
+        hint={summaryHint}
+        defaultOpen={retryReveal > 0}
+      >
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {RETRY_FIELDS.map(({ key, id, label, max, hint }) => {
+            const timeout = key === "timeout_milliseconds";
+            const current = timeout ? timeoutSec : value[key];
+            return (
+              <Field key={key}>
+                <FieldLabel htmlFor={id}>{label}</FieldLabel>
+                <IntegerInput
+                  id={id}
+                  min={1}
+                  max={max}
+                  value={current}
+                  fallback={current}
+                  disabled={disabled}
+                  className="tabular-nums"
+                  onCommit={(n) => {
+                    const input = clamp(n, 1, max);
+                    const next = { ...value, [key]: timeout ? input * 1000 : input };
+                    onChange({ ...policy, notification_delivery: next });
+                  }}
+                />
+                <FieldDescription>{hint}</FieldDescription>
+              </Field>
+            );
+          })}
+        </div>
+        {value.retry_maximum_seconds < value.retry_base_seconds && (
+          <p className="mt-3 flex items-center gap-1.5 text-xs text-warning-foreground">
+            <AlertCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            最大重试间隔至少为 {value.retry_base_seconds} 秒。
+          </p>
+        )}
+      </Disclosure>
+    </div>
   );
 }
 

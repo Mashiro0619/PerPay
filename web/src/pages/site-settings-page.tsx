@@ -29,15 +29,14 @@ import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useDraftNavigation } from "@/context/drafts";
 import { accountsKey, sitesKey, statusKey, useSiteQuery, useWorkspace, workItemsSummaryKey } from "@/context/workspace";
-import { normalizeSiteDisplay } from "@/features/checkout-studio/normalize-display";
+import { usePolicyDraft } from "@/features/sites/use-policy-draft";
 import { StudioWorkspace } from "@/features/checkout-studio/studio-workspace";
 import { SiteIntegrationPanel } from "@/features/sites/site-integration-panel";
 import {
   CollectionRoutingCard,
-  NotificationPolicyCard,
-  OrderPolicyCard,
+  SitePolicyFields,
 } from "@/features/sites/site-policy-fields";
-import { useDraftSave, useRevisionDraft } from "@/hooks/use-revision-draft";
+import { useDraftSave } from "@/hooks/use-revision-draft";
 import { siteBasePath } from "@/lib/scope";
 
 type SettingsNavKey = "general" | "policy" | "integration";
@@ -52,16 +51,6 @@ function parseNavSection(raw: string | undefined): SettingsNavKey {
   if (raw === "collection" || raw === "orders" || raw === "policy") return "policy";
   if (raw === "integration") return "integration";
   return "general";
-}
-
-function normalizeConfiguration(cfg: SiteConfiguration): SiteConfiguration {
-  return {
-    ...cfg,
-    policy: {
-      ...cfg.policy,
-      display: normalizeSiteDisplay(cfg.policy.display),
-    },
-  };
 }
 
 /**
@@ -138,12 +127,8 @@ function SiteSettingsEditor({
   const allowSameSiteSettings = (nextPath: string) =>
     nextPath === settingsBase || nextPath.startsWith(`${settingsBase}/`);
   const accounts = accountsQuery.data?.data;
-  const editor = useRevisionDraft(
-    site,
-    (source) => normalizeConfiguration(source.configuration),
-    (draft, base) => JSON.stringify(draft) !== JSON.stringify(base),
-  );
-  const { draft, base, revision } = editor.state!;
+  const editor = usePolicyDraft(site, value => value.configuration, checkoutMode)!;
+  const { draft, base, revision } = editor;
   const isDirty = editor.dirty;
   const fields = useRef<HTMLDivElement>(null);
   const { saving, save } = useDraftSave();
@@ -271,11 +256,7 @@ function SiteSettingsEditor({
       );
       setFieldErrors({});
       if (res.data.client_id !== clientId) throw new Error("未收到对应网站的保存结果。");
-      editor.sync(res.data, (current, saved) => {
-        if (!checkoutMode) return current === draft ? saved : current;
-        if (current.policy.display !== draft.policy.display) return current;
-        return { ...current, policy: { ...current.policy, display: saved.policy.display } };
-      });
+      editor.accept(res.data);
       void publishSite(res.data);
       toast.add({ title: checkoutMode ? "收银台外观已保存" : "网站设置已保存", type: "success" });
     },
@@ -336,31 +317,17 @@ function SiteSettingsEditor({
   const formDisabled = demoReadOnly || saving;
 
   if (checkoutMode) {
-    // Build the write from the saved version. Other settings may have a separate draft.
-    const withoutDisplay = (config: SiteConfiguration) => {
-      const { display: _display, ...policy } = config.policy;
-      return JSON.stringify({ ...config, policy });
-    };
-    const display = draft.policy.display;
-    const updateDisplay = (next: SiteConfiguration["policy"]["display"]) =>
-      editor.patch({ policy: { ...draft.policy, display: next } });
-
     return (
       <StudioWorkspace
         key={site.client_id}
         siteId={site.client_id}
         title={site.configuration.name}
         backTo={settingsBase}
-        orderPolicy={draft.policy.orders}
-        value={display}
-        dirty={JSON.stringify(display) !== JSON.stringify(base.policy.display)}
-        otherDirty={isDirty && withoutDisplay(draft) !== withoutDisplay(base)}
+        {...editor.studioProps()}
         withinSettings={allowSameSiteSettings}
         disabled={formDisabled}
         saving={saving}
-        onChange={updateDisplay}
-        onReset={() => updateDisplay(base.policy.display)}
-        onSave={() => saveConfiguration({ ...base, policy: { ...base.policy, display } })}
+        onSave={() => saveConfiguration(editor.payload)}
       />
     );
   }
@@ -575,24 +542,12 @@ function SiteSettingsEditor({
               </div>
 
               <SettingsSectionRow title="订单与回调策略">
-                <div className="flex flex-col gap-5">
-                  <OrderPolicyCard
-                    value={draft.policy.orders}
-                    disabled={formDisabled}
-                    onChange={(orders) =>
-                      editor.patch({ policy: { ...draft.policy, orders } })
-                    }
-                  />
-                  <NotificationPolicyCard
-                    key={retryReveal}
-                    defaultOpen={retryReveal > 0}
-                    value={draft.policy.notification_delivery}
-                    disabled={formDisabled}
-                    onChange={(notification_delivery) =>
-                      editor.patch({ policy: { ...draft.policy, notification_delivery } })
-                    }
-                  />
-                </div>
+                <SitePolicyFields
+                  policy={draft.policy}
+                  disabled={formDisabled}
+                  retryReveal={retryReveal}
+                  onChange={policy => editor.patch({ policy })}
+                />
               </SettingsSectionRow>
             </div>
           )}

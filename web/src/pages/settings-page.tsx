@@ -28,7 +28,6 @@ import {
   type CollectionPolicyRequest,
   type DashboardChartType,
   type RuntimeSettingsEnvelope,
-  type SitePolicy,
 } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { SettingsSectionRow } from "@/components/detail-layout";
@@ -62,13 +61,13 @@ import { saveSiteDefaults, siteDefaultsQuery } from "@/lib/site-api";
 import { useDraftSave, useRevisionDraft } from "@/hooks/use-revision-draft";
 import { useDraftNavigation } from "@/context/drafts";
 import { settingsKey, statusKey, useWorkspace } from "@/context/workspace";
+import { usePolicyDraft } from "@/features/sites/use-policy-draft";
 import { normalizeSiteDisplay } from "@/features/checkout-studio/normalize-display";
 import { StudioWorkspace } from "@/features/checkout-studio/studio-workspace";
 import { CheckoutThemeLibraryDialog } from "@/features/checkout-studio/checkout-theme-library-dialog";
 import {
   IntegerInput,
-  NotificationPolicyCard,
-  OrderPolicyCard,
+  SitePolicyFields,
 } from "@/features/sites/site-policy-fields";
 import {
   backupIntervalLabel,
@@ -206,13 +205,6 @@ function useSettingsForm(dirty: boolean, dirtyRef: Ref<boolean>) {
 
 function normalizeChartType(raw: unknown): DashboardChartType {
   return raw === "BAR" || raw === "CUMULATIVE" ? raw : "AREA";
-}
-
-function normalizePolicy(policy: SitePolicy): SitePolicy {
-  return {
-    ...policy,
-    display: normalizeSiteDisplay(policy.display),
-  };
 }
 
 function backupIntervalUnit(seconds: number): "hours" | "days" {
@@ -1154,23 +1146,17 @@ function PollingAndDefaultsSection({ studio, dirtyRef }: SectionProps) {
   const defaultsQuery = useQuery(siteDefaultsQuery);
 
   const pollData = isAccessLostError(pollQuery.error) ? undefined : pollQuery.data?.data;
-  const defaultsData = defaultsQuery.data?.data;
 
   const poll = useRevisionDraft(
     pollData,
     (d) => ({ ...d }),
     (draft, base) => !samePollFields(draft, base),
   );
-  const policy = useRevisionDraft(
-    defaultsData,
-    (d) => structuredClone(normalizePolicy(d.policy)),
-    (draft, base) => JSON.stringify(draft) !== JSON.stringify(base),
-  );
+  const defaults = usePolicyDraft(defaultsQuery.data?.data, ({ policy }) => ({ policy }), studio);
   const [themeLibOpen, setThemeLibOpen] = useState(false);
 
   const pollDraft = poll.state?.draft ?? null;
-  const policyDraft = policy.state?.draft ?? null;
-  const { bar, locked, save } = useSettingsForm(poll.dirty || policy.dirty, dirtyRef);
+  const { bar, locked, save } = useSettingsForm(poll.dirty || !!defaults?.dirty, dirtyRef);
 
   const matchedPresetId = matchPollingPreset(poll.state?.draft);
   const savedPresetId = matchPollingPreset(poll.state?.base);
@@ -1181,31 +1167,23 @@ function PollingAndDefaultsSection({ studio, dirtyRef }: SectionProps) {
     return <Skeleton className="h-64 w-full rounded-xl" />;
   }
 
-  const handleSave = (appearanceOnly = false) => {
-    const title = appearanceOnly ? "新网站默认外观已保存" : "查账与默认策略已保存";
+  const handleSave = () => {
+    const title = studio ? "新网站默认外观已保存" : "查账与默认策略已保存";
     return save(title, async partial => {
-      if (!appearanceOnly && poll.dirty && poll.state) {
+      if (!studio && poll.dirty && poll.state) {
         const res = await result(api.updateCollectionPolicy({ body: poll.state.draft }));
         syncRuntimeSettingsCaches(res);
         partial("查账策略已保存，但默认策略保存失败");
         poll.sync(res.data.collection_policy);
       }
-      if (policy.dirty && policy.state && defaultsData) {
-        const bodyPolicy = appearanceOnly
-          ? { ...policy.state.base, display: policy.state.draft.display }
-          : policy.state.draft;
-        const savedPolicy = await saveSiteDefaults(policy.state.revision, bodyPolicy);
-        const submitted = policy.state.draft;
-        policy.sync(savedPolicy, (current, saved) => {
-          if (!appearanceOnly) return current === submitted ? saved : current;
-          return current.display === submitted.display ? { ...current, display: saved.display } : current;
-        });
+      if (defaults?.dirty) {
+        defaults.accept(await saveSiteDefaults(defaults.revision, defaults.payload.policy));
       }
     });
   };
 
   if (studio) {
-    if (!policy.state || !defaultsData) {
+    if (!defaults) {
       return (
         <div className="flex flex-col items-start gap-3 p-4">
           <Button variant="ghost" onClick={() => void navigate(DEFAULTS_PATH, { replace: true })}>
@@ -1215,26 +1193,15 @@ function PollingAndDefaultsSection({ studio, dirtyRef }: SectionProps) {
         </div>
       );
     }
-    const { draft, base } = policy.state;
-    const updateDisplay = (display: SitePolicy["display"]) =>
-      policy.patch({ display });
     return (
       <StudioWorkspace
         title="新网站默认外观"
         backTo={DEFAULTS_PATH}
-        orderPolicy={draft.orders}
-        value={draft.display}
-        dirty={JSON.stringify(draft.display) !== JSON.stringify(base.display)}
-        otherDirty={
-          poll.dirty ||
-          JSON.stringify({ ...draft, display: base.display }) !== JSON.stringify(base)
-        }
+        {...defaults.studioProps(poll.dirty)}
         withinSettings={(path) => [DEFAULTS_PATH, "/settings/defaults", "/settings/collection-policy"].includes(path)}
         disabled={locked}
         saving={bar.saving}
-        onChange={updateDisplay}
-        onReset={() => updateDisplay(base.display)}
-        onSave={() => handleSave(true)}
+        onSave={handleSave}
       />
     );
   }
@@ -1358,28 +1325,19 @@ function PollingAndDefaultsSection({ studio, dirtyRef }: SectionProps) {
           title="新站点默认策略"
           description="只对新建网站生效。"
         >
-          {defaultsQuery.error || !policyDraft ? (
+          {defaultsQuery.error || !defaults ? (
             <ErrorState error={defaultsQuery.error} onRetry={() => void defaultsQuery.refetch()} />
           ) : (
-            <div className="flex flex-col gap-5">
-              <OrderPolicyCard
-                value={policyDraft.orders}
-                disabled={locked}
-                onChange={(orders) => policy.patch({ orders })}
-              />
-              <NotificationPolicyCard
-                value={policyDraft.notification_delivery}
-                disabled={locked}
-                onChange={(notification_delivery) =>
-                  policy.patch({ notification_delivery })
-                }
-              />
-            </div>
+            <SitePolicyFields
+              policy={defaults.draft.policy}
+              disabled={locked}
+              onChange={policy => defaults.patch({ policy })}
+            />
           )}
         </SettingsSectionRow>
 
-        {policyDraft && (() => {
-          const normDisplay = normalizeSiteDisplay(policyDraft.display);
+        {defaults && (() => {
+          const normDisplay = normalizeSiteDisplay(defaults.draft.policy.display);
           const layoutName =
             CHECKOUT_DESKTOP_LAYOUT_LABELS[normDisplay.checkout_desktop_layout] ??
             normDisplay.checkout_desktop_layout;
@@ -1451,9 +1409,9 @@ function PollingAndDefaultsSection({ studio, dirtyRef }: SectionProps) {
                 currentDisplay={normDisplay}
                 currentAssetOwner={{ ownerType: "defaults", ownerId: "defaults" }}
                 disabled={locked}
-                onApplyTheme={(display) => policy.patch({ display })}
+                onApplyTheme={defaults.setDisplay}
                 onChangeBinding={(checkout_theme_id) =>
-                  policy.patch({ display: { ...normDisplay, checkout_theme_id } })
+                  defaults.setDisplay({ ...normDisplay, checkout_theme_id })
                 }
               />
             </SettingsSectionRow>
@@ -1467,7 +1425,7 @@ function PollingAndDefaultsSection({ studio, dirtyRef }: SectionProps) {
         onSave={() => void handleSave()}
         onReset={() => {
           poll.reset();
-          policy.reset();
+          defaults?.reset();
         }}
       />
     </>

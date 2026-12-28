@@ -27,11 +27,7 @@ import { useDraftNavigation, useRegisterDraft } from "@/context/drafts";
 import { accountsKey, sitesKey, statusKey } from "@/context/workspace";
 import { boundAccounts, canCollect } from "@/lib/site-collection";
 import { normalizeSiteDisplay } from "@/features/checkout-studio/normalize-display";
-import {
-  CollectionRoutingCard,
-  NotificationPolicyCard,
-  OrderPolicyCard,
-} from "@/features/sites/site-policy-fields";
+import { CollectionRoutingCard, SitePolicyFields } from "@/features/sites/site-policy-fields";
 import { useOperationKey } from "@/lib/idempotency";
 import { siteDefaultsQuery } from "@/lib/site-api";
 import { siteBasePath } from "@/lib/scope";
@@ -294,18 +290,7 @@ export function SiteCreatePage() {
           className="border-b-0"
         >
           <Disclosure variant="bordered" label="自定义设置">
-            <div className="flex flex-col gap-5">
-              <OrderPolicyCard
-                value={policy.orders}
-                disabled={disabled}
-                onChange={(orders) => setCustom({ ...policy, orders })}
-              />
-              <NotificationPolicyCard
-                value={policy.notification_delivery}
-                disabled={disabled}
-                onChange={(notification_delivery) => setCustom({ ...policy, notification_delivery })}
-              />
-            </div>
+            <SitePolicyFields policy={policy} disabled={disabled} onChange={setCustom} />
           </Disclosure>
         </SettingsSectionRow>
 
