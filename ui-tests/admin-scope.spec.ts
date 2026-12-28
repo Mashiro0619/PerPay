@@ -165,7 +165,11 @@ test("daily amounts and totals fit narrow screens with enlarged text", async ({ 
 });
 
 test("encoded route names keep the order request in the selected site", async ({ page, manifest }) => {
-  await login(page, manifest);
+  // The overview starts its own order request after the shell mounts.
+  await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === "/api/admin/v1/orders" && response.ok()),
+    login(page, manifest),
+  ]);
   const site = manifest.routes.find(path => /^\/sites\/[^/]+\/settings$/.test(path))!.split("/")[2];
   const requests: string[] = [];
   page.on("request", request => {
