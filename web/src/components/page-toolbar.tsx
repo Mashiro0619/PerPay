@@ -76,6 +76,7 @@ export function ToolbarSearch({
   const [draft, setDraft] = useState(value);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const timer = useRef<number | undefined>(undefined);
+  const published = useRef(value);
   const onChangeRef = useRef(onChange);
   useLayoutEffect(() => {
     onChangeRef.current = onChange;
@@ -86,32 +87,41 @@ export function ToolbarSearch({
     timer.current = undefined;
   }
 
-  // Only typing starts a timer. Clearing, exporting or changing the URL supersedes it.
+  function reset() {
+    cancelTimer();
+    published.current = value;
+    setDraft(value);
+  }
+
+  function publish(next: string) {
+    published.current = next;
+    onChangeRef.current(next);
+  }
+
   function update(next: string, debounce = false) {
     cancelTimer();
     setDraft(next);
-    if (next === value) return;
-    if (!debounce) {
-      onChangeRef.current(next);
-      return;
-    }
+    if (next === published.current) return;
+    if (!debounce) return publish(next);
     // Browser history may switch sites before React commits the next route.
     const path = window.location.pathname;
     timer.current = window.setTimeout(() => {
       timer.current = undefined;
-      if (window.location.pathname === path) onChangeRef.current(next);
+      if (window.location.pathname === path) publish(next);
     }, 260);
   }
 
   useImperativeHandle(searchRef, () => ({
     flush: () => update(draft),
-    cancel: () => update(value),
+    cancel: reset,
   }), [draft, value]);
 
+  // The URL can catch up after the next keystroke. Only an external change
+  // should replace the draft or cancel its debounce.
   useLayoutEffect(() => {
-    setDraft(value);
-    return cancelTimer;
+    if (published.current !== value) reset();
   }, [value]);
+  useLayoutEffect(() => cancelTimer, []);
 
   // Press `/` outside inputs/overlays to jump directly into the primary list search box.
   useEffect(() => {

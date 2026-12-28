@@ -26,6 +26,31 @@ it.each(["Escape", "button"])("clears once with %s even while the old query is s
   expect(change).toHaveBeenCalledOnce();
 });
 
+it("can clear a submitted query before the router renders it", () => {
+  const change = vi.fn();
+  render(<ToolbarSearch value="" onChange={change} />);
+  const input = screen.getByLabelText("搜索");
+  fireEvent.change(input, { target: { value: "第一次提交" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.keyDown(input, { key: "Escape" });
+  act(() => { vi.advanceTimersByTime(500); });
+  expect(input).toHaveValue("");
+  expect(change.mock.calls).toEqual([["第一次提交"], [""]]);
+});
+
+it("keeps a newer draft and its debounce when a submitted query reaches the URL", () => {
+  const change = vi.fn();
+  const view = render(<ToolbarSearch value="" onChange={change} />);
+  const input = screen.getByLabelText("搜索");
+  fireEvent.change(input, { target: { value: "第一次提交" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.change(input, { target: { value: "第二次输入" } });
+  view.rerender(<ToolbarSearch value="第一次提交" onChange={change} />);
+  expect(input).toHaveValue("第二次输入");
+  act(() => { vi.advanceTimersByTime(260); });
+  expect(change.mock.calls).toEqual([["第一次提交"], ["第二次输入"]]);
+});
+
 it("cancels obsolete searches and flushes the current draft through the latest callback", () => {
   const ref = createRef<ToolbarSearchHandle>();
   const previous = vi.fn();
@@ -48,13 +73,18 @@ it("cancels obsolete searches and flushes the current draft through the latest c
   expect(previous).not.toHaveBeenCalled();
 });
 
-it("keeps a draft across filter changes but never submits it in another site", () => {
+function renderOrders() {
   function Orders() {
     const { pathname, search } = useLocation();
     const { searchParams, searchRef, patchParams } = useListSearchParams();
+    const applyFilter = () => {
+      searchRef.current?.flush();
+      patchParams({ tab: "confirmed" });
+    };
     return (
       <>
         <ToolbarSearch searchRef={searchRef} value={searchParams.get("q") ?? ""} onChange={(q) => patchParams({ q })} />
+        <button onClick={applyFilter}>筛选</button>
         <Link to="?tab=confirmed">已确认</Link>
         <Link to="/sites/shop/orders">切换网站</Link>
         <output>{pathname}{search}</output>
@@ -63,7 +93,11 @@ it("keeps a draft across filter changes but never submits it in another site", (
   }
 
   render(<MemoryRouter initialEntries={["/orders"]}><Orders /></MemoryRouter>);
-  const input = screen.getByLabelText("搜索");
+  return screen.getByLabelText("搜索");
+}
+
+it("keeps a draft across filter changes but never submits it in another site", () => {
+  const input = renderOrders();
   fireEvent.change(input, { target: { value: "旧站草稿" } });
   fireEvent.click(screen.getByText("已确认"));
   expect(input).toHaveValue("旧站草稿");
@@ -71,6 +105,24 @@ it("keeps a draft across filter changes but never submits it in another site", (
   act(() => { vi.advanceTimersByTime(500); });
   expect(input).toHaveValue("");
   expect(screen.getByRole("status")).toHaveTextContent(/^\/sites\/shop\/orders$/);
+});
+
+it("combines a search with a same-frame filter and ignores actions left behind during navigation", () => {
+  const input = renderOrders();
+  fireEvent.change(input, { target: { value: "ALL" } });
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  expect(screen.getByRole("status")).toHaveTextContent("/orders?q=ALL&tab=confirmed");
+
+  const original = window.location.href;
+  const state = window.history.state;
+  try {
+    fireEvent.change(input, { target: { value: "old" } });
+    window.history.replaceState(null, "", "/sites/new/orders");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByRole("status")).toHaveTextContent("/orders?q=ALL&tab=confirmed");
+  } finally {
+    window.history.replaceState(state, "", original);
+  }
 });
 
 it("does not publish an old search after history changes but before the new view commits", () => {
