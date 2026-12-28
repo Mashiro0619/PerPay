@@ -17,6 +17,7 @@ import {
 } from "../shared/list-query.ts";
 import { searchRows } from "../database/search.ts";
 import { deliverySearch, listKeyset, listSearch } from "../database/list-query.ts";
+import { deliveryColumns, deliveryPriority, deliveryTime, issueColumns, issueSources, type IssueSource } from "../database/work-item-source.ts";
 import type { AppDatabase } from "../database/database.ts";
 import {
   ACTIVE_WORK_ITEMS_RUNTIME_CTES,
@@ -184,16 +185,12 @@ interface WorkItemRow {
   readonly sort_at: number | bigint;
 }
 
-const activeException = "exception.status = 'OPEN' AND exception.exception_type NOT IN ('UNMATCHED_DEBIT', 'UNLINKED_REFUND')";
-const activeConflict = "conflict.status = 'OPEN'";
 const deliveryJoins = `
     JOIN webhook_targets AS target ON target.target_id = delivery.target_id
     JOIN outbox_events AS outbox ON outbox.outbox_event_id = delivery.outbox_event_id
     JOIN payment_orders AS orders ON orders.order_id = outbox.aggregate_id
     JOIN collection_profiles AS profile ON profile.profile_id = orders.collection_profile_id
     LEFT JOIN collection_profile_provider_accounts AS account ON account.profile_id = profile.profile_id`;
-
-const deliveryTime = "CASE WHEN delivery.status = 'DEAD_LETTER' THEN COALESCE(delivery.dead_lettered_at, delivery.updated_at) ELSE delivery.updated_at END";
 
 // One projection drives tabs, reminders, bulk selection and restore. Ended records retain ignored history.
 export function workItemsCte(
@@ -213,7 +210,7 @@ export function workItemsCte(
       SELECT 'LEDGER_CONFLICT', conflict_id, created_at, created_at, 1 FROM ledger_conflicts
       UNION ALL
       SELECT 'NOTIFICATION_FAILURE', delivery_id, created_at, ${deliveryTime},
-             CASE WHEN status = 'DEAD_LETTER' THEN 1 ELSE 0 END FROM webhook_deliveries AS delivery
+             ${deliveryPriority} FROM webhook_deliveries AS delivery
     ) ${prefix.where ? "WHERE " + prefix.where : ""} ORDER BY ${prefix.orderBy} LIMIT ?
   ),` : "";
   function source(
@@ -234,34 +231,21 @@ export function workItemsCte(
     const end = ended ? `CASE WHEN ${ended} THEN 1 ELSE 0 END` : `CASE WHEN ${actionable} THEN 0 ELSE 1 END`;
     return `CASE WHEN ${actionable} THEN 1 ELSE 0 END AS actionable, ${end} AS ended`;
   }
+  function issues(issue: IssueSource) {
+    const { table, alias, kind, id, active } = issue;
+    return `SELECT ${issueColumns(issue)}, ${flags(active)}
+      FROM ${source(table, alias, kind, id, active)}`;
+  }
   const notificationActionable = actionableNotificationFailureSql(includeInactiveOrigin);
   const matching = deliverySearch(deliveryKeyword, true);
   const notificationWhere = [matching.where, notificationActionable].filter(Boolean).join(" AND ");
   return `
   WITH ${leading} resources AS (
-    SELECT 'FINANCIAL_EXCEPTION' AS kind, exception.exception_id AS item_id,
-      exception.provider_account_key, exception.status, exception.exception_type AS category,
-      exception.order_id, exception.ledger_entry_id, exception.candidate_id,
-      NULL AS external_event_id, NULL AS attempt_count, NULL AS next_attempt_at,
-      NULL AS last_error_code, NULL AS dead_lettered_at,
-      exception.created_at, exception.created_at AS actionable_at, NULL AS updated_at,
-      ${flags(activeException)}
-    FROM ${source("financial_exceptions", "exception", "FINANCIAL_EXCEPTION", "exception_id", activeException)}
+    ${issues(issueSources.fe)}
     UNION ALL
-    SELECT 'LEDGER_CONFLICT', conflict.conflict_id, conflict.provider_account_key,
-      conflict.status, conflict.conflict_type, NULL, conflict.existing_ledger_entry_id,
-      NULL, conflict.external_event_id, NULL, NULL, NULL, NULL,
-      conflict.created_at, conflict.created_at, NULL,
-      ${flags(activeConflict)}
-    FROM ${source("ledger_conflicts", "conflict", "LEDGER_CONFLICT", "conflict_id", activeConflict)}
+    ${issues(issueSources.lc)}
     UNION ALL
-    SELECT 'NOTIFICATION_FAILURE', delivery.delivery_id,
-      COALESCE(account.provider_account_key, profile.provider_account_key),
-      delivery.status, outbox.event_type, outbox.aggregate_id, NULL, NULL, NULL,
-      delivery.attempt_count, delivery.next_attempt_at, delivery.last_error_code, delivery.dead_lettered_at,
-      delivery.created_at,
-      ${deliveryTime},
-      delivery.updated_at,
+    SELECT ${deliveryColumns},
       ${flags(notificationActionable, endedNotificationFailureSql(includeInactiveOrigin))}
     FROM ${source("webhook_deliveries", "delivery", "NOTIFICATION_FAILURE", "delivery_id", notificationWhere, deliveryJoins)}
   ), work_items AS (
@@ -531,10 +515,10 @@ function liveReminder(connection: DatabaseSync, kind: AdminWorkItemKind) {
   switch (kind) {
     case "FINANCIAL_EXCEPTION":
       return `SELECT 1 FROM financial_exceptions AS exception
-               WHERE exception.exception_id = state.item_id AND ${activeException}`;
+               WHERE exception.exception_id = state.item_id AND ${issueSources.fe.active}`;
     case "LEDGER_CONFLICT":
       return `SELECT 1 FROM ledger_conflicts AS conflict
-               WHERE conflict.conflict_id = state.item_id AND ${activeConflict}`;
+               WHERE conflict.conflict_id = state.item_id AND ${issueSources.lc.active}`;
     case "NOTIFICATION_FAILURE":
       return `SELECT 1 FROM webhook_deliveries AS delivery ${deliveryJoins}
                WHERE delivery.delivery_id = state.item_id

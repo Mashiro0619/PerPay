@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { indexRequirement, indexSavepoint, prepareRowidScan, triggerIndex, type IndexStep } from "./index-build.ts";
 import { actionableNotificationFailureCoreSql } from "../notifications/failure-state.ts";
 import { SANDBOX_PROVIDER_ENDPOINT } from "../settings/model.ts";
+import { deliveryColumns, deliveryPriority, issueColumns, issueSources, type IssueSource } from "./work-item-source.ts";
 
 const DELIVERY_SLICE_LIMIT = 128;
 const DELIVERY_STATUSES = ["DEAD_LETTER", "LEASED", "RETRY_WAIT"] as const;
@@ -52,77 +53,22 @@ export function activeWorkItemLivePredicate(rowAlias: string, siteAlias: string)
   ))`;
 }
 
-function exceptionSource(bounded: boolean) {
+function indexIssues(source: IssueSource, bounded = false) {
+  const { kind, table, alias, id, active, site } = source;
+  const range = bounded ? `${alias}.rowid > ? AND ${alias}.rowid <= ? AND` : "";
   return `
-      SELECT 'FINANCIAL_EXCEPTION' AS kind,
-             exception.exception_id AS item_id,
-             exception.provider_account_key,
-             exception.status,
-             exception.exception_type AS category,
-             exception.order_id,
-             exception.ledger_entry_id,
-             exception.candidate_id,
-             NULL AS external_event_id,
-             NULL AS attempt_count,
-             NULL AS next_attempt_at,
-             NULL AS last_error_code,
-             NULL AS dead_lettered_at,
-             exception.created_at,
-             exception.created_at AS actionable_at,
-             NULL AS updated_at,
-             1 AS priority,
-             (SELECT orders.api_client_id FROM main.payment_orders AS orders WHERE orders.order_id = exception.order_id) AS site_id,
-             NULL AS target_site_id,
-             NULL AS allowed_origin,
-             NULL AS target_profile_id
-        FROM main.financial_exceptions AS exception ${bounded ? "NOT INDEXED" : ""}
-       WHERE ${bounded ? "exception.rowid > ? AND exception.rowid <= ? AND" : ""} exception.status = 'OPEN'
-         AND exception.exception_type NOT IN ('UNMATCHED_DEBIT', 'UNLINKED_REFUND')
-         AND NOT EXISTS (
-           SELECT 1 FROM main.admin_work_item_states AS state
-            WHERE state.kind = 'FINANCIAL_EXCEPTION'
-              AND state.item_id = exception.exception_id
-              AND state.ignored = 1
-         )`;
+    SELECT ${issueColumns(source)}, 1 AS priority, ${site} AS site_id,
+           NULL AS target_site_id, NULL AS allowed_origin, NULL AS target_profile_id
+      FROM main.${table} AS ${alias} ${bounded ? "NOT INDEXED" : ""}
+     WHERE ${range} ${active}
+       AND NOT EXISTS (
+         SELECT 1 FROM main.admin_work_item_states AS state
+          WHERE state.kind = '${kind}' AND state.item_id = ${alias}.${id} AND state.ignored = 1
+       )`;
 }
 
-function conflictSource(bounded: boolean) {
-  return `
-      SELECT 'LEDGER_CONFLICT' AS kind,
-             conflict.conflict_id AS item_id,
-             conflict.provider_account_key,
-             conflict.status,
-             conflict.conflict_type AS category,
-             NULL AS order_id,
-             conflict.existing_ledger_entry_id AS ledger_entry_id,
-             NULL AS candidate_id,
-             conflict.external_event_id,
-             NULL AS attempt_count,
-             NULL AS next_attempt_at,
-             NULL AS last_error_code,
-             NULL AS dead_lettered_at,
-             conflict.created_at,
-             conflict.created_at AS actionable_at,
-             NULL AS updated_at,
-             1 AS priority,
-             NULL AS site_id,
-             NULL AS target_site_id,
-             NULL AS allowed_origin,
-             NULL AS target_profile_id
-        FROM main.ledger_conflicts AS conflict ${bounded ? "NOT INDEXED" : ""}
-       WHERE ${bounded ? "conflict.rowid > ? AND conflict.rowid <= ? AND" : ""} conflict.status = 'OPEN'
-         AND NOT EXISTS (
-           SELECT 1 FROM main.admin_work_item_states AS state
-            WHERE state.kind = 'LEDGER_CONFLICT'
-              AND state.item_id = conflict.conflict_id
-              AND state.ignored = 1
-         )`;
-}
-
-function issueTriggers(source: "fe" | "lc") {
-  const [kind, table, id] = source === "fe"
-    ? ["FINANCIAL_EXCEPTION", "financial_exceptions", "exception_id"]
-    : ["LEDGER_CONFLICT", "ledger_conflicts", "conflict_id"];
+function issueTriggers(source: keyof typeof issueSources) {
+  const { kind, table, id } = issueSources[source];
   const refresh = `INSERT OR REPLACE INTO active_work_items
     SELECT * FROM active_${source}_source WHERE item_id = NEW.${id};`;
   return `
@@ -213,31 +159,10 @@ function createSchemaAndTriggersSql(): string {
     CREATE INDEX temp.active_work_items_order_idx
       ON active_work_items(order_id) WHERE order_id IS NOT NULL;
 
-    CREATE TEMP VIEW active_fe_source AS ${exceptionSource(false)};
-    CREATE TEMP VIEW active_lc_source AS ${conflictSource(false)};
+    CREATE TEMP VIEW active_fe_source AS ${indexIssues(issueSources.fe)};
+    CREATE TEMP VIEW active_lc_source AS ${indexIssues(issueSources.lc)};
     CREATE TEMP VIEW active_nf_source AS
-      SELECT 'NOTIFICATION_FAILURE' AS kind,
-             delivery.delivery_id AS item_id,
-             COALESCE(
-               (SELECT account.provider_account_key FROM main.collection_profile_provider_accounts AS account WHERE account.profile_id = profile.profile_id),
-               profile.provider_account_key
-             ) AS provider_account_key,
-             delivery.status,
-             outbox.event_type AS category,
-             outbox.aggregate_id AS order_id,
-             NULL AS ledger_entry_id,
-             NULL AS candidate_id,
-             NULL AS external_event_id,
-             delivery.attempt_count,
-             delivery.next_attempt_at,
-             delivery.last_error_code,
-             delivery.dead_lettered_at,
-             delivery.created_at,
-             CASE WHEN delivery.status = 'DEAD_LETTER'
-               THEN COALESCE(delivery.dead_lettered_at, delivery.updated_at)
-               ELSE delivery.updated_at END AS actionable_at,
-             delivery.updated_at,
-             CASE WHEN delivery.status = 'DEAD_LETTER' THEN 1 ELSE 0 END AS priority,
+      SELECT ${deliveryColumns}, ${deliveryPriority} AS priority,
              orders.api_client_id AS site_id,
              target.api_client_id AS target_site_id,
              target.allowed_origin,
@@ -250,6 +175,7 @@ function createSchemaAndTriggersSql(): string {
         CROSS JOIN main.outbox_events AS outbox ON outbox.outbox_event_id = delivery.outbox_event_id
         CROSS JOIN main.payment_orders AS orders ON orders.order_id = outbox.aggregate_id
         CROSS JOIN main.collection_profiles AS profile ON profile.profile_id = orders.collection_profile_id
+        LEFT JOIN main.collection_profile_provider_accounts AS account ON account.profile_id = profile.profile_id
        WHERE ${coreSql}
          AND NOT EXISTS (
            SELECT 1 FROM main.admin_work_item_states AS state
@@ -388,10 +314,8 @@ const workItems = triggerIndex(workItemsRequirement, connection => {
   const insert = "INSERT OR REPLACE INTO active_work_items ";
   const steps: IndexStep[] = [];
   // The triggers cover all later inserts, so capture the initial bounds once.
-  for (const scan of [
-    prepareRowidScan(connection, "financial_exceptions", insert + exceptionSource(true)),
-    prepareRowidScan(connection, "ledger_conflicts", insert + conflictSource(true)),
-  ]) {
+  for (const source of Object.values(issueSources)) {
+    const scan = prepareRowidScan(connection, source.table, insert + indexIssues(source, true));
     const maximum = scan.maximum();
     if (maximum <= 0n) continue;
     let last = 0n;
