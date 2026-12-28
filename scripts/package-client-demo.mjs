@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { deflateRawSync } from 'node:zlib';
+import { crc32, deflateRawSync } from 'node:zlib';
 import { readReleaseNotes, releasePolicy } from './release-policy.mjs';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
@@ -14,16 +14,7 @@ export const DEMO_FILES = Object.freeze([
   'public/app.js', 'public/index.html', 'public/style.css',
   'test/demo.test.mjs', 'test/epay.test.mjs', 'test/http-server.mjs', 'test/webhook-rotation.test.mjs',
 ].sort());
-const crcTable = Uint32Array.from({ length: 256 }, (_, byte) => {
-  let crc = byte;
-  for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
-  return crc >>> 0;
-});
-export function crc32(bytes) {
-  let crc = 0xffffffff;
-  for (const byte of bytes) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff];
-  return (crc ^ 0xffffffff) >>> 0;
-}
+export { crc32 };
 
 export async function buildDemoArchive(sourceDirectory = join(project, 'examples', 'node-client')) {
   const source = await realpath(sourceDirectory);
