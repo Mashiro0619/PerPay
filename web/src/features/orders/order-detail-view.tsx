@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import { ORDER_ORIGIN_LABEL } from "../../../../src/shared/order-origin";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { DetailLink } from "@/components/detail-navigation";
 import {
@@ -72,6 +71,7 @@ import {
   preciseDateTime,
   signedMoneyDelta,
 } from "@/lib/format";
+import { useDetailPair } from "@/hooks/use-detail-pair";
 import { runDetailAction, useReminderAction } from "@/lib/detail-actions";
 import { useOperationKey } from "@/lib/idempotency";
 import {
@@ -191,17 +191,12 @@ export function OrderDetailView({
     getOpKey.reset();
   }, [orderId, getOpKey]);
 
-  const detailQuery = useQuery({
-    queryKey: ["order-detail", siteId ?? "all", orderId],
-    placeholderData: mode === "sheet" ? keepPreviousData : undefined,
-    queryFn: ({ signal }) => fetchOrderDetail(siteId, orderId, signal),
-  });
-
-  const deliveriesQuery = useQuery({
-    queryKey: ["order-deliveries", siteId ?? "all", orderId],
-    placeholderData: mode === "sheet" ? keepPreviousData : undefined,
-    queryFn: ({ signal }) => fetchOrderDeliveries(siteId, orderId, signal),
-  });
+  const [detailQuery, deliveriesQuery] = useDetailPair(
+    [siteId ?? "all", orderId],
+    ["order-detail", (signal) => fetchOrderDetail(siteId, orderId, signal)],
+    ["order-deliveries", (signal) => fetchOrderDeliveries(siteId, orderId, signal)],
+    mode === "sheet",
+  );
 
   const order: AdminOrderDetail | undefined = detailQuery.data?.data;
   const deliveries: readonly OrderWebhookDeliveryDetail[] = deliveriesQuery.data?.data ?? [];
@@ -265,7 +260,6 @@ export function OrderDetailView({
   const staleOrder = detailQuery.isPlaceholderData || order.order_id !== orderId;
   const staleDeliveries =
     staleOrder ||
-    deliveriesQuery.isPlaceholderData ||
     deliveries.some((item) => item.event.order_id !== orderId);
   const primaryStatus = orderPrimaryStatus(order.payment.status, order.checkout.status);
   const paymentLabel = order.payment.status === "CONFIRMED" ? "已收款" : primaryStatus.label;

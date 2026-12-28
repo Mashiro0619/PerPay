@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { DetailLink } from "@/components/detail-navigation";
 import {
   ArrowLeftRightIcon,
@@ -45,6 +45,7 @@ import {
   preciseDateTime,
   signedMoneyDelta,
 } from "@/lib/format";
+import { useDetailPair } from "@/hooks/use-detail-pair";
 import { buildConflictComparison, type ConflictComparisonRow } from "@/lib/conflict-comparison";
 import { runDetailAction, useReminderAction } from "@/lib/detail-actions";
 import { useOperationKey } from "@/lib/idempotency";
@@ -1513,17 +1514,13 @@ export function ReconciliationLedgerView({
   orderId?: string;
   siteId?: string | null;
 }) {
-  const entryQuery = useQuery({
-    queryKey: ["recon-ledger", siteId ?? "all", ledgerEntryId, orderId ?? null],
-    placeholderData: keepPreviousData,
-    queryFn: ({ signal }) => fetchReconciliationLedger(siteId, ledgerEntryId, orderId, signal),
-  });
-  const candidatesQuery = useQuery({
-    queryKey: ["recon-ledger-candidates", siteId ?? "all", ledgerEntryId, orderId ?? null],
-    placeholderData: keepPreviousData,
-    queryFn: ({ signal }) =>
-      fetchReconciliationLedgerCandidates(siteId, ledgerEntryId, orderId, signal),
-  });
+  const [entryQuery, candidatesQuery] = useDetailPair(
+    [siteId ?? "all", ledgerEntryId, orderId ?? null],
+    ["recon-ledger", (signal) => fetchReconciliationLedger(siteId, ledgerEntryId, orderId, signal)],
+    ["recon-ledger-candidates", (signal) =>
+      fetchReconciliationLedgerCandidates(siteId, ledgerEntryId, orderId, signal)],
+    true,
+  );
 
   if (entryQuery.isPending) return <Skeleton className="h-44 w-full rounded-xl" />;
   if (entryQuery.error || !entryQuery.data?.data) {

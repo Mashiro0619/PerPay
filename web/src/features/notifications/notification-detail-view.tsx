@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { DetailLink } from "@/components/detail-navigation";
 import {
   AlertTriangleIcon,
@@ -23,6 +22,7 @@ import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { RawJsonAction } from "@/components/raw-json-menu";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { useDetailPair } from "@/hooks/use-detail-pair";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { StatusDot, StatusPill } from "@/components/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -86,17 +86,12 @@ export function NotificationDetailView({
     getOpKey.reset();
   }, [deliveryId, getOpKey]);
 
-  const detailQuery = useQuery({
-    queryKey: ["notification-detail", siteId ?? "all", deliveryId],
-    placeholderData: mode === "sheet" ? keepPreviousData : undefined,
-    queryFn: ({ signal }) => fetchWebhookDelivery(siteId, deliveryId, signal),
-  });
-
-  const attemptsQuery = useQuery({
-    queryKey: ["notification-attempts", siteId ?? "all", deliveryId],
-    placeholderData: mode === "sheet" ? keepPreviousData : undefined,
-    queryFn: ({ signal }) => fetchWebhookAttempts(siteId, deliveryId, signal),
-  });
+  const [detailQuery, attemptsQuery] = useDetailPair(
+    [siteId ?? "all", deliveryId],
+    ["notification-detail", (signal) => fetchWebhookDelivery(siteId, deliveryId, signal)],
+    ["notification-attempts", (signal) => fetchWebhookAttempts(siteId, deliveryId, signal)],
+    mode === "sheet",
+  );
 
   if (detailQuery.isPending) {
     if (mode === "page") {
@@ -148,7 +143,7 @@ export function NotificationDetailView({
     detail.is_latest &&
     !detail.redelivery_blocked_reason &&
     delivery.status === "RETRY_WAIT";
-  const lastAttempt = !staleDelivery && !attemptsQuery.isPlaceholderData ? attempts.at(-1) : undefined;
+  const lastAttempt = staleDelivery ? undefined : attempts.at(-1);
   const latestAttemptKeyId = lastAttempt?.key_id ?? null;
   const failedHttp = delivery.last_error_code === "http_status_not_ack" &&
     lastAttempt?.attempt_number === delivery.attempt_count && lastAttempt.error_code === delivery.last_error_code

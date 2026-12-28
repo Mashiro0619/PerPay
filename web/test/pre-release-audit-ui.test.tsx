@@ -382,7 +382,10 @@ describe("pre-release audit UI regressions", () => {
     vi.spyOn(siteApi, "fetchWebhookDelivery").mockImplementation((_siteId, id) =>
       id === "del_A" ? Promise.resolve({ data: makeDeliveryDetail("del_A", "ord_A") }) : pendingB.read(),
     );
-    vi.spyOn(siteApi, "fetchWebhookAttempts").mockResolvedValue({ data: [] });
+    const attemptsB = delayedRead<{ data: [] }>();
+    vi.spyOn(siteApi, "fetchWebhookAttempts").mockImplementation((_siteId, id) =>
+      id === "del_A" ? Promise.resolve({ data: [] }) : attemptsB.read(),
+    );
     const retrySpy = vi.spyOn(siteApi, "retryWebhook").mockResolvedValue({} as never);
 
     const { rerender } = renderInRouter(<NotificationDetailView deliveryId="del_A" mode="sheet" />, {
@@ -400,6 +403,9 @@ describe("pre-release audit UI regressions", () => {
 
     pendingB.resolve({ data: makeDeliveryDetail("del_B", "ord_B") });
     await screen.findByRole("button", { name: /立即重试/ });
+    expect(screen.queryByText("尚未发送。")).not.toBeInTheDocument();
+    await act(async () => attemptsB.resolve({ data: [] }));
+    expect(await screen.findByText("尚未发送。")).toBeVisible();
   });
 
   it("refreshes the site catalog without leaving the next page when creation finishes late", async () => {
