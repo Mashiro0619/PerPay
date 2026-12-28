@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { Link, Route, Routes } from "react-router";
@@ -17,6 +17,7 @@ import {
 } from "../src/api/client";
 import { CheckoutApp } from "../src/checkout/CheckoutApp";
 import { createCheckoutController } from "../src/checkout/controller";
+import { ConfirmDialog } from "../src/components/confirm-dialog";
 import { TestPaymentForm } from "../src/components/test-payment-dialog";
 import { LedgerDetailView } from "../src/features/ledger/ledger-detail-view";
 import { NotificationDetailView } from "../src/features/notifications/notification-detail-view";
@@ -938,6 +939,34 @@ describe("pre-release audit UI regressions", () => {
     } finally {
       mockWorkspaceState.settings = originalSettings;
     }
+  });
+
+  it("does not carry a reason into a reopened confirmation or an action without a reason", () => {
+    const confirm = vi.fn();
+    const dialog = (open: boolean, reasonLabel?: string) => (
+      <ConfirmDialog
+        open={open}
+        onOpenChange={() => {}}
+        title="核对记录"
+        description="确认操作"
+        reasonLabel={reasonLabel}
+        reasonRequired
+        onConfirm={confirm}
+      />
+    );
+    const { rerender } = render(dialog(true, "核对说明"));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "上一笔说明" } });
+    rerender(dialog(false, "核对说明"));
+    rerender(dialog(true, "核对说明"));
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(screen.getByText("请填写操作原因后再继续。")).toBeVisible();
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "本次说明" } });
+    rerender(dialog(true));
+    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    expect(confirm).toHaveBeenCalledWith("");
   });
 
   it("keeps account conflict feedback and late navigation local to the creation form", async () => {

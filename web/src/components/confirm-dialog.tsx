@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -49,29 +49,31 @@ export function ConfirmDialog({
   onConfirm: (reason: string) => void | Promise<void>;
 }) {
   const reasonId = useId();
-  const [reason, setReason] = useState("");
-  const [touched, setTouched] = useState(false);
+  const reason = useRef<HTMLTextAreaElement>(null);
+  const [blank, setBlank] = useState<boolean>();
+  const invalid = reasonRequired && blank === true;
 
-  const invalid = Boolean(reasonLabel && reasonRequired && touched && !reason.trim());
+  // A new confirmation can open while the previous exit animation is still running.
+  useLayoutEffect(() => {
+    if (!open) return;
+    if (reason.current) reason.current.value = "";
+    setBlank(undefined);
+  }, [open, reasonLabel]);
 
-  const handleConfirm = () => {
-    if (reasonLabel && reasonRequired && !reason.trim()) {
-      setTouched(true);
+  function handleConfirm() {
+    if (!open) return;
+    const text = reason.current?.value.trim() ?? "";
+    if (reasonLabel && reasonRequired && !text) {
+      setBlank(true);
       return;
     }
-    void Promise.resolve(onConfirm(reason.trim())).catch(() => undefined);
-  };
+    void Promise.resolve(onConfirm(text)).catch(() => undefined);
+  }
 
   return (
     <AlertDialog
       open={open}
       onOpenChange={(next) => !pending && onOpenChange(next)}
-      onOpenChangeComplete={(next) => {
-        if (!next) {
-          setReason("");
-          setTouched(false);
-        }
-      }}
     >
       <AlertDialogContent className="data-[size=default]:sm:max-w-md">
         <AlertDialogHeader>
@@ -94,9 +96,11 @@ export function ConfirmDialog({
               id={reasonId}
               rows={3}
               maxLength={reasonMaxLength}
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
-              onBlur={() => setTouched(true)}
+              ref={reason}
+              onChange={(event) => {
+                if (blank !== undefined) setBlank(!event.target.value.trim());
+              }}
+              onBlur={(event) => setBlank(!event.target.value.trim())}
               placeholder={reasonPlaceholder}
               aria-invalid={invalid || undefined}
               disabled={pending}
@@ -109,7 +113,7 @@ export function ConfirmDialog({
           <AlertDialogAction
             variant={destructive ? "destructive" : "default"}
             disabled={pending || confirmDisabled}
-            onClick={() => handleConfirm()}
+            onClick={handleConfirm}
           >
             <ButtonBusyContent pending={pending}>{confirmLabel}</ButtonBusyContent>
           </AlertDialogAction>
