@@ -18,7 +18,7 @@ import {
 import { CheckoutApp } from "../src/checkout/CheckoutApp";
 import { createCheckoutController } from "../src/checkout/controller";
 import { ConfirmDialog } from "../src/components/confirm-dialog";
-import { TestPaymentForm } from "../src/components/test-payment-dialog";
+import { TestPaymentDialog, TestPaymentForm } from "../src/components/test-payment-dialog";
 import { LedgerDetailView } from "../src/features/ledger/ledger-detail-view";
 import { NotificationDetailView } from "../src/features/notifications/notification-detail-view";
 import { OrderDetailView } from "../src/features/orders/order-detail-view";
@@ -78,6 +78,8 @@ const mockWorkspaceState = {
   },
   siteName: (id: string | null | undefined) => id ?? "—",
   openTestPayment: vi.fn(),
+  testPayment: { open: false, siteId: "site_1", key: 0 },
+  closeTestPayment: vi.fn(),
 };
 
 vi.mock("../src/context/auth", () => ({
@@ -237,6 +239,8 @@ describe("pre-release audit UI regressions", () => {
   beforeEach(() => {
     mockWorkspaceState.siteId = null;
     mockWorkspaceState.accounts = [];
+    mockWorkspaceState.testPayment = { open: false, siteId: "site_1", key: 0 };
+    mockWorkspaceState.closeTestPayment.mockClear();
     mockWorkspaceState.sites = [makeSite("site_1", "站点一"), makeSite("site_2", "站点二")];
   });
 
@@ -651,6 +655,38 @@ describe("pre-release audit UI regressions", () => {
     });
 
     pendingSite2.resolve({ data: [], page: { next_cursor: null } });
+  });
+
+  it("only the visible test payment form can prevent its dialog from closing", async () => {
+    const first = Promise.withResolvers<never>();
+    const second = Promise.withResolvers<never>();
+    const create = vi.spyOn(siteApi, "createTestPayment")
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const user = userEvent.setup();
+    mockWorkspaceState.testPayment.open = true;
+    mockWorkspaceState.accounts = [{ ...alipayAccount, id: "acc_1" }];
+    const { rerender } = renderInRouter(<TestPaymentDialog />);
+    const submit = () => user.click(screen.getByRole("button", { name: "创建测试订单" }));
+    const close = () => user.click(screen.getByRole("button", { name: "关闭对话框" }));
+    await submit();
+    expect(create).toHaveBeenCalledOnce();
+
+    mockWorkspaceState.testPayment.key++;
+    rerender(<TestPaymentDialog />);
+    await close();
+    expect(mockWorkspaceState.closeTestPayment).toHaveBeenCalledOnce();
+    await submit();
+    expect(create).toHaveBeenCalledTimes(2);
+    await act(async () => first.reject(new Error("old")));
+    await close();
+    expect(mockWorkspaceState.closeTestPayment).toHaveBeenCalledOnce();
+    expect(screen.queryByText("old")).not.toBeInTheDocument();
+
+    await act(async () => second.reject(new Error("current")));
+    expect(await screen.findByText("current")).toBeVisible();
+    await close();
+    expect(mockWorkspaceState.closeTestPayment).toHaveBeenCalledTimes(2);
   });
 
   it("keeps test orders blocked while paused or unconfigured and accepts an alternate configured route", () => {

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
@@ -226,15 +226,21 @@ function TestPaymentStatus({
   );
 }
 
+type PaymentAttempt =
+  | { kind: "invalid"; message: string; minimumOnly?: boolean }
+  | { kind: "pending" }
+  | { kind: "failed"; message: string }
+  | { kind: "created"; order: AdminTestPaymentOrder; scope: string | null };
+
 export function TestPaymentForm({
   defaultSiteId,
   onDone,
-  onSubmittingChange,
+  submittingRef,
   inDialog = false,
 }: {
   defaultSiteId?: string | null;
   onDone?: () => void;
-  onSubmittingChange?: (submitting: boolean) => void;
+  submittingRef?: Ref<boolean>;
   inDialog?: boolean;
 }) {
   const fieldId = useId();
@@ -243,6 +249,10 @@ export function TestPaymentForm({
   const { demoReadOnly } = useAuth();
   const { siteId, sites, accounts, sitesLoading } = useWorkspace();
   const getOpKey = useOperationKey();
+  const [attempt, setAttempt] = useState<PaymentAttempt | null>(null);
+  const submitting = attempt?.kind === "pending";
+  // The close guard belongs to the mounted form, not to earlier requests.
+  useImperativeHandle(submittingRef, () => submitting, [submitting]);
 
   const requestedSiteId = defaultSiteId ?? siteId ?? null;
   const needsRequestedLookup = Boolean(
@@ -258,8 +268,9 @@ export function TestPaymentForm({
   const [choice, setChoice] = useState({ requested: requestedSiteId, id: fallback });
   const selectedSite = choice.id;
   const target = availableSites.find((site) => site.client_id === selectedSite)?.configuration;
-  if (choice.requested !== requestedSiteId || (!target && selectedSite !== fallback)) {
+  if (!submitting && (choice.requested !== requestedSiteId || (!target && selectedSite !== fallback))) {
     setChoice({ requested: requestedSiteId, id: requestedSiteId || (target ? selectedSite : fallback) });
+    if (attempt?.kind !== "created") setAttempt(null);
   }
   const policy = target?.policy.orders;
   const bound = boundAccounts(target?.collection, accounts);
@@ -269,10 +280,12 @@ export function TestPaymentForm({
   const minimum = decreaseOnly ? "0.02" : "0.01";
   const [enteredAmount, setAmountInput] = useState<string | null>(null);
   const amountInput = enteredAmount ?? minimum;
-  const [submitting, setSubmitting] = useState(false);
-  const [amountError, setAmountError] = useState<string | null>(null);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [testPayment, setTestPayment] = useState<{ order: AdminTestPaymentOrder; scope: string | null } | null>(null);
+  const amountError = attempt?.kind === "invalid" && (!attempt.minimumOnly || decreaseOnly)
+    ? attempt.message : null;
+  const editAmount = (value: string) => {
+    setAmountInput(value);
+    if (attempt?.kind === "invalid") setAttempt(null);
+  };
 
   const siteItems = useMemo(() => {
     const items = availableSites.map((s) => ({
@@ -296,47 +309,44 @@ export function TestPaymentForm({
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (cannotSubmit) return;
-    setAmountError(null);
-    setSubmitError(null);
     if (!selectedSite) {
-      setSubmitError("请先选择一个业务网站。");
+      setAttempt({ kind: "failed", message: "请先选择一个业务网站。" });
       return;
     }
     let cents: number;
     try {
       cents = parseAmount(amountInput, 10_000);
       if (decreaseOnly && cents < 2) {
-        setAmountError("当前网站只减价，测试金额至少为 ¥0.02。");
+        setAttempt({ kind: "invalid", minimumOnly: true, message: "当前网站只减价，测试金额至少为 ¥0.02。" });
         return;
       }
     } catch (err) {
-      setAmountError(err instanceof Error ? err.message : "金额格式无效。");
+      setAttempt({ kind: "invalid", message: err instanceof Error ? err.message : "金额格式无效。" });
       return;
     }
 
-    setSubmitting(true);
-    onSubmittingChange?.(true);
+    const request = { kind: "pending" } as const;
+    setAttempt(request);
     try {
       const testPaymentId = getOpKey({ selectedSite, cents });
       const res = await createTestPayment(siteId, selectedSite, testPaymentId, cents);
-      setTestPayment({ order: res.data, scope: siteId ? selectedSite : null });
+      setAttempt({ kind: "created", order: res.data, scope: siteId ? selectedSite : null });
       getOpKey.reset();
       await refreshOperationalData();
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : "创建测试订单失败。");
-    } finally {
-      setSubmitting(false);
-      onSubmittingChange?.(false);
+      const message = err instanceof Error ? err.message : "创建测试订单失败。";
+      setAttempt(current => current === request ? { kind: "failed", message } : current);
     }
   };
 
-  if (testPayment) {
+  if (attempt?.kind === "created") {
     return (
       <TestPaymentStatus
-        {...testPayment}
+        order={attempt.order}
+        scope={attempt.scope}
         inDialog={inDialog}
         onDone={onDone}
-        onReset={() => setTestPayment(null)}
+        onReset={() => setAttempt(null)}
       />
     );
   }
@@ -373,10 +383,9 @@ export function TestPaymentForm({
             items={siteItems}
             value={selectedSite}
             onValueChange={(v) => {
-              if (typeof v === "string") {
+              if (!submitting && typeof v === "string") {
                 setChoice({ requested: requestedSiteId, id: v });
-                setAmountError(null);
-                setSubmitError(null);
+                setAttempt(null);
               }
             }}
             disabled={siteItems.length === 0 || submitting || demoReadOnly}
@@ -428,10 +437,7 @@ export function TestPaymentForm({
               id={amountFieldId}
               inputMode="decimal"
               value={amountInput}
-              onChange={(event) => {
-                setAmountInput(event.target.value);
-                if (amountError) setAmountError(null);
-              }}
+              onChange={(event) => editAmount(event.target.value)}
               aria-invalid={Boolean(amountError) || undefined}
               placeholder={minimum}
               className="font-mono tabular-nums"
@@ -448,10 +454,7 @@ export function TestPaymentForm({
                 variant={amountInput === preset ? "secondary" : "outline"}
                 className="tabular-nums"
                 disabled={submitting || demoReadOnly}
-                onClick={() => {
-                  setAmountInput(preset);
-                  setAmountError(null);
-                }}
+                onClick={() => editAmount(preset)}
               >
                 ¥{preset}
               </Button>
@@ -461,11 +464,11 @@ export function TestPaymentForm({
         </Field>
       </FieldGroup>
 
-      {submitError && (
+      {attempt?.kind === "failed" && (
         <Alert variant="destructive">
           <AlertCircleIcon aria-hidden="true" />
           <AlertTitle>无法发起测试收款</AlertTitle>
-          <AlertDescription>{submitError}</AlertDescription>
+          <AlertDescription>{attempt.message}</AlertDescription>
         </Alert>
       )}
 
@@ -480,13 +483,13 @@ export function TestPaymentForm({
 
 export function TestPaymentDialog() {
   const { testPayment, closeTestPayment } = useWorkspace();
-  const [submitting, setSubmitting] = useState(false);
+  const submitting = useRef(false);
 
   return (
     <Dialog
       open={testPayment.open}
       onOpenChange={(open) => {
-        if (!open && !submitting) closeTestPayment();
+        if (!open && !submitting.current) closeTestPayment();
       }}
     >
       <DialogContent data-private-surface="" className="grid-cols-1 sm:max-w-md">
@@ -498,7 +501,7 @@ export function TestPaymentDialog() {
           key={testPayment.key}
           defaultSiteId={testPayment.siteId}
           onDone={closeTestPayment}
-          onSubmittingChange={setSubmitting}
+          submittingRef={submitting}
           inDialog
         />
       </DialogContent>
