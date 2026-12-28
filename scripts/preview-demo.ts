@@ -102,21 +102,42 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
     // Explicit fixture dates keep their reproducible timeline after seeding.
     const liveNow = () => options.clock?.() ?? (options.now === undefined ? Date.now()
       : capturedAt + (liveStarted === null ? 0 : Math.floor(performance.now() - liveStarted)));
-    const identity = new IdentityService(db, liveNow);
-    await identity.initialize();
-    // Fixed only for this loopback-only, disposable demo; never used by main.ts.
+    // The seed and every maintenance reopen get fresh, offline-only services.
     const password = "123456";
-    await identity.setupAdmin(password);
-    const settingsStore = new RuntimeSettingsStore(db, config.masterKey);
-    const settings = new RuntimeSettingsService({ store: settingsStore, verifyProviderApplicationKey: async () => {
-      throw new SettingsError("provider_application_key_verification_failed", "本地演示未连接支付宝，无法检查连接或启用密钥。 当前密钥未更换。");
-    } });
-    settings.initialize();
+    type Storage = Pick<AppDatabase, "read" | "write" | "instanceId">;
+    async function configure(database: AppDatabase, phase: "seed" | "serve") {
+      const identity = new IdentityService(database, liveNow);
+      await identity.initialize();
+      if (phase === "seed") await identity.setupAdmin(password);
+      const settings = new RuntimeSettingsService({
+        store: new RuntimeSettingsStore(database, config.masterKey),
+        verifyProviderApplicationKey: async () => {
+          throw new SettingsError("provider_application_key_verification_failed", "本地演示未连接支付宝，无法检查连接或启用密钥。 当前密钥未更换。");
+        },
+      });
+      settings.initialize();
+      const sites = settings.siteStore();
+      const accounts = settings.accountService();
+      const clock = phase === "serve" && (options.clock !== undefined || options.now !== undefined) ? liveNow : undefined;
+
+      function payments(storage: Storage = database, orderClock = clock) {
+        const orders = new OrderService(storage, () => settings.instanceSnapshot(), orderClock, sites, undefined, {
+          accounts: () => accounts.store().snapshots(), available: () => true,
+        });
+        return {
+          orders,
+          ledger: new LedgerStore(storage),
+          reconciliation: new ReconciliationStore(storage, clock),
+          webhookStore: new WebhookStore(storage),
+        };
+      }
+      return { identity, settings, sites, accounts, payments };
+    }
+    const { sites, accounts, payments } = await configure(db, "seed");
     const historicalLedger = seedHistoricalLedgerSource(new LedgerStore(db), capturedAt);
     const audit = { actorId: "admin", requestId: "DEMO_SETUP_REQUEST", remoteAddressHash: "0".repeat(64) };
     const application = generateKeyPairSync("rsa", { modulusLength: 2048 });
     const platform = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    const accounts = settings.accountService()!;
     // The local schema accepts explicit DEMO application IDs. Fresh temporary
     // keys and offline services keep these source identities inside this fixture.
     const account = await accounts.create({
@@ -141,7 +162,6 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
       connection.prepare("UPDATE order_clock SET last_now_ms = ? WHERE singleton_key = 1").run(now);
       connection.exec(trigger as string);
     });
-    const sites = settingsStore.siteStore()!;
     function createSite(name: string, options: {
       notifications?: boolean; credentials?: boolean; acceptingOrders?: boolean;
       pendingOrderLimit?: number; origin?: string | null;
@@ -174,14 +194,10 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
     const providerAccountKey = account.provider_account_key;
     let sequence = 0;
     let ledgerSequence = 0;
-    function orderScenarios(database: Pick<AppDatabase, "read" | "write" | "instanceId">) {
-      const orders = new OrderService(database, () => settings.instanceSnapshot(), () => liveStarted === null ? now : liveNow(), sites, undefined, {
-        accounts: () => accounts.store().snapshots(), available: () => true,
-      });
-      const ledger = new LedgerStore(database);
-      const reconciliation = new ReconciliationStore(database);
-      const webhooks = new WebhookStore(database);
-      function deliver(clientId: string, outcome: CompleteWebhookAttemptInput["outcome"] = "ACKNOWLEDGED", maximumAttempts = 5, expectedOrderId?: string) {
+    function orderScenarios(database: Storage) {
+      const { orders, ledger, reconciliation, webhookStore: webhooks } = payments(database, () => now);
+      function deliver(clientId: string, outcome: CompleteWebhookAttemptInput["outcome"] = "ACKNOWLEDGED", expectedOrderId?: string) {
+        const maximumAttempts = outcome === "PERMANENT_FAILURE" ? 1 : 5;
         const claim = webhooks.claimNext({ clientId, siteRevision: sites.get(clientId)!.revision, now, leaseMilliseconds: 30_000, maximumAttempts });
         if (!claim) return false;
         if (expectedOrderId !== undefined) assert.equal(claim.event.orderId, expectedOrderId, "Demo notification must belong to the intended order");
@@ -201,9 +217,12 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
         });
         return true;
       }
-      function create(productIndex: number, status: "paid" | "closed" | "expired" | "open" = "paid", notify = true, deliveryOutcome: CompleteWebhookAttemptInput["outcome"] = "ACKNOWLEDGED", options: {
+      function create(productIndex: number, status: "paid" | "closed" | "expired" | "open", options: {
+        notify?: boolean;
+        outcome?: CompleteWebhookAttemptInput["outcome"];
         site?: SiteSnapshot; productName?: string; amountCents?: number; note?: string; returnUrl?: boolean;
       } = {}) {
+        const { notify = true } = options;
         const [defaultProduct, defaultAmount] = PRODUCTS[productIndex % PRODUCTS.length]!;
         const product = previewProductName(options.productName ?? defaultProduct);
         const amount = options.amountCents ?? defaultAmount;
@@ -221,7 +240,7 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
           const entry = recordPreviewCredit(ledger, providerAccountKey, order, now, { series: 10, sequence: ++ledgerSequence });
           assert.equal(reconciliation.reconcileEntry(entry.ledgerEntryId, now + 2500).kind, "auto_settled");
           now += 3000;
-          deliver(site.clientId, deliveryOutcome, deliveryOutcome === "PERMANENT_FAILURE" ? 1 : 5, notify ? order.orderId : undefined);
+          deliver(site.clientId, options.outcome, notify ? order.orderId : undefined);
         } else if (status === "closed") {
           now += 8000;
           siteOrders.close(order.orderId);
@@ -278,7 +297,7 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
           const product = PRODUCT_MIX[Math.floor(sample(day, "product:" + i) * PRODUCT_MIX.length)]!;
           setNow(at);
           const status = outcome < 0.06 ? "closed" : outcome < 0.13 ? "expired" : "paid";
-          history.create(product, status, sample(day, "notify:" + i) >= 0.08);
+          history.create(product, status, { notify: sample(day, "notify:" + i) >= 0.08 });
           assert.ok(now <= until, "Historical order processing must finish before the next scenario");
         }
         assert.ok(!writing);
@@ -318,7 +337,7 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
     assert.ok(now < midnight - 10 * DAY, "Notification scenarios exceeded their reserved dates");
 
     advanceTo(midnight - 9 * DAY + 14 * HOUR);
-    lifecycle.pausedSiteHistory = create(4, "paid", true, "ACKNOWLEDGED", {
+    lifecycle.pausedSiteHistory = create(4, "paid", {
       site: pausedSite, productName: "字体素材月度授权",
     }).orderId;
     const demoAdminUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
@@ -329,32 +348,33 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
         configuration: { ...pausedSite.configuration, accepting_orders: false } }, audit, now);
     });
     advanceTo(midnight - 8 * DAY + 14 * HOUR);
-    lifecycle.notificationsDisabled = create(5, "paid", false, "ACKNOWLEDGED", {
+    lifecycle.notificationsDisabled = create(5, "paid", {
+      notify: false,
       site: noNotificationSite, productName: "知识管理手册 · 电子书合辑",
     }).orderId;
     advanceTo(midnight - 7 * DAY + 14 * HOUR);
-    lifecycle.noNotificationRequested = create(2, "paid", false, "ACKNOWLEDGED").orderId;
+    lifecycle.noNotificationRequested = create(2, "paid", { notify: false }).orderId;
     advanceTo(midnight - 5 * DAY + 14 * HOUR);
-    lifecycle.largeAmount = create(6, "paid", true, "ACKNOWLEDGED", {
+    lifecycle.largeAmount = create(6, "paid", {
       productName: "团队协作年度订阅（10 人）", amountCents: 99_900,
     }).orderId;
     advanceTo(midnight - 4 * DAY + 14 * HOUR);
-    lifecycle.smallAmount = create(0, "paid", true, "ACKNOWLEDGED", {
+    lifecycle.smallAmount = create(0, "paid", {
       productName: "笔记软件试用", amountCents: 1,
     }).orderId;
     advanceTo(midnight - 3 * DAY + 14 * HOUR);
-    const failed = create(4, "paid", true, "PERMANENT_FAILURE");
+    const failed = create(4, "paid", { outcome: "PERMANENT_FAILURE" });
     lifecycle.notificationFailed = failed.orderId;
     // Keep a small set of recent terminal checkouts inside the normal public
     // observation window; older cases remain available in administrator history.
     advanceTo(capturedAt - 98 * MINUTE);
-    lifecycle.expired = create(2, "expired", true, "ACKNOWLEDGED", { returnUrl: true }).orderId;
+    lifecycle.expired = create(2, "expired", { returnUrl: true }).orderId;
     setNow(capturedAt - 28 * MINUTE);
-    lifecycle.expiringSoon = create(3, "open", true, "ACKNOWLEDGED").orderId;
+    lifecycle.expiringSoon = create(3, "open").orderId;
     setNow(capturedAt - 20 * MINUTE);
-    lifecycle.closed = create(1, "closed", true, "ACKNOWLEDGED").orderId;
+    lifecycle.closed = create(1, "closed").orderId;
     setNow(capturedAt - 16 * MINUTE);
-    const disputed = create(1, "paid", true, "ACKNOWLEDGED", { returnUrl: true });
+    const disputed = create(1, "paid", { returnUrl: true });
     const disputedMatch = reconciliation.paymentMatchDetailsForOrder(disputed.orderId)
       .find(item => item.paymentMatch.status === "SETTLED")?.paymentMatch;
     assert.ok(disputedMatch);
@@ -369,23 +389,21 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
     while (deliver(disputed.apiClientId)) now += 250;
     lifecycle.disputed = disputed.orderId;
     setNow(capturedAt - 10 * MINUTE);
-    const retry = create(7, "paid", true, "RETRYABLE_FAILURE");
+    const retry = create(7, "paid", { outcome: "RETRYABLE_FAILURE" });
     lifecycle.notificationRetry = retry.orderId;
     setNow(capturedAt - 8 * MINUTE);
-    const checkout = create(0, "open", true, "ACKNOWLEDGED", {
-      returnUrl: true,
-    });
+    const checkout = create(0, "open", { returnUrl: true });
     lifecycle.open = checkout.orderId;
     setNow(capturedAt - 7 * MINUTE);
-    lifecycle.limitedFirst = create(1, "open", true, "ACKNOWLEDGED", {
+    lifecycle.limitedFirst = create(1, "open", {
       site: limitedSite, productName: "便携数码收纳包", note: "深灰色；请在订单页确认收件信息。",
     }).orderId;
     setNow(capturedAt - 6 * MINUTE);
-    lifecycle.limitedSecond = create(2, "open", true, "ACKNOWLEDGED", {
+    lifecycle.limitedSecond = create(2, "open", {
       site: limitedSite, productName: "铝合金笔记本支架", note: "银色；与其他商品一同发出。",
     }).orderId;
     setNow(capturedAt - 5 * MINUTE);
-    lifecycle.longDescription = create(3, "open", true, "ACKNOWLEDGED", {
+    lifecycle.longDescription = create(3, "open", {
       productName: "团队协作扩展包（含日历同步、项目模板、跨时区协作与自动提醒） / Example Team Productivity Pack",
       note: "交付范围：团队日历同步、项目模板与自动提醒扩展。授权适用于当前工作区的现有成员，新成员可由管理员分配访问权限。"
         + "资料迁移按创建时间保留原文件夹结构，重复文件由管理员确认后再合并。若购买前已有有效订阅，新增权益从当前订阅结束后开始计算。"
@@ -394,7 +412,7 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
       returnUrl: true,
     }).orderId;
     setNow(capturedAt - 2 * MINUTE);
-    const featured = create(5, "paid", true, "ACKNOWLEDGED", {
+    const featured = create(5, "paid", {
       site: demoSites[0]!,
       note: "授权可用于两台个人设备；付款后请在订单页下载 Windows 或 macOS 安装包。", returnUrl: true,
     });
@@ -483,27 +501,26 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
       const currentDb = await AppDatabase.open(config.databasePath, { masterKey: config.masterKey });
       database = currentDb;
       let recorder: ActivityRecorder | undefined;
+      let backupHealth: ReturnType<typeof createAsyncBackupHealthProvider> | undefined;
+      const pendingRetryTimers = new Set<NodeJS.Timeout>();
+      async function close() {
+        for (const timer of pendingRetryTimers) clearTimeout(timer);
+        pendingRetryTimers.clear();
+        try {
+          await backupHealth?.stop();
+        } finally {
+          recorder?.stop();
+          currentDb.close();
+          database = undefined;
+        }
+      }
       try {
         maintenance.prepareDatabase(currentDb);
-        const currentIdentity = new IdentityService(currentDb, liveNow);
-        await currentIdentity.initialize();
-        const currentSettingsStore = new RuntimeSettingsStore(currentDb, config.masterKey);
-        const currentSettings = new RuntimeSettingsService({ store: currentSettingsStore, verifyProviderApplicationKey: async () => {
-          throw new SettingsError("provider_application_key_verification_failed", "本地演示未连接支付宝，无法检查连接或启用密钥。 当前密钥未更换。");
-        } });
-        currentSettings.initialize();
-        const currentSites = currentSettingsStore.siteStore()!;
-        const currentAccounts = currentSettings.accountService()!;
-        const simulatedTime = options.clock !== undefined || options.now !== undefined ? liveNow : undefined;
-        const currentOrders = new OrderService(currentDb, () => currentSettings.instanceSnapshot(), simulatedTime, currentSites, undefined, {
-          accounts: () => currentAccounts.store().snapshots(), available: () => true,
-        });
-        currentOrders.initialize();
-        const currentLedger = new LedgerStore(currentDb);
-        const currentReconciliation = new ReconciliationStore(currentDb, simulatedTime);
-        const currentWebhooks = new WebhookStore(currentDb);
+        const { identity, settings, sites, payments } = await configure(currentDb, "serve");
+        const services = payments();
+        services.orders.initialize();
         const previewWebhooks = new SiteWebhookProcessor({
-          sites: currentSites, webhooks: currentWebhooks, clock: liveNow,
+          sites, webhooks: services.webhookStore, clock: liveNow,
           transport: () => ({ async post(request) {
             request.beforeSend?.();
             const body = Buffer.from(NATIVE_ACK);
@@ -512,27 +529,24 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
               resolvedAddressesFingerprint: "0".repeat(64), connectedAddress: "192.0.2.1" };
           } }),
         });
-        const currentActivity = new ActivityRecorder({ database: currentDb, clock: liveNow });
-        recorder = currentActivity;
-        activity = currentActivity;
-        currentActivity.start();
-        const pendingRetryTimers = new Set<NodeJS.Timeout>();
+        recorder = new ActivityRecorder({ database: currentDb, clock: liveNow });
+        recorder.start();
         const retryWebhookDelivery: AppDependencies["retryWebhookDelivery"] = options.interactive ? (input) => {
-          const claimed = currentWebhooks.claimDeliveryForRetry({
+          const claimed = services.webhookStore.claimDeliveryForRetry({
             ...input,
             activeAllowedOrigin: null,
             now: liveNow(),
             leaseMilliseconds: 30_000,
             maximumAttempts: 12,
           });
-          const site = currentSites.get(claimed.target.apiClientId);
+          const site = sites.get(claimed.target.apiClientId);
           const policy = site?.configuration.policy.notification_delivery;
           const ackBody = Buffer.from(claimed.attempt.protocol && claimed.attempt.protocol !== "native" ? "success" : NATIVE_ACK);
           const timer = setTimeout(() => {
             pendingRetryTimers.delete(timer);
             try {
               const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
-              currentWebhooks.completeAttempt({
+              services.webhookStore.completeAttempt({
                 deliveryId: claimed.delivery.deliveryId,
                 attemptId: claimed.attempt.attemptId,
                 leaseToken: claimed.attempt.leaseToken,
@@ -558,30 +572,29 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
           return claimed.delivery;
         } : undefined;
         // Health is explicitly simulated; no scheduler, provider client or webhook transport runs.
-        const healthy = () => ({ enabled: true, state: "healthy" as const, inFlight: false, lastAttemptAt: liveNow() - 3000, lastSuccessAt: liveNow() - 2000, lastErrorCode: null, consecutiveFailures: 0, paymentRevision: currentSettings.instanceSnapshot().paymentRevision });
-        const currentBackupHealth = createAsyncBackupHealthProvider({
+        const healthy = () => ({ enabled: true, state: "healthy" as const, inFlight: false, lastAttemptAt: liveNow() - 3000, lastSuccessAt: liveNow() - 2000, lastErrorCode: null, consecutiveFailures: 0, paymentRevision: settings.instanceSnapshot().paymentRevision });
+        backupHealth = createAsyncBackupHealthProvider({
           backupDirectory: config.backupDir,
           dataDirectory: config.dataDir,
           masterKey: config.masterKey,
         });
         const dependencies: AppDependencies = {
-          config, database: currentDb, activity: currentActivity, identity: currentIdentity, settings: currentSettings,
-          sites: currentSites, orders: currentOrders, ledger: currentLedger, reconciliation: currentReconciliation,
-          webhookStore: currentWebhooks, retryWebhookDelivery, maintenance,
+          config, database: currentDb, activity: recorder, identity, settings, sites, ...services,
+          retryWebhookDelivery, maintenance,
           testSiteWebhook: options.interactive
             ? async input => ({ ...await previewWebhooks.testWebhook(input), simulated: true })
             : undefined,
-          backupHealth: currentBackupHealth,
+          backupHealth,
           startedAt: new Date(capturedAt - 8 * DAY), clock: liveNow, demoMode: true,
           runtimeStatus: () => ({ configured: true, transitioning: false,
-            paymentRevision: currentSettings.instanceSnapshot().paymentRevision, activeProviderAccountKey: providerAccountKey,
+            paymentRevision: settings.instanceSnapshot().paymentRevision, activeProviderAccountKey: providerAccountKey,
             scanIntervalMilliseconds: 60_000, maximumSuccessAgeMilliseconds: 120_000 }),
           ledgerHealth: healthy,
           ledgerManualScan: () => ({ available: false, unavailable_reason: "demo_read_only", request: null }),
           accountHealth: () => ({ state: "healthy", lastSuccessAt: liveNow() - 2000, lastErrorCode: null, collectionReady: true }),
           reconciliationHealth: () => ({ ...healthy(), pendingOrders: 0, continuationPending: false }),
           webhookHealth: () => {
-            const counts = currentWebhooks.detailedCounts({ activePendingOnly: true });
+            const counts = services.webhookStore.detailedCounts({ activePendingOnly: true });
             return {
               ...healthy(),
               pendingDeliveries: counts.pending,
@@ -628,7 +641,7 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
           const token = context.req.param("token");
           let checkout;
           try {
-            checkout = currentOrders.publicCheckout(token);
+            checkout = services.orders.publicCheckout(token);
           } catch {
             return publicApp.fetch(context.req.raw, context.env);
           }
@@ -652,26 +665,9 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
           });
         });
         preview.all("*", context => (context.req.path.startsWith("/checkout/") || context.req.path.startsWith("/api/public/") ? publicApp : app).fetch(context.req.raw, context.env));
-        return {
-          app: preview,
-          database: currentDb,
-          activity: currentActivity,
-          backupHealth: currentBackupHealth,
-          async close() {
-            for (const timer of pendingRetryTimers) clearTimeout(timer);
-            pendingRetryTimers.clear();
-            await currentBackupHealth.stop();
-            currentActivity.stop();
-            currentDb.close();
-            activity = undefined;
-            database = undefined;
-          },
-        };
+        return { app: preview, database: currentDb, activity: recorder, backupHealth, close };
       } catch (error) {
-        recorder?.stop();
-        currentDb.close();
-        activity = undefined;
-        database = undefined;
+        await close();
         throw error;
       }
     });
