@@ -1,27 +1,24 @@
-import { useRef } from "react";
+import { useState } from "react";
 
-export type OperationKeyGetter = ((payload: unknown) => string) & {
-  /** Clear the memoized key after a confirmed success so repeat identical operations receive a fresh ID. */
-  reset: () => void;
-};
+export type OperationKeyGetter = ReturnType<typeof createOperationKey>;
 
-export function createOperationKey(): OperationKeyGetter {
-  let previous: { fingerprint: string; key: string } | undefined;
-  const getter = ((payload: unknown) => {
+export function createOperationKey() {
+  // Unrelated targets can be retried in any order. Only retain the latest attempt per target.
+  const attempts = new Map<string | undefined, { fingerprint: string; key: string }>();
+  function get(payload: unknown, target?: string) {
     const fingerprint = JSON.stringify(payload);
-    if (previous?.fingerprint !== fingerprint) {
-      previous = { fingerprint, key: crypto.randomUUID() };
-    }
-    return previous.key;
-  }) as OperationKeyGetter;
-  getter.reset = () => {
-    previous = undefined;
+    const previous = attempts.get(target);
+    if (previous && previous.fingerprint === fingerprint) return previous.key;
+    const key = crypto.randomUUID();
+    attempts.set(target, { fingerprint, key });
+    return key;
+  }
+  get.reset = (target?: string) => {
+    attempts.delete(target);
   };
-  return getter;
+  return get;
 }
 
 export function useOperationKey(): OperationKeyGetter {
-  const key = useRef<OperationKeyGetter | null>(null);
-  key.current ??= createOperationKey();
-  return key.current;
+  return useState(createOperationKey)[0];
 }

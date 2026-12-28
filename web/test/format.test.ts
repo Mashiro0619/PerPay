@@ -49,6 +49,18 @@ describe("financial input and operation identity", () => {
     expect(createOperationKey()({ amount_cents: 29 })).not.toBe(first);
   });
 
+  it("tracks the last attempted payload separately for each target", () => {
+    const key = createOperationKey();
+    const first = key("same reason", "delivery-a");
+    const other = key("same reason", "delivery-b");
+    expect(other).not.toBe(first);
+    key.reset("delivery-b");
+    expect(key("same reason", "delivery-b")).not.toBe(other);
+    expect(key("same reason", "delivery-a")).toBe(first);
+    expect(key("new reason", "delivery-a")).not.toBe(first);
+    expect(key("same reason", "delivery-a")).not.toBe(first);
+  });
+
   it("rejects unsafe or non-checkout navigation targets", () => {
     expect(safeCheckoutUrl("javascript:alert(1)")).toBeNull();
     expect(safeCheckoutUrl("https://example.test/not-a-checkout")).toBeNull();

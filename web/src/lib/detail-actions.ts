@@ -38,7 +38,7 @@ export function useReminderAction(
   function toggle(id: string, ignored: boolean) {
     const markPending = (pending: boolean) => setPendingId(pending ? id : null);
     return runDetailAction(markPending, labels.failure, async () => {
-      const operationId = getOpKey({ siteId, type, id, ignore: !ignored });
+      const operationId = getOpKey({ siteId, type, ignore: !ignored }, id);
       if (ignored) {
         await restoreWorkItem(siteId, type, id, operationId);
       } else if (type === "FINANCIAL_EXCEPTION") {
@@ -51,7 +51,7 @@ export function useReminderAction(
         });
       }
       toast.add({ title: ignored ? labels.restored : labels.ignored, type: "success" });
-      getOpKey.reset();
+      getOpKey.reset(id);
     });
   }
 
