@@ -48,7 +48,7 @@ import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
-import { sitesKey, useWorkspace } from "@/context/workspace";
+import { useWorkspace } from "@/context/workspace";
 import { boundAccounts, canCollect, siteCollectionStatus } from "@/lib/site-collection";
 import { triggerBlobDownload } from "@/lib/download";
 import { GraceChoice, PreviousKey, WebhookTest } from "./native-integration-tools";
@@ -247,7 +247,7 @@ export function SiteIntegrationPanel({
   onSiteUpdated,
 }: {
   site: Site;
-  onSiteUpdated: (updated: Site, previousRevision?: number) => void;
+  onSiteUpdated: (updated: Site, previousRevision?: number) => void | Promise<void>;
 }) {
   const { demoReadOnly } = useAuth();
   const { openTestPayment, accounts } = useWorkspace();
@@ -488,12 +488,7 @@ export function SiteIntegrationPanel({
           body: { operation_id: opId, revision: previousRevision, client_id: trimmed },
         }),
       );
-      onSiteUpdated(res.data, previousRevision);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: sitesKey }),
-        queryClient.invalidateQueries({ queryKey: ["sites-overview-page"] }),
-        queryClient.invalidateQueries({ queryKey: ["site-overview"] }),
-      ]);
+      await onSiteUpdated(res.data, previousRevision);
       toast.add({ title: "公开 API Client ID 已更新", type: "success" });
       setRenameBaseRevision(null);
     } catch (err) {

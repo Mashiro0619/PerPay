@@ -6,6 +6,7 @@ import { Link, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   api,
+  ApiError,
   queryClient as appQueryClient,
   type AdminLedgerDetail,
   type AdminOrderDetail,
@@ -440,6 +441,45 @@ describe("pre-release audit UI regressions", () => {
     await waitFor(() => expect(document.activeElement).toBe(field));
     expect(field.getAttribute("aria-invalid")).toBe("true");
     expect(save).not.toHaveBeenCalled();
+  });
+
+  it.each(["rejected", "saved"])("keeps a late %s edit on the original site", async (outcome) => {
+    const user = userEvent.setup();
+    const site = makeSite("site_1", "网站一", 3);
+    const key = ["site", site.client_id];
+    const pending = Promise.withResolvers<ReturnType<typeof apiOk<Site>>>();
+    vi.spyOn(api, "getSite").mockResolvedValue(apiOk(site));
+    vi.spyOn(api, "listAlipayAccounts").mockResolvedValue(apiOk([]));
+    const save = vi.spyOn(api, "updateSite").mockReturnValue(pending.promise);
+    renderInRouter(
+      <Routes>
+        <Route path="/sites/:clientId/settings/:section?" element={<>
+          <Link to="/other">切换网站</Link>
+          <SiteSettingsPage />
+        </>} />
+        <Route path="/other" element={<input aria-label="另一网站的草稿" />} />
+      </Routes>,
+      { initialEntries: ["/sites/site_1/settings"] },
+    );
+    await user.type(await screen.findByLabelText("网站名称"), "修改");
+    await user.click(screen.getByRole("tab", { name: "收款与策略" }));
+    await user.click(screen.getByRole("button", { name: /保存更改/ }));
+    expect(save).toHaveBeenCalledOnce();
+    await user.click(screen.getByText("切换网站"));
+    await user.type(screen.getByLabelText("另一网站的草稿"), "新内容");
+    const newer = { data: makeSite("site_1", "并发修改", 5) };
+    appQueryClient.setQueryData(key, newer);
+    await act(async () => {
+      if (outcome === "saved") {
+        pending.resolve(apiOk(makeSite("site_1", "网站一修改", 4)));
+      } else {
+        pending.reject(new ApiError(undefined, {
+          error: { code: "validation_error", fields: { "configuration.name": "网站名称冲突" } },
+        }));
+      }
+    });
+    expect(screen.getByLabelText("另一网站的草稿")).toHaveValue("新内容");
+    expect(appQueryClient.getQueryData(key)).toEqual(newer);
   });
 
   it("submits captured baseRevision instead of background-refetched revision when saving SiteSettingsPage", async () => {

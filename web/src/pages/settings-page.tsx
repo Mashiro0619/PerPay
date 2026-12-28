@@ -735,7 +735,7 @@ function DisplaySection({
         dirty={display.dirty && !disabled}
         saving={saving}
         onSave={() => void handleSave()}
-        onReset={() => display.sync(s)}
+        onReset={display.reset}
       />
     </>
   );
@@ -1250,8 +1250,7 @@ function SecurityAndAccessSection({
         message="IP 访问白名单有未保存的更改"
         onSave={() => void handleSaveIp()}
         onReset={() => {
-          if (!accessData) return;
-          access.sync(accessData);
+          access.reset();
           setNewCidr("");
           setCidrHint(null);
         }}
@@ -1356,9 +1355,11 @@ function PollingAndDefaultsSection({
           }),
         );
         queryClient.setQueryData(["site-defaults"], res);
-        policy.sync(res.data, appearanceOnly
-          ? (current, saved) => ({ ...current, display: saved.display })
-          : undefined);
+        const submitted = policy.state.draft;
+        policy.sync(res.data, (current, saved) => {
+          if (!appearanceOnly) return current === submitted ? saved : current;
+          return current.display === submitted.display ? { ...current, display: saved.display } : current;
+        });
       }
       toast.add({
         title: appearanceOnly ? "新网站默认外观已保存" : "查账与默认策略已保存",
@@ -1640,8 +1641,8 @@ function PollingAndDefaultsSection({
         allowPathname={(path) => path === "/settings/site-defaults/checkout"}
         onSave={() => void handleSave()}
         onReset={() => {
-          if (pollData) poll.sync(pollData);
-          if (defaultsData) policy.sync(defaultsData);
+          poll.reset();
+          policy.reset();
         }}
       />
     </>
@@ -1673,7 +1674,7 @@ function BackupAndAdvancedSection({
   const s = settings!;
 
   // The API writes these sections separately but checks the same revision for both.
-  const { state, dirty, patch, sync } = useRevisionDraft(
+  const { state, dirty, patch, sync, reset } = useRevisionDraft(
     s,
     ({ backup, advanced }) => ({ ...backup, ...advanced, unit: backupIntervalUnit(backup.interval_seconds) }),
     (a, b) => backupChanged(a, b) || advancedChanged(a, b),
@@ -1891,7 +1892,7 @@ function BackupAndAdvancedSection({
         dirty={dirty && !disabled}
         saving={saving}
         onSave={() => void handleSave()}
-        onReset={() => sync(s)}
+        onReset={reset}
       />
     </>
   );

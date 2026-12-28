@@ -25,12 +25,22 @@ export function useRevisionDraft<S extends { revision: number }, D extends objec
 
   function sync(source: S, merge?: (current: D, saved: D) => D) {
     const next = snapshot(source);
-    setState((prev) => prev && merge ? { ...next, draft: merge(prev.draft, next.draft) } : next);
+    setState((prev) => {
+      if (!prev || prev.revision > next.revision) return prev;
+      return merge ? { ...next, draft: merge(prev.draft, next.draft) } : next;
+    });
   }
 
-  function setRevision(revision: number) {
-    setState((prev) => prev && { ...prev, revision });
+  function reset() {
+    setState((prev) => prev && { ...prev, draft: prev.base });
   }
 
-  return { state, dirty, patch, sync, setRevision };
+  // A metadata-only write can advance a dirty draft only from its own revision.
+  function advanceRevision(from: number, to: number) {
+    setState((prev) => prev && prev.revision === from && to > from && isDirty(prev.draft, prev.base)
+      ? { ...prev, revision: to }
+      : prev);
+  }
+
+  return { state, dirty, patch, sync, reset, advanceRevision };
 }

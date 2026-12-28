@@ -148,8 +148,7 @@ function SiteSettingsEditor({
   );
   const { draft, base, revision } = editor.state!;
   const isDirty = editor.dirty;
-  const latest = useRef({ isDirty, revision });
-  latest.current = { isDirty, revision };
+  const fields = useRef<HTMLDivElement>(null);
   const [saving, setSaving] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<
     Partial<Record<"name" | "notification_origin" | "return_origin", string>>
@@ -164,49 +163,41 @@ function SiteSettingsEditor({
   };
 
   const revealField = (field: NonNullable<typeof focusField>) => {
-    const section = field === "collection" || field === "retry" ? "policy" : "general";
     if (field === "retry") setRetryReveal((version) => version + 1);
     setFocusField(field);
-    if (navKey !== section) switchNav(section);
   };
 
   useEffect(() => {
-    if (!focusField || saving) return;
+    if (!focusField || saving || checkoutMode) return;
+    const section = focusField === "collection" || focusField === "retry" ? "policy" : "general";
+    if (section !== navKey) return switchNav(section);
     const id = {
       name: "ss-name", notification_origin: "ss-notify-origin", return_origin: "ss-return-origin",
       collection: "ss-collection", retry: "np-max",
     }[focusField];
-    const target = document.getElementById(id);
+    const target = fields.current?.querySelector<HTMLElement>(`#${id}`);
     if (!target) return;
     target.focus({ preventScroll: true });
     target.scrollIntoView?.({ block: "center" });
     setFocusField(null);
-  }, [navKey, focusField, saving, retryReveal]);
+  }, [navKey, focusField, saving, retryReveal, checkoutMode]);
 
-  const invalidateSiteConsumers = (cid: string) =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: sitesKey }),
-      queryClient.invalidateQueries({ queryKey: statusKey }),
-      queryClient.invalidateQueries({ queryKey: ["sites-overview-page"] }),
-      queryClient.invalidateQueries({ queryKey: ["site-overview"] }),
-      queryClient.invalidateQueries({ queryKey: accountsKey }),
-      queryClient.invalidateQueries({ queryKey: ["alipay-account"] }),
-      queryClient.invalidateQueries({ queryKey: workItemsSummaryKey(null) }),
-      queryClient.invalidateQueries({ queryKey: workItemsSummaryKey(cid) }),
-      queryClient.invalidateQueries({ queryKey: ["audit-metadata"] }),
-    ]);
-
-  function publishSite(updated: Site) {
-    queryClient.setQueryData(["site", updated.client_id], { data: updated });
-    void invalidateSiteConsumers(updated.client_id);
+  function invalidateSiteConsumers() {
+    const keys = [
+      sitesKey, statusKey, ["sites-overview-page"], ["site-overview"], accountsKey, ["alipay-account"],
+      workItemsSummaryKey(null), workItemsSummaryKey(clientId), ["audit-metadata"],
+    ];
+    return Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey })));
   }
 
-  function applySiteMetaUpdated(updated: Site, previousRevision?: number) {
-    if (updated.client_id === clientId) {
-      if (!latest.current.isDirty) editor.sync(updated);
-      else if (latest.current.revision === previousRevision) editor.setRevision(updated.revision);
-    }
-    publishSite(updated);
+  async function publishSite(updated: Site, previousRevision?: number) {
+    if (updated.client_id !== clientId) return;
+    if (previousRevision !== undefined) editor.advanceRevision(previousRevision, updated.revision);
+    // Do not recreate a cleared cache entry or supersede a newer read after leaving the page.
+    queryClient.setQueryData<SiteEnvelope>(["site", clientId], (current) =>
+      current && current.data.revision <= updated.revision ? { data: updated } : undefined,
+    );
+    await invalidateSiteConsumers();
   }
 
   const hasGeneralChanges = isDirty && (
@@ -287,12 +278,13 @@ function SiteSettingsEditor({
         }),
       );
       setFieldErrors({});
-      if (res.data.client_id === clientId) {
-        editor.sync(res.data, checkoutMode
-          ? (current, saved) => ({ ...current, policy: { ...current.policy, display: saved.policy.display } })
-          : undefined);
-      }
-      publishSite(res.data);
+      if (res.data.client_id !== clientId) throw new Error("未收到对应网站的保存结果。");
+      editor.sync(res.data, (current, saved) => {
+        if (!checkoutMode) return current === draft ? saved : current;
+        if (current.policy.display !== draft.policy.display) return current;
+        return { ...current, policy: { ...current.policy, display: saved.policy.display } };
+      });
+      void publishSite(res.data);
       toast.add({ title: checkoutMode ? "收银台外观已保存" : "网站设置已保存", type: "success" });
       return true;
     } catch (err) {
@@ -306,7 +298,7 @@ function SiteSettingsEditor({
         const first = keys.find((key) => mapped[key]);
         if (first) {
           setFieldErrors(mapped);
-          if (!checkoutMode) revealField(first);
+          if (!checkoutMode && fields.current) revealField(first);
         }
       }
       toast.add({
@@ -321,7 +313,7 @@ function SiteSettingsEditor({
   };
 
   const handleReset = () => {
-    editor.sync(site);
+    editor.reset();
     setFieldErrors({});
   };
 
@@ -334,13 +326,13 @@ function SiteSettingsEditor({
           body: { revision: deleteRevision ?? revision },
         }),
       );
-      const deletedId = site.client_id;
-      const deletedName = site.configuration.name;
-      toast.add({ title: `已删除网站「${deletedName}」`, type: "success" });
-      allowNextNavigation();
-      void navigate("/sites", { replace: true });
-      queryClient.removeQueries({ queryKey: ["site", deletedId] });
-      void invalidateSiteConsumers(deletedId);
+      toast.add({ title: `已删除网站「${site.configuration.name}」`, type: "success" });
+      if (fields.current) {
+        allowNextNavigation();
+        void navigate("/sites", { replace: true });
+      }
+      queryClient.removeQueries({ queryKey: ["site", clientId] });
+      void invalidateSiteConsumers();
     } catch (err) {
       toast.add({
         title: "删除失败",
@@ -431,7 +423,7 @@ function SiteSettingsEditor({
         />
       )}
 
-      <div className="min-w-0">
+      <div ref={fields} className="min-w-0">
           {navKey === "general" && (
             <div className="flex flex-col">
               <SettingsSectionRow
@@ -620,7 +612,7 @@ function SiteSettingsEditor({
             <SiteIntegrationPanel
               key={site.client_id}
               site={site}
-              onSiteUpdated={applySiteMetaUpdated}
+              onSiteUpdated={publishSite}
             />
           )}
       </div>
