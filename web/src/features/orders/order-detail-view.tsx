@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { ORDER_ORIGIN_LABEL } from "../../../../src/shared/order-origin";
 import { Link } from "react-router";
 import { DetailLink } from "@/components/detail-navigation";
@@ -139,64 +140,69 @@ function OrderNumberRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-export function OrderDetailView({
-  orderId,
-  siteId = null,
-  mode = "page",
-  backTo,
-}: {
+type OrderDetailProps = {
   orderId: string;
   siteId?: string | null;
   mode?: "sheet" | "page";
   backTo?: string;
-}) {
-  const { demoReadOnly } = useAuth();
-  const { siteName, settings } = useWorkspace();
-  const systemName = settings?.display.system_name?.trim() || "PerPay";
-  const getOpKey = useOperationKey();
+};
 
-  const [closeOpen, setCloseOpen] = useState(false);
-  const [closing, setClosing] = useState(false);
-  const [manualOrder, setManualOrder] = useState<AdminOrderDetail | null>(null);
-  const [reverseMatchId, setReverseMatchId] = useState<string | null>(null);
-  const [reversing, setReversing] = useState(false);
-  const [refundTarget, setRefundTarget] = useState<{
-    orderId: string;
-    orderVersion: number;
-    markVersion: number;
-    match: AdminOrderDetail["reconciliation"]["matches"][number];
-  } | null>(null);
-  const [refundMarked, setRefundMarked] = useState(false);
-  const [refundNote, setRefundNote] = useState("");
-  const [refundSaving, setRefundSaving] = useState(false);
-  const [redeliverId, setRedeliverId] = useState<string | null>(null);
-  const [redelivering, setRedelivering] = useState(false);
-  const [retryingId, setRetryingId] = useState<string | null>(null);
-  const [reminderBusyId, changeReminder] = useReminderAction(siteId, "FINANCIAL_EXCEPTION", {
-    ignored: "已忽略此异常提醒",
-    restored: "已恢复异常提醒",
-    failure: "更新提醒状态失败",
-  });
-  const [jsonOpen, setJsonOpen] = useState(false);
-  const [noteExpanded, setNoteExpanded] = useState(false);
+type OrderDialog =
+  | { kind: "close" | "json" }
+  | { kind: "manual"; order: AdminOrderDetail }
+  | { kind: "reverse" | "redeliver"; id: string }
+  | {
+      kind: "refund";
+      orderId: string;
+      orderVersion: number;
+      markVersion: number;
+      match: AdminOrderDetail["reconciliation"]["matches"][number];
+    };
 
-  useEffect(() => {
-    setCloseOpen(false);
-    setManualOrder(null);
-    setReverseMatchId(null);
-    setRefundTarget(null);
-    setRedeliverId(null);
-    setJsonOpen(false);
-    setNoteExpanded(false);
-    getOpKey.reset();
-  }, [orderId, getOpKey]);
-
-  const [detailQuery, deliveriesQuery] = useDetailPair(
+export function OrderDetailView(props: OrderDetailProps) {
+  const { siteId = null, orderId, mode } = props;
+  const queries = useDetailPair(
     [siteId, orderId],
     ["order-detail", (signal) => fetchOrderDetail(siteId, orderId, signal)],
     ["order-deliveries", (signal) => fetchOrderDeliveries(siteId, orderId, signal)],
     mode === "sheet",
   );
+
+  // Keep the query observers for same-site placeholders. The new order never
+  // inherits a draft, an in-flight action or an operation ID from its predecessor.
+  return <OrderPane key={JSON.stringify([siteId, orderId])} {...props} queries={queries} />;
+}
+
+function OrderPane({
+  orderId,
+  siteId = null,
+  mode = "page",
+  backTo,
+  queries: [detailQuery, deliveriesQuery],
+}: OrderDetailProps & {
+  queries: ReturnType<typeof useDetailPair<AdminOrderDetail, OrderWebhookDeliveryDetail>>;
+}) {
+  const queryClient = useQueryClient();
+  const { demoReadOnly } = useAuth();
+  const { siteName, settings } = useWorkspace();
+  const systemName = settings?.display.system_name?.trim() || "PerPay";
+  const getOpKey = useOperationKey();
+  const [dialog, setDialog] = useState<OrderDialog | null>(null);
+  const [pending, setPending] = useState<string[]>([]);
+  const [refundMarked, setRefundMarked] = useState(false);
+  const [refundNote, setRefundNote] = useState("");
+  const [noteExpanded, setNoteExpanded] = useState(false);
+  const [reminderBusyId, changeReminder] = useReminderAction(siteId, "FINANCIAL_EXCEPTION", {
+    ignored: "已忽略此异常提醒",
+    restored: "已恢复异常提醒",
+    failure: "更新提醒状态失败",
+  });
+
+  const reverseMatchId = dialog?.kind === "reverse" ? dialog.id : null;
+  const redeliverId = dialog?.kind === "redeliver" ? dialog.id : null;
+  const manualOrder = dialog?.kind === "manual" ? dialog.order : null;
+  const refundTarget = dialog?.kind === "refund" ? dialog : null;
+  const refundSaving = pending.includes("refund");
 
   const order: AdminOrderDetail | undefined = detailQuery.data?.data;
   const deliveries: readonly OrderWebhookDeliveryDetail[] = deliveriesQuery.data?.data ?? [];
@@ -361,38 +367,50 @@ export function OrderDetailView({
     },
   ] as const;
 
-  const handleClose = (reason: string) => {
-    if (staleOrder) return;
-    const targetOrderId = order.order_id;
-    return runDetailAction(setClosing, "关闭失败", async () => {
-      const opId = getOpKey({ kind: "close", orderId: targetOrderId, reason });
-      await closeOrder(siteId, targetOrderId, {
-        operation_id: opId,
-        ...(reason ? { reason } : {}),
-      });
-      toast.add({ title: "收银台已关闭", type: "success" });
-      setCloseOpen(false);
-      getOpKey.reset();
-    });
-  };
+  function dismiss(open: boolean) {
+    if (!open) setDialog(current => current === dialog ? null : current);
+  }
+
+  // Distinct webhook deliveries can be retried concurrently.
+  function track(key: string) {
+    return (busy: boolean) => setPending(keys => busy ? [...keys, key] : keys.filter(value => value !== key));
+  }
+
+  function confirm(
+    failure: string,
+    success: string,
+    payload: unknown,
+    send: (operationId: string) => Promise<unknown>,
+    onError?: (error: unknown) => void,
+  ) {
+    if (!dialog || staleOrder || pending.includes(dialog.kind)) return;
+    const target = "id" in dialog ? dialog.kind + ":" + dialog.id : dialog.kind;
+    return runDetailAction(track(dialog.kind), failure, async () => {
+      await send(getOpKey(payload, target));
+      toast.add({ title: success, type: "success" });
+      dismiss(false);
+      getOpKey.reset(target);
+    }, onError);
+  }
+
+  const handleClose = (reason: string) =>
+    confirm("关闭失败", "收银台已关闭", reason, operation_id => closeOrder(siteId, orderId, {
+      operation_id,
+      ...(reason ? { reason } : {}),
+    }));
 
   const handleReverse = (reason: string) => {
-    if (staleOrder || !reverseMatchId) return;
-    return runDetailAction(setReversing, "撤销失败", async () => {
-      const opId = getOpKey({ kind: "reverse", reverseMatchId, reason });
-      await submitReverseMatch(siteId, reverseMatchId, {
-        financial_operation_id: opId,
-        reason,
-      });
-      toast.add({ title: "已撤销收款关联", type: "success" });
-      setReverseMatchId(null);
-      getOpKey.reset();
-    });
+    if (!reverseMatchId) return;
+    return confirm("撤销失败", "已撤销收款关联", reason, financial_operation_id => submitReverseMatch(siteId, reverseMatchId, {
+      financial_operation_id,
+      reason,
+    }));
   };
 
   const openRefundDialog = () => {
     if (!refundMatch || staleOrder) return;
-    setRefundTarget({
+    setDialog({
+      kind: "refund",
       orderId: order.order_id,
       orderVersion: order.version,
       markVersion: order.refund_mark.version,
@@ -412,24 +430,21 @@ export function OrderDetailView({
       marked: refundMarked,
       ...(refundNote.trim() ? { note: refundNote.trim() } : {}),
     };
-    return runDetailAction(setRefundSaving, "更新退款标记失败", async () => {
-      await setOrderRefundMark(siteId, refundTarget.orderId, {
-        operation_id: getOpKey({ kind: "refund-mark", orderId: refundTarget.orderId, ...payload }),
-        ...payload,
-      });
-      toast.add({ title: refundMarked ? "已标记为已退款" : "已取消退款标记", type: "success" });
-      setRefundTarget(null);
-      getOpKey.reset();
-    }, (error) => {
+    const success = refundMarked ? "已标记为已退款" : "已取消退款标记";
+    return confirm("更新退款标记失败", success, payload, operation_id => setOrderRefundMark(siteId, refundTarget.orderId, {
+      operation_id,
+      ...payload,
+    }), error => {
       if (error instanceof ApiError && error.code === "refund_mark_version_conflict") {
-        void detailQuery.refetch();
+        void queryClient.refetchQueries({ queryKey: ["order-detail", siteId, orderId], exact: true, type: "active" });
       }
     });
   };
 
   const handleRetry = (deliveryId: string) => {
-    if (staleDeliveries) return;
-    return runDetailAction((busy) => setRetryingId(busy ? deliveryId : null), "重试失败", async () => {
+    const key = "retry:" + deliveryId;
+    if (staleDeliveries || pending.includes(key)) return;
+    return runDetailAction(track(key), "重试失败", async () => {
       await retryWebhook(siteId, deliveryId);
       toast.add({ title: "已安排立即重试通知", type: "success" });
     });
@@ -440,13 +455,10 @@ export function OrderDetailView({
     canRedeliverWebhook(redeliveryTarget, redeliveryTarget.delivery.status);
   const handleRedeliver = (reason: string) => {
     if (!canConfirmRedelivery || !redeliverId) return;
-    return runDetailAction(setRedelivering, "补发失败", async () => {
-      const opId = getOpKey({ kind: "redeliver", redeliverId, reason });
-      await redeliverWebhook(siteId, redeliverId, { redelivery_id: opId, reason });
-      toast.add({ title: "已创建补发通知任务", type: "success" });
-      setRedeliverId(null);
-      getOpKey.reset();
-    });
+    return confirm("补发失败", "已创建补发通知任务", reason, redelivery_id => redeliverWebhook(siteId, redeliverId, {
+      redelivery_id,
+      reason,
+    }));
   };
 
   const highlightManualSettle =
@@ -461,7 +473,7 @@ export function OrderDetailView({
           variant={highlightManualSettle ? "default" : "secondary"}
           size="sm"
           className={cn(collapseManualSettleOnTiny && "max-[24rem]:hidden")}
-          onClick={() => setManualOrder(order)}
+          onClick={() => setDialog({ kind: "manual", order })}
         >
           <Link2Icon data-icon="inline-start" aria-hidden="true" />
           {order.payment.status === "DISPUTED" ? "重新核对收款" : "人工确认收款"}
@@ -499,7 +511,7 @@ export function OrderDetailView({
                 {order.payment.status === "DISPUTED" ? "查看核实页" : "预览收银台页"}
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem onClick={() => setJsonOpen(true)}>
+            <DropdownMenuItem onClick={() => setDialog({ kind: "json" })}>
               <Code2Icon aria-hidden="true" />
               查看原始数据
             </DropdownMenuItem>
@@ -508,7 +520,7 @@ export function OrderDetailView({
             <>
               <DropdownMenuSeparator className="min-[24rem]:hidden" />
               <DropdownMenuGroup className="min-[24rem]:hidden">
-                <DropdownMenuItem onClick={() => setManualOrder(order)}>
+                <DropdownMenuItem onClick={() => setDialog({ kind: "manual", order })}>
                   <Link2Icon aria-hidden="true" />
                   人工确认收款
                 </DropdownMenuItem>
@@ -530,7 +542,7 @@ export function OrderDetailView({
             <>
               <DropdownMenuSeparator />
               <DropdownMenuGroup>
-                <DropdownMenuItem variant="destructive" onClick={() => setCloseOpen(true)}>
+                <DropdownMenuItem variant="destructive" onClick={() => setDialog({ kind: "close" })}>
                   <BanIcon aria-hidden="true" />
                   关闭收银台
                 </DropdownMenuItem>
@@ -627,7 +639,7 @@ export function OrderDetailView({
                   <DropdownMenuItem
                     variant="destructive"
                     onClick={() => {
-                      if (!staleOrder) setReverseMatchId(match.payment_match_id);
+                      if (!staleOrder) setDialog({ kind: "reverse", id: match.payment_match_id });
                     }}
                   >
                     <RotateCcwIcon aria-hidden="true" />
@@ -795,6 +807,7 @@ export function OrderDetailView({
               label: d.status,
               tone: "muted" as const,
             };
+            const retrying = pending.includes("retry:" + d.delivery_id);
             const canRetry =
               !staleDeliveries &&
               item.is_latest &&
@@ -884,10 +897,10 @@ export function OrderDetailView({
                       <Button
                         variant="outline"
                         size="xs"
-                        disabled={retryingId === d.delivery_id}
+                        disabled={retrying}
                         onClick={() => void handleRetry(d.delivery_id)}
                       >
-                        {retryingId === d.delivery_id ? (
+                        {retrying ? (
                           <Spinner data-icon="inline-start" aria-hidden="true" />
                         ) : (
                           <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
@@ -900,7 +913,7 @@ export function OrderDetailView({
                         variant="outline"
                         size="xs"
                         onClick={() => {
-                          if (!staleDeliveries) setRedeliverId(d.delivery_id);
+                          if (!staleDeliveries) setDialog({ kind: "redeliver", id: d.delivery_id });
                         }}
                       >
                         <SendIcon data-icon="inline-start" aria-hidden="true" />
@@ -1205,13 +1218,13 @@ export function OrderDetailView({
       )}
 
       <ConfirmDialog
-        open={closeOpen && !staleOrder}
-        onOpenChange={setCloseOpen}
+        open={dialog?.kind === "close" && !staleOrder}
+        onOpenChange={dismiss}
         title="关闭收银台"
         description={`关闭订单 ${order.merchant_order_no} 的收银台后，买家将看不到付款码。若已转账，请到「待处理」核对收款。`}
         confirmLabel="确认关闭"
         destructive
-        pending={closing}
+        pending={pending.includes("close")}
         reasonLabel="关闭原因"
         reasonPlaceholder="例如：买家取消下单"
         onConfirm={handleClose}
@@ -1219,7 +1232,7 @@ export function OrderDetailView({
 
       <ConfirmDialog
         open={!!reverseTarget && !staleOrder}
-        onOpenChange={(open) => !open && setReverseMatchId(null)}
+        onOpenChange={dismiss}
         title="撤销收款关联"
         description="订单将转为「有争议」，流水解除关联。原收款通知不能再重试或补发。"
         summary={reverseTarget && (
@@ -1230,7 +1243,7 @@ export function OrderDetailView({
         )}
         confirmLabel="确认撤销"
         destructive
-        pending={reversing}
+        pending={pending.includes("reverse")}
         reasonLabel="撤销原因"
         reasonRequired
         reasonPlaceholder="例如：误关联至其他买家同额转账"
@@ -1239,7 +1252,7 @@ export function OrderDetailView({
 
       <ConfirmDialog
         open={canConfirmRedelivery}
-        onOpenChange={(open) => !open && setRedeliverId(null)}
+        onOpenChange={dismiss}
         title="补发回调通知"
         description="将向业务网站再次发送这条通知。请先确认商户不会重复发货或充值。"
         summary={redeliveryTarget && (
@@ -1257,7 +1270,7 @@ export function OrderDetailView({
           </>
         )}
         confirmLabel="确认补发"
-        pending={redelivering}
+        pending={pending.includes("redeliver")}
         reasonLabel="补发原因"
         reasonRequired
         reasonPlaceholder="例如：业务站短暂故障已恢复"
@@ -1266,7 +1279,7 @@ export function OrderDetailView({
 
       <Dialog
         open={refundTarget !== null && refundTarget.orderId === order.order_id && !staleOrder}
-        onOpenChange={(open) => { if (!open && !refundSaving) setRefundTarget(null); }}
+        onOpenChange={open => !refundSaving && dismiss(open)}
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader className="min-w-0 pr-8">
@@ -1328,7 +1341,7 @@ export function OrderDetailView({
                 type="button"
                 variant="outline"
                 disabled={refundSaving}
-                onClick={() => setRefundTarget(null)}
+                onClick={() => dismiss(false)}
               >
                 取消
               </Button>
@@ -1350,14 +1363,14 @@ export function OrderDetailView({
 
       <ManualSettlementDialog
         open={manualOrder?.order_id === orderId && !staleOrder}
-        onOpenChange={(open) => !open && setManualOrder(null)}
+        onOpenChange={dismiss}
         siteId={siteId}
         source={{ order: manualOrder ?? order }}
       />
 
       <JsonDialog
-        open={jsonOpen}
-        onOpenChange={setJsonOpen}
+        open={dialog?.kind === "json"}
+        onOpenChange={dismiss}
         title="订单原始数据"
         description={order.merchant_order_no}
         value={order}

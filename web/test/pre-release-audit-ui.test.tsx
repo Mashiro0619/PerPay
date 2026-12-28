@@ -753,6 +753,36 @@ describe("pre-release audit UI regressions", () => {
     }
   });
 
+  it("keeps each order delivery locked until its own retry finishes", async () => {
+    const first = Promise.withResolvers<never>();
+    const second = Promise.withResolvers<never>();
+    const deliveries = ["PAYMENT_DISPUTED", "PAYMENT_CONFIRMED"].map((event_type, i) => {
+      const detail = makeDeliveryDetail("del_" + i, "ord_A");
+      return { ...detail, event: { ...detail.event, event_type }, attempts: [] };
+    });
+    vi.spyOn(siteApi, "fetchOrderDetail").mockResolvedValue({ data: makeOrderDetail("ord_A", "ORD-A") });
+    vi.spyOn(siteApi, "fetchOrderDeliveries").mockResolvedValue({ data: deliveries, page: { next_cursor: null } });
+    const retry = vi.spyOn(siteApi, "retryWebhook")
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    renderInRouter(<OrderDetailView orderId="ord_A" mode="sheet" />, { client: createIsolatedQueryClient() });
+
+    const user = userEvent.setup();
+    const buttons = await screen.findAllByRole("button", { name: /重试/ });
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) await user.click(button);
+    expect(retry.mock.calls).toEqual([[null, "del_0"], [null, "del_1"]]);
+    expect(buttons[0]).toBeDisabled();
+    expect(buttons[1]).toBeDisabled();
+    await act(async () => first.reject(new Error("timeout")));
+    expect(buttons[0]).toBeEnabled();
+    expect(buttons[1]).toBeDisabled();
+    await user.click(buttons[1]!);
+    expect(retry).toHaveBeenCalledTimes(2);
+    await act(async () => second.reject(new Error("timeout")));
+    expect(buttons[1]).toBeEnabled();
+  });
+
   it("blocks OrderDetailView delivery actions while deliveriesQuery still holds placeholder rows from order A", async () => {
     const deliveryA: OrderWebhookDeliveryDetail = {
       delivery: {
