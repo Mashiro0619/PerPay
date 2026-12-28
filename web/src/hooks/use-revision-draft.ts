@@ -1,24 +1,23 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
-export function useRevisionDraft<S extends { revision: number }, D>(
+export function useRevisionDraft<S extends { revision: number }, D extends object>(
   data: S | undefined,
   read: (source: S) => D,
   isDirty: (draft: D, base: D) => boolean,
 ) {
   function snapshot(source: S) {
     const draft = read(source);
-    return { draft, base: structuredClone(draft), revision: source.revision };
+    // Edits replace the affected fields, so the saved value is shared until the first patch.
+    return { draft, base: draft, revision: source.revision };
   }
 
-  const [state, setState] = useState(() => (data ? snapshot(data) : null));
-  // Seed on first render with data, before a switch or an error placeholder can flash.
-  if (data && !state) setState(snapshot(data));
-  const dirty = state !== null && isDirty(state.draft, state.base);
-
-  // A new server revision may refresh a clean form. Never rebase unsaved changes.
-  useEffect(() => {
-    if (data && !dirty && state?.revision !== data.revision) setState(snapshot(data));
-  }, [data?.revision]);
+  const [previous, setState] = useState(() => (data ? snapshot(data) : null));
+  // An edit owns its base revision until saved or undone. A missing source clears local data.
+  const dirty = !!data && !!previous && isDirty(previous.draft, previous.base);
+  const state = !data ? null
+    : !previous || (!dirty && data.revision > previous.revision) ? snapshot(data)
+    : previous;
+  if (state !== previous) setState(state);
 
   function patch(changes: Partial<D>) {
     setState((prev) => prev && { ...prev, draft: { ...prev.draft, ...changes } });

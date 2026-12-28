@@ -766,6 +766,46 @@ describe("pre-release audit UI regressions", () => {
     await screen.findByRole("button", { name: /人工关联订单/ });
   });
 
+  it("keeps one revision for backup and advanced fields until a manual undo", async () => {
+    const user = userEvent.setup();
+    const fields = () => <Routes><Route path="/settings/:tab" element={<SettingsPage />} /></Routes>;
+    const { rerender } = renderInRouter(fields(), { initialEntries: ["/settings/advanced"] });
+    const keep = await screen.findByLabelText("保留份数");
+    const rotation = screen.getByLabelText("令牌签名密钥轮换周期（天）");
+    const edit = async (input: HTMLElement, value: string) => {
+      await user.clear(input);
+      await user.type(input, value);
+      await user.tab();
+    };
+    const current = mockWorkspaceState.settings;
+    try {
+      await edit(keep, "14");
+      mockWorkspaceState.settings = {
+        ...current,
+        revision: current.revision + 1,
+        advanced: { ...current.advanced, checkout_key_rotation_days: 180 },
+      };
+      rerender(fields());
+      expect(keep).toHaveDisplayValue("14");
+      expect(rotation).toHaveDisplayValue("90");
+      await edit(keep, "7");
+      expect(rotation).toHaveDisplayValue("180");
+
+      const backup = vi.spyOn(api, "updateBackupSettings");
+      const advanced = vi.spyOn(api, "updateAdvancedSettings").mockResolvedValue(
+        apiOk({ ...mockWorkspaceState.settings, revision: current.revision + 2 }),
+      );
+      await edit(rotation, "365");
+      await user.click(screen.getByRole("button", { name: /保存更改/ }));
+      expect(backup).not.toHaveBeenCalled();
+      expect(advanced).toHaveBeenCalledWith(expect.objectContaining({
+        body: { ...current.advanced, revision: current.revision + 1, checkout_key_rotation_days: 365 },
+      }));
+    } finally {
+      mockWorkspaceState.settings = current;
+    }
+  });
+
   it("syncs untouched DisplaySection on background refetch and resets baseRevision on onReset so second Save uses the latest revision", async () => {
     const user = userEvent.setup();
     const originalSettings = mockWorkspaceState.settings;

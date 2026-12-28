@@ -22,6 +22,8 @@ import {
   queryClient,
   result,
   type AdminLoginSession,
+  type AdvancedSettings,
+  type BackupSettings,
   type CollectionPolicyRequest,
   type DashboardChartType,
   type SitePolicy,
@@ -1650,6 +1652,15 @@ function PollingAndDefaultsSection({
 /* -------------------------------------------------------------------------- */
 /* 4. 备份与高级 (Human hours/days unit + folded low-level parameters)          */
 /* -------------------------------------------------------------------------- */
+function backupChanged(a: BackupSettings, b: BackupSettings) {
+  return a.interval_seconds !== b.interval_seconds || a.keep_count !== b.keep_count;
+}
+
+function advancedChanged(a: AdvancedSettings, b: AdvancedSettings) {
+  return a.checkout_key_rotation_days !== b.checkout_key_rotation_days ||
+    a.checkout_terminal_observation_seconds !== b.checkout_terminal_observation_seconds;
+}
+
 function BackupAndAdvancedSection({
   disabled,
   defaultAdvancedOpen = false,
@@ -1662,77 +1673,51 @@ function BackupAndAdvancedSection({
   const { settings } = useWorkspace();
   const s = settings!;
 
-  const schedule = useRevisionDraft(
+  // The API writes these sections separately but checks the same revision for both.
+  const { state, dirty, patch, sync } = useRevisionDraft(
     s,
-    ({ backup }) => ({
-      intervalSeconds: backup.interval_seconds,
-      keepCount: backup.keep_count,
-      unit: backupIntervalUnit(backup.interval_seconds),
-    }),
-    (a, b) => a.intervalSeconds !== b.intervalSeconds || a.keepCount !== b.keepCount,
+    ({ backup, advanced }) => ({ ...backup, ...advanced, unit: backupIntervalUnit(backup.interval_seconds) }),
+    (a, b) => backupChanged(a, b) || advancedChanged(a, b),
   );
-  const params = useRevisionDraft(
-    s,
-    ({ advanced }) => ({
-      rotationDays: advanced.checkout_key_rotation_days,
-      obsSeconds: advanced.checkout_terminal_observation_seconds,
-    }),
-    (a, b) => a.rotationDays !== b.rotationDays || a.obsSeconds !== b.obsSeconds,
-  );
-  const backup = schedule.state!.draft;
-  const { unit } = backup;
-  const advanced = params.state!.draft;
+  const { draft, base, revision } = state!;
+  const {
+    unit, interval_seconds, keep_count,
+    checkout_key_rotation_days, checkout_terminal_observation_seconds,
+  } = draft;
   const [saving, setSaving] = useState(false);
-  const [baseRevision, setBaseRevision] = useState(s.revision);
-  const dirty = schedule.dirty || params.dirty;
-  // Both requests share a revision, even when just one form is dirty.
-  useEffect(() => {
-    if (!dirty) setBaseRevision(s.revision);
-  }, [s.revision]);
   const locked = disabled || saving;
   useReportDirty(dirty, disabled, onDirtyChange);
 
   const displayInterval =
     unit === "days"
-      ? clamp(Math.round(backup.intervalSeconds / 86_400), 1, 7)
-      : clamp(Math.round(backup.intervalSeconds / 3600), 1, 168);
+      ? clamp(Math.round(interval_seconds / 86_400), 1, 7)
+      : clamp(Math.round(interval_seconds / 3600), 1, 168);
 
-  const obsMinutes = Math.max(1, Math.round(advanced.obsSeconds / 60));
+  const obsMinutes = Math.max(1, Math.round(checkout_terminal_observation_seconds / 60));
 
   const handleSave = async () => {
     setSaving(true);
     let backupSaved = false;
     try {
-      let currentRev = baseRevision;
-      if (schedule.dirty) {
-        const res = await result(
-          api.updateBackupSettings({
-            body: {
-              revision: currentRev,
-              interval_seconds: backup.intervalSeconds,
-              keep_count: backup.keepCount,
-            },
-          }),
-        );
+      let currentRev = revision;
+      const saveAdvanced = advancedChanged(draft, base);
+      if (backupChanged(draft, base)) {
+        const res = await result(api.updateBackupSettings({
+          body: { revision: currentRev, interval_seconds, keep_count },
+        }));
         syncRuntimeSettingsCaches(res);
-        backupSaved = true;
-        schedule.sync(res.data);
         currentRev = res.data.revision;
-        setBaseRevision(currentRev);
+        backupSaved = true;
+        sync(res.data, saveAdvanced
+          ? (_, saved) => ({ ...saved, checkout_key_rotation_days, checkout_terminal_observation_seconds })
+          : undefined);
       }
-      if (params.dirty) {
-        const res = await result(
-          api.updateAdvancedSettings({
-            body: {
-              revision: currentRev,
-              checkout_key_rotation_days: advanced.rotationDays,
-              checkout_terminal_observation_seconds: advanced.obsSeconds,
-            },
-          }),
-        );
+      if (saveAdvanced) {
+        const res = await result(api.updateAdvancedSettings({
+          body: { revision: currentRev, checkout_key_rotation_days, checkout_terminal_observation_seconds },
+        }));
         syncRuntimeSettingsCaches(res);
-        params.sync(res.data);
-        setBaseRevision(res.data.revision);
+        sync(res.data);
       }
       await queryClient.invalidateQueries({ queryKey: statusKey });
       toast.add({ title: "备份与高级设置已保存", type: "success" });
@@ -1757,8 +1742,8 @@ function BackupAndAdvancedSection({
           title="自动备份计划"
           description={
             <span className="tabular-nums">
-              {backupIntervalLabel(backup.intervalSeconds)}备份一次，保留 {backup.keepCount} 份（约{" "}
-              {durationLabel(backup.intervalSeconds * backup.keepCount)}）。
+              {backupIntervalLabel(interval_seconds)}备份一次，保留 {keep_count} 份（约{" "}
+              {durationLabel(interval_seconds * keep_count)}）。
             </span>
           }
         >
@@ -1777,7 +1762,7 @@ function BackupAndAdvancedSection({
                   onCommit={(n) => {
                     const clamped = Math.max(1, n);
                     const nextSec = unit === "days" ? clamped * 86_400 : clamped * 3600;
-                    schedule.patch({ intervalSeconds: clamp(nextSec, 3600, 604_800) });
+                    patch({ interval_seconds: clamp(nextSec, 3600, 604_800) });
                   }}
                 />
                 <Select
@@ -1786,10 +1771,10 @@ function BackupAndAdvancedSection({
                   disabled={locked}
                   onValueChange={(next) => {
                     if (next === "days") {
-                      const days = clamp(Math.round(backup.intervalSeconds / 86_400), 1, 7);
-                      schedule.patch({ unit: next, intervalSeconds: days * 86_400 });
+                      const days = clamp(Math.round(interval_seconds / 86_400), 1, 7);
+                      patch({ unit: next, interval_seconds: days * 86_400 });
                     } else if (next === "hours") {
-                      schedule.patch({ unit: next });
+                      patch({ unit: next });
                     }
                   }}
                 >
@@ -1809,7 +1794,7 @@ function BackupAndAdvancedSection({
               </div>
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {BACKUP_PRESETS.map((p) => {
-                  const active = backup.intervalSeconds === p.seconds;
+                  const active = interval_seconds === p.seconds;
                   return (
                     <Button
                       key={p.seconds}
@@ -1824,7 +1809,7 @@ function BackupAndAdvancedSection({
                           "border-foreground bg-accent font-medium text-accent-foreground",
                       )}
                       onClick={() => {
-                      schedule.patch({ intervalSeconds: p.seconds, unit: backupIntervalUnit(p.seconds) });
+                      patch({ interval_seconds: p.seconds, unit: backupIntervalUnit(p.seconds) });
                       }}
                     >
                       {p.label}
@@ -1841,12 +1826,12 @@ function BackupAndAdvancedSection({
                 id="bp-keep"
                 min={1}
                 max={365}
-                value={backup.keepCount}
-                fallback={backup.keepCount}
+                value={keep_count}
+                fallback={keep_count}
                 disabled={locked}
                 className="tabular-nums"
                 onCommit={(n) =>
-                  schedule.patch({ keepCount: clamp(n, 1, 365) })
+                  patch({ keep_count: clamp(n, 1, 365) })
                 }
               />
               <FieldDescription>可保留 1–365 份，超出后自动删除最早的常规备份。</FieldDescription>
@@ -1862,7 +1847,7 @@ function BackupAndAdvancedSection({
           <Disclosure
             variant="bordered"
             label="密钥轮换与收银台保留时间"
-            hint={`轮换 ${advanced.rotationDays} 天 · 可查看 ${obsMinutes} 分钟`}
+            hint={`轮换 ${checkout_key_rotation_days} 天 · 可查看 ${obsMinutes} 分钟`}
             defaultOpen={defaultAdvancedOpen}
           >
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -1872,12 +1857,12 @@ function BackupAndAdvancedSection({
                   id="adv-rot"
                   min={1}
                   max={3650}
-                  value={advanced.rotationDays}
-                  fallback={advanced.rotationDays}
+                  value={checkout_key_rotation_days}
+                  fallback={checkout_key_rotation_days}
                   disabled={locked}
                   className="tabular-nums"
                   onCommit={(n) =>
-                    params.patch({ rotationDays: clamp(n, 1, 3650) })
+                    patch({ checkout_key_rotation_days: clamp(n, 1, 3650) })
                   }
                 />
                 <FieldDescription>范围 1–3650 天。</FieldDescription>
@@ -1893,7 +1878,7 @@ function BackupAndAdvancedSection({
                   disabled={locked}
                   className="tabular-nums"
                   onCommit={(mins) =>
-                    params.patch({ obsSeconds: clamp(mins, 1, 10_080) * 60 })
+                    patch({ checkout_terminal_observation_seconds: clamp(mins, 1, 10_080) * 60 })
                   }
                 />
                 <FieldDescription>范围 1–10080 分钟（最长 7 天）。</FieldDescription>
@@ -1907,11 +1892,7 @@ function BackupAndAdvancedSection({
         dirty={dirty && !disabled}
         saving={saving}
         onSave={() => void handleSave()}
-        onReset={() => {
-          setBaseRevision(s.revision);
-          schedule.sync(s);
-          params.sync(s);
-        }}
+        onReset={() => sync(s)}
       />
     </>
   );
