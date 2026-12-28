@@ -22,6 +22,12 @@ const epoch = Date.UTC(2026, 8, 16, 6);
 let hidden = false,
   online = true;
 const cleanups: Array<() => void> = [];
+
+type InitialError = NonNullable<CheckoutInitial["initialError"]>;
+type CheckoutDisplay = NonNullable<CheckoutViewOrder["display"]>;
+type CheckoutVerification = NonNullable<CheckoutViewOrder["verification"]>;
+type TerminalOrderStatus = "CONFIRMED" | "DISPUTED" | "CLOSED" | "EXPIRED";
+
 function initial(overrides: Partial<CheckoutInitial> = {}): CheckoutInitial {
   const checkout = checkoutFixture(epoch, "pct1_test", {
     merchant_order_no: "preview-order",
@@ -31,6 +37,69 @@ function initial(overrides: Partial<CheckoutInitial> = {}): CheckoutInitial {
     return_url: "https://shop.example.com/done",
   });
   return { ...checkout, ...overrides };
+}
+
+function initialWithExpiry(expiresInMs: number): CheckoutInitial {
+  const value = initial();
+  value.checkout!.checkout.expires_at = new Date(epoch + expiresInMs).toISOString();
+  return value;
+}
+
+function errorInitial(
+  status: InitialError["status"],
+  error: Partial<Omit<InitialError, "status">> = {},
+  overrides: Partial<CheckoutInitial> = {},
+): CheckoutInitial {
+  return initial({
+    checkout: null,
+    qrAvailable: false,
+    initialError: {
+      status,
+      code: "unavailable",
+      message: "unavailable",
+      retryAfterSeconds: status === 404 ? null : 5,
+      ...error,
+    },
+    ...overrides,
+  });
+}
+
+function orderDisplay(overrides: Partial<CheckoutDisplay> = {}): CheckoutDisplay {
+  return {
+    name: "站点",
+    help_url: null,
+    show_product_name: true,
+    ...overrides,
+  };
+}
+
+function terminalOrder(
+  status: TerminalOrderStatus,
+  overrides: Partial<CheckoutViewOrder> = {},
+): CheckoutViewOrder {
+  const order = initial().checkout!;
+  order.payment_instructions = null;
+  if (status === "CONFIRMED" || status === "DISPUTED") {
+    order.payment = { status, basis: "INFERRED", received_amount_cents: 1001 };
+  } else {
+    order.checkout = { ...order.checkout, status };
+  }
+  return { ...order, ...overrides };
+}
+
+function paidOrder(autoReturnSeconds?: number) {
+  return terminalOrder(
+    "CONFIRMED",
+    autoReturnSeconds === undefined
+      ? {}
+      : { display: orderDisplay({ name: "星辰商店", auto_return_seconds: autoReturnSeconds }) },
+  );
+}
+
+function alipayOrder() {
+  const order = initial().checkout!;
+  order.payment_instructions!.collection_code_payload = "https://qr.alipay.com/fkx12345";
+  return order;
 }
 
 function renderCheckout(value = initial()) {
@@ -43,40 +112,15 @@ async function advance(ms: number) {
   });
 }
 
-function paidOrder(autoReturnSeconds?: number) {
-  const paid = initial().checkout!;
-  paid.payment_instructions = null;
-  paid.payment = { status: "CONFIRMED", basis: "INFERRED", received_amount_cents: 1001 };
-  if (autoReturnSeconds !== undefined) {
-    paid.display = {
-      name: "星辰商店",
-      help_url: null,
-      show_product_name: true,
-      auto_return_seconds: autoReturnSeconds,
-    };
-  }
-  return paid;
+function trackSpy<T extends { mockRestore(): void }>(spy: T): T {
+  cleanups.push(() => spy.mockRestore());
+  return spy;
 }
 
-function alipayOrder() {
-  const order = initial().checkout!;
-  order.payment_instructions!.collection_code_payload = "https://qr.alipay.com/fkx12345";
-  return order;
-}
-
-function verificationResponse(
-  state: NonNullable<CheckoutViewOrder["verification"]>["state"],
-  retryAfterSeconds: number,
-) {
-  return response({
-    ...initial().checkout!,
-    verification: {
-      id: "test-check",
-      state,
-      requested_at: new Date(epoch).toISOString(),
-      retry_after_seconds: retryAfterSeconds,
-    },
-  });
+function mockReturnNavigation() {
+  return trackSpy(
+    vi.spyOn(alipayLaunch, "navigateToReturnUrl").mockImplementation(() => undefined),
+  );
 }
 
 function mockClipboard(value: Partial<Clipboard>) {
@@ -93,6 +137,40 @@ function mockTextClipboard(writeText: Clipboard["writeText"] = vi.fn(async () =>
   return writeText;
 }
 
+function mockQrCanvas(imageSmoothingEnabled: boolean, toBlob: HTMLCanvasElement["toBlob"]) {
+  const context = {
+    imageSmoothingEnabled,
+    fillStyle: "",
+    fillRect: vi.fn(),
+    drawImage: vi.fn(),
+  };
+  trackSpy(
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+      context as unknown as CanvasRenderingContext2D,
+    ),
+  );
+  trackSpy(vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(toBlob));
+  return context;
+}
+
+function setOnline(next: boolean) {
+  online = next;
+  window.dispatchEvent(new Event(next ? "online" : "offline"));
+}
+
+function setHidden(next: boolean) {
+  hidden = next;
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+function dispatchPageHide() {
+  window.dispatchEvent(new Event("pagehide"));
+}
+
+function restorePage() {
+  window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+}
+
 function response(order: CheckoutViewOrder = initial().checkout!) {
   return new Response(JSON.stringify({ data: order }), {
     headers: {
@@ -101,11 +179,55 @@ function response(order: CheckoutViewOrder = initial().checkout!) {
     },
   });
 }
+
+function statusResponse(status: number, retryAfter?: string) {
+  return new Response("", {
+    status,
+    ...(retryAfter === undefined ? {} : { headers: { "retry-after": retryAfter } }),
+  });
+}
+
+function verificationResponse(
+  state: CheckoutVerification["state"],
+  retryAfterSeconds: number,
+  extra: Partial<Omit<CheckoutVerification, "state" | "retry_after_seconds">> = {},
+) {
+  return response({
+    ...initial().checkout!,
+    verification: {
+      id: "test-check",
+      state,
+      requested_at: new Date(epoch).toISOString(),
+      retry_after_seconds: retryAfterSeconds,
+      ...extra,
+    },
+  });
+}
+
+function stubFetch(factory?: () => Response | Promise<Response>) {
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  if (factory) fetch.mockImplementation(async () => factory());
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+function stubFetchSequence(
+  queued: Array<Response | Promise<Response>>,
+  fallback?: () => Response | Promise<Response>,
+) {
+  const fetch = stubFetch(fallback);
+  for (const next of queued) {
+    fetch.mockImplementationOnce(() => Promise.resolve(next));
+  }
+  return fetch;
+}
+
 function controller(value = initial()) {
   const result = createCheckoutController(value);
   cleanups.push(result.start());
   return result;
 }
+
 function pendingFetch() {
   let finish!: (response: Response) => void;
   const fetch = vi.fn(
@@ -115,8 +237,18 @@ function pendingFetch() {
       }),
   );
   vi.stubGlobal("fetch", fetch);
-  return { fetch, finish: (response: Response) => finish(response) };
+  return {
+    fetch,
+    finish: (res: Response) => finish(res),
+    settle: async (res: Response) => {
+      await act(async () => {
+        finish(res);
+        await Promise.resolve();
+      });
+    },
+  };
 }
+
 beforeEach(() => {
   vi.useFakeTimers({
     toFake: [
@@ -133,13 +265,10 @@ beforeEach(() => {
   online = true;
   vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
   vi.spyOn(navigator, "onLine", "get").mockImplementation(() => online);
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => response()),
-  );
+  stubFetch(() => response());
 });
 afterEach(() => {
-  cleanups.splice(0).forEach((dispose) => dispose());
+  cleanups.splice(0).reverse().forEach((dispose) => dispose());
 });
 describe("checkout payment layout", () => {
   it("keeps click-to-zoom QR trigger without the removed inline toolbar, album guide or repeated payment warning", () => {
@@ -179,10 +308,7 @@ describe("checkout payment layout", () => {
   });
 
   it("never publishes an unguarded payable snapshot during a delayed startup", () => {
-    const value = initial();
-    value.checkout!.checkout.expires_at = new Date(
-      value.serverTime + 1000,
-    ).toISOString();
+    const value = initialWithExpiry(1000);
     vi.spyOn(performance, "now").mockReturnValue(5000);
     vi.spyOn(performance, "getEntriesByType").mockReturnValue([
       { responseStart: 0 },
@@ -259,18 +385,12 @@ describe("checkout payment layout", () => {
     ).toBe(false);
   });
   it("keeps the hour segment for payment windows longer than one hour", () => {
-    const value = initial();
-    value.checkout!.checkout.expires_at = new Date(
-      epoch + 3661000,
-    ).toISOString();
-    renderCheckout(value);
+    renderCheckout(initialWithExpiry(3661000));
     expect(screen.getByRole("timer")).toHaveTextContent("剩余 01:01:01");
   });
   it("replaces the countdown with state confirmation and removes the QR at local expiry", async () => {
-    const value = initial();
-    value.checkout!.checkout.expires_at = new Date(epoch + 1000).toISOString();
     pendingFetch();
-    const { container } = renderCheckout(value);
+    const { container } = renderCheckout(initialWithExpiry(1000));
     expect(screen.getByRole("timer")).toHaveTextContent("剩余 00:01");
     await advance(1000);
     expect(screen.queryAllByRole("timer")).toHaveLength(0);
@@ -288,17 +408,7 @@ describe("checkout payment layout", () => {
       const { finish } = pendingFetch();
       const { container } = renderCheckout();
       expect(screen.getAllByRole("timer")).toHaveLength(1);
-      const order = initial().checkout!;
-      order.payment_instructions = null;
-      if (status === "CONFIRMED" || status === "DISPUTED") {
-        order.payment = {
-          status,
-          basis: "INFERRED",
-          received_amount_cents: 1001,
-        };
-      } else {
-        order.checkout = { ...order.checkout, status };
-      }
+      const order = terminalOrder(status);
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "我已付款，查询状态" }));
         finish(response(order));
@@ -314,7 +424,7 @@ describe("checkout payment layout", () => {
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(30000);
-        finish(new Response("", { status: 503 }));
+        finish(statusResponse(503));
       });
       expect(container.querySelector("[data-status-heading]")).toHaveTextContent(checkoutCopy.UNAVAILABLE.heading);
       expect(container.querySelector("[data-qr-image]")).toBeNull();
@@ -360,7 +470,7 @@ describe("checkout desktop composition", () => {
     ).toHaveLength(1);
   });
   it("keeps one request across resizes and lets a buyer return to the QR after a mistaken click", async () => {
-    const { fetch: read, finish } = pendingFetch();
+    const { fetch: read, settle } = pendingFetch();
     const { container } = renderCheckout();
     const qr = container.querySelector("[data-qr-image]");
     const query = screen.getByRole("button", { name: "我已付款，查询状态" });
@@ -372,9 +482,7 @@ describe("checkout desktop composition", () => {
     expect(screen.getByRole("button", { name: "刷新付款状态" })).toBe(query);
     expect(read).toHaveBeenCalledTimes(1);
     expect(read.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
-    await act(async () => {
-      finish(response());
-    });
+    await settle(response());
     expect(container.querySelector("[data-checkout-actions]")).toContainElement(
       screen.getByText("付款结果同步中，页面会自动刷新，请勿重复付款。"),
     );
@@ -399,20 +507,7 @@ describe("checkout desktop composition", () => {
   it.each([404, 429, 503] as const)(
     "uses a compact error view without an empty summary for a %i response",
     (status) => {
-      const { container } = render(
-        createElement(CheckoutApp, {
-          initial: initial({
-            checkout: null,
-            qrAvailable: false,
-            initialError: {
-              status,
-              code: "unavailable",
-              message: "unavailable",
-              retryAfterSeconds: status === 404 ? null : 5,
-            },
-          }),
-        }),
-      );
+      const { container } = renderCheckout(errorInitial(status));
       expect(
         screen.queryByRole("region", { name: "订单信息" }),
       ).not.toBeInTheDocument();
@@ -493,20 +588,12 @@ describe("checkout controller", () => {
   it.each([429, 503] as const)(
     "preserves hidden product names when the initial %i page recovers",
     async (status) => {
-      const { container } = render(
-        createElement(CheckoutApp, {
-          initial: initial({
-            showProductName: false,
-            checkout: null,
-            qrAvailable: false,
-            initialError: {
-              status,
-              code: "temporarily_unavailable",
-              message: "wait",
-              retryAfterSeconds: 1,
-            },
-          }),
-        }),
+      const { container } = renderCheckout(
+        errorInitial(
+          status,
+          { code: "temporarily_unavailable", message: "wait", retryAfterSeconds: 1 },
+          { showProductName: false },
+        ),
       );
       expect(container.querySelector("[data-qr-image]")).toBeNull();
       await advance(2500);
@@ -574,8 +661,7 @@ describe("checkout controller", () => {
     hidden = true;
     const pending = pendingFetch();
     const view = controller();
-    hidden = false;
-    document.dispatchEvent(new Event("visibilitychange"));
+    setHidden(false);
     expect(pending.fetch).toHaveBeenCalledOnce();
     expect(view.getSnapshot().qrAvailable).toBe(false);
     pending.finish(response());
@@ -589,13 +675,9 @@ describe("checkout controller", () => {
       const view = controller();
       const request = view.refresh();
       const signal = pending.fetch.mock.calls[0]![1]!.signal!;
-      if (event === "offline") {
-        online = false;
-        window.dispatchEvent(new Event("offline"));
-      } else if (event === "hidden") {
-        hidden = true;
-        document.dispatchEvent(new Event("visibilitychange"));
-      } else window.dispatchEvent(new Event("pagehide"));
+      if (event === "offline") setOnline(false);
+      else if (event === "hidden") setHidden(true);
+      else dispatchPageHide();
       expect(signal.aborted).toBe(true);
       pending.finish(
         response({ ...initial().checkout!, product_name: "stale" }),
@@ -607,14 +689,12 @@ describe("checkout controller", () => {
   it("counts time spent in BFCache before showing any payment entry", async () => {
     pendingFetch();
     const view = controller();
-    window.dispatchEvent(new Event("pagehide"));
+    dispatchPageHide();
     expect(view.getSnapshot().initialized).toBe(false);
     const states: Array<{ initialized: boolean; suspended: boolean }> = [];
     const unsubscribe = view.subscribe(() => states.push(view.getSnapshot()));
     await vi.advanceTimersByTimeAsync(61000);
-    window.dispatchEvent(
-      new PageTransitionEvent("pageshow", { persisted: true }),
-    );
+    restorePage();
     expect(view.getSnapshot().suspended).toBe(true);
     expect(view.getSnapshot().initialized).toBe(true);
     expect(states.some((state) => state.initialized && !state.suspended)).toBe(
@@ -627,7 +707,7 @@ describe("checkout controller", () => {
     const first = view.start();
     const stop = view.start();
     stop();
-    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    restorePage();
     await vi.advanceTimersByTimeAsync(3000);
     expect(view.getSnapshot().initialized).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
@@ -640,17 +720,14 @@ describe("checkout controller", () => {
   });
 
   it("keeps the rate limit notice and deadline while restoring a cached page", async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(new Response("", {
-      status: 429,
-      headers: { "retry-after": "30" },
-    }));
+    vi.mocked(fetch).mockResolvedValueOnce(statusResponse(429, "30"));
     const view = controller();
     await view.refresh();
     const { message, retryAt } = view.getSnapshot();
     expect(message).toContain("过于频繁");
-    window.dispatchEvent(new Event("pagehide"));
+    dispatchPageHide();
     await vi.advanceTimersByTimeAsync(1000);
-    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    restorePage();
     expect(view.getSnapshot()).toMatchObject({ message, retryAt, qrAvailable: false });
     await vi.advanceTimersByTimeAsync(28_999);
     expect(fetch).toHaveBeenCalledOnce();
@@ -659,11 +736,10 @@ describe("checkout controller", () => {
     expect(view.getSnapshot()).toMatchObject({ message: "", retryAt: 0, qrAvailable: true });
   });
   it("slows recurring 429s on a shared connection and resumes normal polling after success", async () => {
-    const limited = () => new Response("", { status: 429, headers: { "retry-after": "1" } });
-    const fetch = vi.fn(async () => response())
-      .mockResolvedValueOnce(limited())
-      .mockResolvedValueOnce(limited());
-    vi.stubGlobal("fetch", fetch);
+    const fetch = stubFetchSequence(
+      [statusResponse(429, "1"), statusResponse(429, "1")],
+      () => response(),
+    );
     const view = controller();
     await view.refresh();
     const first = view.getSnapshot().retryAt - epoch;
@@ -682,17 +758,11 @@ describe("checkout controller", () => {
     expect(fetch).toHaveBeenCalledTimes(4);
   });
   it("retains a retry-after deadline across offline/online transitions", async () => {
-    const fetch = vi.fn(
-      async () =>
-        new Response("", { status: 429, headers: { "retry-after": "10" } }),
-    );
-    vi.stubGlobal("fetch", fetch);
+    const fetch = stubFetch(() => statusResponse(429, "10"));
     const view = controller();
     await view.refresh();
-    online = false;
-    window.dispatchEvent(new Event("offline"));
-    online = true;
-    window.dispatchEvent(new Event("online"));
+    setOnline(false);
+    setOnline(true);
     await vi.advanceTimersByTimeAsync(9999);
     expect(fetch).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(1);
@@ -701,32 +771,21 @@ describe("checkout controller", () => {
   it.each(["manual", "visibility", "online", "bfcache"] as const)(
     "keeps a 503 Retry-After deadline across %s refreshes",
     async (cause) => {
-      const fetch = vi
-        .fn(async () => response())
-        .mockResolvedValueOnce(
-          new Response("", { status: 503, headers: { "retry-after": "10" } }),
-        );
-      vi.stubGlobal("fetch", fetch);
+      const fetch = stubFetchSequence([statusResponse(503, "10")], () => response());
       const view = controller();
       await view.refresh();
       if (cause === "manual") await view.refresh(true);
       if (cause === "visibility") {
-        hidden = true;
-        document.dispatchEvent(new Event("visibilitychange"));
-        hidden = false;
-        document.dispatchEvent(new Event("visibilitychange"));
+        setHidden(true);
+        setHidden(false);
       }
       if (cause === "online") {
-        online = false;
-        window.dispatchEvent(new Event("offline"));
-        online = true;
-        window.dispatchEvent(new Event("online"));
+        setOnline(false);
+        setOnline(true);
       }
       if (cause === "bfcache") {
-        window.dispatchEvent(new Event("pagehide"));
-        window.dispatchEvent(
-          new PageTransitionEvent("pageshow", { persisted: true }),
-        );
+        dispatchPageHide();
+        restorePage();
       }
       await vi.advanceTimersByTimeAsync(9999);
       expect(fetch).toHaveBeenCalledOnce();
@@ -746,16 +805,7 @@ describe("checkout controller", () => {
   it("waits before retrying an initial route-level rate limit", async () => {
     const fetch = vi.mocked(globalThis.fetch);
     const view = controller(
-      initial({
-        checkout: null,
-        qrAvailable: false,
-        initialError: {
-          status: 429,
-          code: "limited",
-          message: "wait",
-          retryAfterSeconds: 5,
-        },
-      }),
+      errorInitial(429, { code: "limited", message: "wait" }),
     );
     await view.refresh(true);
     expect(fetch).not.toHaveBeenCalled();
@@ -763,11 +813,7 @@ describe("checkout controller", () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
   it("closes payment on a service failure and only restores it from a fresh server response", async () => {
-    const fetch = vi
-      .fn()
-      .mockResolvedValueOnce(new Response("", { status: 503 }))
-      .mockResolvedValueOnce(response());
-    vi.stubGlobal("fetch", fetch);
+    stubFetchSequence([statusResponse(503), response()]);
     const view = controller();
     await view.refresh();
     expect(view.getSnapshot()).toMatchObject({
@@ -782,11 +828,7 @@ describe("checkout controller", () => {
     });
   });
   it("clears stale retry feedback when the next automatic status check succeeds", async () => {
-    const fetch = vi.fn()
-      .mockResolvedValueOnce(new Response("", { status: 500 }))
-      .mockResolvedValueOnce(new Response("", { status: 500 }))
-      .mockResolvedValueOnce(response());
-    vi.stubGlobal("fetch", fetch);
+    const fetch = stubFetchSequence([statusResponse(500), statusResponse(500), response()]);
     const view = controller();
     await view.refresh();
     await view.refresh(true);
@@ -797,19 +839,7 @@ describe("checkout controller", () => {
   });
   it("can show a late confirmed payment without reopening payment instructions", async () => {
     const value = initial();
-    const paid = {
-      ...value.checkout!,
-      payment: {
-        status: "CONFIRMED" as const,
-        basis: "INFERRED" as const,
-        received_amount_cents: 1001,
-      },
-      payment_instructions: null,
-    };
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => response(paid)),
-    );
+    stubFetch(() => response(paidOrder()));
     const view = controller(value);
     await vi.advanceTimersByTimeAsync(61000);
     await view.refresh(true);
@@ -821,31 +851,17 @@ describe("checkout controller", () => {
   it.each([false, true])(
     "makes a final 404 inert across browser events (initial=%s)",
     async (fromStart) => {
-      const fetch = vi.fn(async () => new Response("", { status: 404 }));
-      vi.stubGlobal("fetch", fetch);
+      const fetch = stubFetch(() => statusResponse(404));
       const view = controller(
         fromStart
-          ? initial({
-              checkout: null,
-              apiUrl: "",
-              qrUrl: "",
-              qrAvailable: false,
-              initialError: {
-                status: 404,
-                code: "missing",
-                message: "missing",
-                retryAfterSeconds: null,
-              },
-            })
+          ? errorInitial(404, { code: "missing", message: "missing" }, { apiUrl: "", qrUrl: "" })
           : initial(),
       );
       if (!fromStart) await view.refresh();
       const count = fetch.mock.calls.length;
       window.dispatchEvent(new Event("offline"));
       window.dispatchEvent(new Event("online"));
-      window.dispatchEvent(
-        new PageTransitionEvent("pageshow", { persisted: true }),
-      );
+      restorePage();
       document.dispatchEvent(new Event("visibilitychange"));
       await vi.advanceTimersByTimeAsync(120000);
       await view.refresh(true);
@@ -894,20 +910,9 @@ describe("checkout controller", () => {
 });
 function prepareDownload() {
   const callbacks: BlobCallback[] = [];
-  const context = {
-    imageSmoothingEnabled: true,
-    fillStyle: "",
-    fillRect: vi.fn(),
-    drawImage: vi.fn(),
-  };
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
-    context as unknown as CanvasRenderingContext2D,
-  );
-  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(
-    (callback) => {
-      callbacks.push(callback);
-    },
-  );
+  const context = mockQrCanvas(true, (callback) => {
+    callbacks.push(callback);
+  });
   const create = vi.fn(() => "blob:" + location.origin + "/synthetic"),
     revoke = vi.fn();
   const ActualURL = globalThis.URL;
@@ -918,16 +923,26 @@ function prepareDownload() {
       static revokeObjectURL = revoke;
     },
   );
-  const click = vi
-    .spyOn(HTMLAnchorElement.prototype, "click")
-    .mockImplementation(() => {});
+  const click = trackSpy(
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {}),
+  );
   const view = renderCheckout();
   const image = screen.getByAltText("用于支付此订单的支付宝付款二维码");
   Object.defineProperties(image, {
     complete: { configurable: true, value: true },
     naturalWidth: { configurable: true, value: 256 },
   });
-  return { ...view, callbacks, context, create, revoke, click, image };
+  function openDialog() {
+    fireEvent.click(document.querySelector("[data-qr-trigger]")!);
+  }
+  function startSave() {
+    openDialog();
+    fireEvent.click(screen.getByRole("button", { name: "保存二维码" }));
+  }
+  function resolvePng(blob: Blob | null = new Blob(["png"], { type: "image/png" })) {
+    act(() => callbacks[0]!(blob));
+  }
+  return { ...view, callbacks, context, create, revoke, click, image, openDialog, startSave, resolvePng };
 }
 describe("checkout shadcn view and PNG lifecycle", () => {
   it.each([
@@ -958,8 +973,7 @@ describe("checkout shadcn view and PNG lifecycle", () => {
   });
   it("exports the displayed same-origin QR as a white-backed PNG without another request", () => {
     const view = prepareDownload();
-    fireEvent.click(document.querySelector("[data-qr-trigger]")!);
-    fireEvent.click(screen.getByRole("button", { name: "保存二维码" }));
+    view.startSave();
     expect(view.context.fillStyle).toBe("#ffffff");
     expect(view.context.fillRect).toHaveBeenCalledWith(0, 0, 1024, 1024);
     expect(view.context.imageSmoothingEnabled).toBe(false);
@@ -970,7 +984,7 @@ describe("checkout shadcn view and PNG lifecycle", () => {
       1024,
       1024,
     );
-    act(() => view.callbacks[0]!(new Blob(["png"], { type: "image/png" })));
+    view.resolvePng();
     expect(view.create).toHaveBeenCalledOnce();
     expect(view.click).toHaveBeenCalledOnce();
     expect(fetch).not.toHaveBeenCalled();
@@ -979,25 +993,18 @@ describe("checkout shadcn view and PNG lifecycle", () => {
     "discards a late PNG result after %s",
     async (cause) => {
       const view = prepareDownload();
-      fireEvent.click(document.querySelector("[data-qr-trigger]")!);
-      fireEvent.click(screen.getByRole("button", { name: "保存二维码" }));
-      if (cause === "hidden") {
-        hidden = true;
-        act(() => document.dispatchEvent(new Event("visibilitychange")));
-      } else if (cause === "pagehide")
-        act(() => window.dispatchEvent(new Event("pagehide")));
+      view.startSave();
+      if (cause === "hidden") act(() => setHidden(true));
+      else if (cause === "pagehide") act(() => dispatchPageHide());
       else if (cause === "unmount") view.unmount();
       else {
-        vi.stubGlobal(
-          "fetch",
-          vi.fn(() => new Promise<Response>(() => {})),
-        );
+        stubFetch(() => new Promise<Response>(() => {}));
         await advance(61000);
         expect(
           screen.queryByAltText("用于支付此订单的支付宝付款二维码"),
         ).not.toBeInTheDocument();
       }
-      act(() => view.callbacks[0]!(new Blob(["png"], { type: "image/png" })));
+      view.resolvePng();
       expect(view.create).not.toHaveBeenCalled();
       expect(view.click).not.toHaveBeenCalled();
     },
@@ -1019,9 +1026,8 @@ describe("checkout shadcn view and PNG lifecycle", () => {
   });
   it("lets the user retry a PNG conversion without hiding the QR", () => {
     const view = prepareDownload();
-    fireEvent.click(document.querySelector("[data-qr-trigger]")!);
-    fireEvent.click(screen.getByRole("button", { name: "保存二维码" }));
-    act(() => view.callbacks[0]!(null));
+    view.startSave();
+    view.resolvePng(null);
     expect(screen.getByText(/二维码图片保存失败/)).toBeVisible();
     expect(view.image).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "保存二维码" }));
@@ -1031,11 +1037,10 @@ describe("checkout shadcn view and PNG lifecycle", () => {
     const view = prepareDownload();
     view.click.mockImplementationOnce(() => {
       if (cause === "blocked") throw new Error("download blocked");
-      window.dispatchEvent(new Event("pagehide"));
+      dispatchPageHide();
     });
-    fireEvent.click(document.querySelector("[data-qr-trigger]")!);
-    fireEvent.click(screen.getByRole("button", { name: "保存二维码" }));
-    act(() => view.callbacks[0]!(new Blob(["png"], { type: "image/png" })));
+    view.startSave();
+    view.resolvePng();
     expect(view.revoke).toHaveBeenCalledOnce();
     expect(document.querySelector("a[download]")).toBeNull();
     expect(screen.queryByText(/二维码已开始下载/)).toBeNull();
@@ -1044,35 +1049,31 @@ describe("checkout shadcn view and PNG lifecycle", () => {
 
   it("prevents duplicate conversions and revokes an existing object URL when hidden", () => {
     const view = prepareDownload();
-    fireEvent.click(document.querySelector("[data-qr-trigger]")!);
+    view.openDialog();
     const button = screen.getByRole("button", { name: "保存二维码" });
     fireEvent.click(button);
     fireEvent.click(button);
     expect(view.callbacks).toHaveLength(1);
-    act(() => view.callbacks[0]!(new Blob(["png"], { type: "image/png" })));
-    hidden = true;
-    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    view.resolvePng();
+    act(() => setHidden(true));
     expect(view.revoke).toHaveBeenCalledExactlyOnceWith(
       "blob:" + location.origin + "/synthetic",
     );
   });
   it("updates main and expanded amounts from the same public response", async () => {
-    prepareDownload();
-    fireEvent.click(document.querySelector("[data-qr-trigger]")!);
+    const view = prepareDownload();
+    view.openDialog();
     await act(async () => {
       await import("../src/checkout/CheckoutQrDialog");
     });
     expect(
       screen.getByRole("dialog", { name: "付款二维码" }),
     ).toHaveTextContent("¥10.01");
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () =>
-        response({
-          ...initial().checkout!,
-          payment_instructions: { payable_amount_cents: 1002, currency: "CNY" },
-        }),
-      ),
+    stubFetch(() =>
+      response({
+        ...initial().checkout!,
+        payment_instructions: { payable_amount_cents: 1002, currency: "CNY" },
+      }),
     );
     await advance(1500);
     expect(screen.getByRole("dialog")).toHaveTextContent("¥10.02");
@@ -1084,11 +1085,9 @@ describe("checkout shadcn view and PNG lifecycle", () => {
 
 describe("checkout merchant actions", () => {
   it("shows help as a separate small text link, not a payment action", () => {
-    const { container } = render(
-      createElement(CheckoutApp, {
-        initial: initial({
-          helpUrl: "https://help.example.com/guide",
-        }),
+    const { container } = renderCheckout(
+      initial({
+        helpUrl: "https://help.example.com/guide",
       }),
     );
     const help = screen.getByRole("link", { name: "商家帮助" });
@@ -1120,16 +1119,11 @@ describe("checkout merchant actions", () => {
   ])(
     "keeps status queries without a help placeholder when help is absent or invalid: %s",
     (helpUrl) => {
-      const order = initial().checkout!;
-      order.return_url = null;
-      order.checkout.status = "CLOSED";
-      order.payment_instructions = null;
-      const { container } = render(
-        createElement(CheckoutApp, {
-          initial: initial({
-            checkout: order,
-            ...(helpUrl === undefined ? {} : { helpUrl }),
-          }),
+      const order = terminalOrder("CLOSED", { return_url: null });
+      const { container } = renderCheckout(
+        initial({
+          checkout: order,
+          ...(helpUrl === undefined ? {} : { helpUrl }),
         }),
       );
       expect(
@@ -1149,31 +1143,18 @@ describe("checkout merchant actions", () => {
   ] as const)(
     "shows the exact merchant return URL for %s without adding success parameters",
     (state) => {
-      const order = initial().checkout!;
-      order.payment_instructions = null;
-      if (state === "CONFIRMED" || state === "DISPUTED") {
-        order.payment = {
-          status: state,
-          basis: "INFERRED",
-          received_amount_cents: 1001,
+      const order = state === "UNAVAILABLE"
+        ? { ...initial().checkout!, payment_instructions: null }
+        : terminalOrder(state);
+      const view = initial({ checkout: order, helpUrl: "https://help.example.com/contact" });
+      if (state === "UNAVAILABLE") {
+        view.initialError = {
+          status: 503,
+          code: "unavailable",
+          message: "unavailable",
+          retryAfterSeconds: 5,
         };
-      } else if (state === "CLOSED" || state === "EXPIRED") {
-        order.checkout.status = state;
       }
-      const view = initial({
-        checkout: order,
-        helpUrl: "https://help.example.com/contact",
-        ...(state === "UNAVAILABLE"
-          ? {
-              initialError: {
-                status: 503,
-                code: "unavailable",
-                message: "unavailable",
-                retryAfterSeconds: 5,
-              },
-            }
-          : {}),
-      });
       const { container } = renderCheckout(view);
       expect(
         screen.getByRole("link", {
@@ -1199,10 +1180,7 @@ describe("checkout merchant actions", () => {
   it.each([null, "javascript:alert(1)"])(
     "omits a missing or unsafe merchant return URL: %s",
     (returnUrl) => {
-      const order = initial().checkout!;
-      order.return_url = returnUrl;
-      order.checkout.status = "CLOSED";
-      order.payment_instructions = null;
+      const order = terminalOrder("CLOSED", { return_url: returnUrl });
       renderCheckout(initial({ checkout: order }));
       expect(
         screen.queryByRole("link", { name: /返回商家/ }),
@@ -1211,20 +1189,12 @@ describe("checkout merchant actions", () => {
   );
 
   it("shows configured help, but never invents a return URL for a missing order", () => {
-    render(
-      createElement(CheckoutApp, {
-        initial: initial({
-          checkout: null,
-          qrAvailable: false,
-          initialError: {
-            status: 404,
-            code: "not_found",
-            message: "not found",
-            retryAfterSeconds: null,
-          },
-          helpUrl: "https://help.example.com/contact",
-        }),
-      }),
+    renderCheckout(
+      errorInitial(
+        404,
+        { code: "not_found", message: "not found" },
+        { helpUrl: "https://help.example.com/contact" },
+      ),
     );
     expect(screen.getByRole("link", { name: "商家帮助" })).toBeVisible();
     expect(
@@ -1263,17 +1233,7 @@ describe("manual verification versus background refresh", () => {
     expect(view.getSnapshot().feedback).toContain("暂未查到付款");
   });
   it("ends the manual spinner after 30 seconds without resubmitting the operation", async () => {
-    const value = {
-      ...initial().checkout!,
-      verification: {
-        id: "check",
-        state: "WAITING" as const,
-        requested_at: new Date(epoch).toISOString(),
-        retry_after_seconds: 60,
-      },
-    };
-    const fetch = vi.fn(async () => response(value));
-    vi.stubGlobal("fetch", fetch);
+    stubFetch(() => verificationResponse("WAITING", 60, { id: "check" }));
     const view = controller();
     await view.refresh(true);
     expect(view.getSnapshot().busy).toBe(true);
@@ -1282,17 +1242,15 @@ describe("manual verification versus background refresh", () => {
     expect(view.getSnapshot().feedback).toContain("仍在查询付款结果");
   });
   it("distinguishes missing scan coverage from a failed scan and only announces a completed check for this request", async () => {
-    const verification = {
+    const coverage = {
       id: "coverage",
-      requested_at: new Date(epoch).toISOString(),
       covered_until: new Date(epoch - 1000).toISOString(),
-      retry_after_seconds: 1,
     };
-    const fetch = vi.fn()
-      .mockResolvedValueOnce(response({ ...initial().checkout!, verification: { ...verification, state: "WAITING" } }))
-      .mockResolvedValueOnce(response({ ...initial().checkout!, verification: { ...verification, state: "FAILED" } }))
-      .mockResolvedValueOnce(response({ ...initial().checkout!, verification: { ...verification, id: "other", state: "COMPLETED" } }));
-    vi.stubGlobal("fetch", fetch);
+    stubFetchSequence([
+      verificationResponse("WAITING", 1, coverage),
+      verificationResponse("FAILED", 1, coverage),
+      verificationResponse("COMPLETED", 1, { ...coverage, id: "other" }),
+    ]);
     const view = controller();
     await view.refresh(true);
     expect(view.getSnapshot().feedback).toContain("账单还没同步");
@@ -1309,19 +1267,13 @@ describe("manual verification versus background refresh", () => {
     fireEvent.click(container.querySelector("[data-qr-trigger]")!);
     const dialog = screen.getByRole("dialog");
     expect(dialog.querySelector("[data-qr-dialog-image]")).toBeInTheDocument();
-    act(() => {
-      online = false;
-      window.dispatchEvent(new Event("offline"));
-    });
+    act(() => setOnline(false));
     expect(dialog).toHaveTextContent("请暂勿付款");
     expect(dialog.querySelector("[data-qr-dialog-image]")).toBeNull();
     expect(container.querySelector("[data-qr-image]")).toBeNull();
-    act(() => {
-      online = true;
-      window.dispatchEvent(new Event("online"));
-    });
+    act(() => setOnline(true));
     expect(dialog.querySelector("[data-qr-dialog-image]")).toBeNull();
-    await act(async () => { pending.finish(response()); });
+    await pending.settle(response());
     expect(dialog.querySelector("[data-qr-dialog-image]")).toBeInTheDocument();
   });
   it("keeps the payment warning visible if a manual check fails", async () => {
@@ -1329,7 +1281,7 @@ describe("manual verification versus background refresh", () => {
     const { container } = renderCheckout();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "我已付款，查询状态" }));
-      finish(new Response("", { status: 500 }));
+      finish(statusResponse(500));
     });
     expect(container.querySelector("[data-qr-image]")).toBeNull();
     const feedback = screen.getByText(/本次查询未完成.*请勿重复付款/);
@@ -1346,10 +1298,7 @@ describe("manual verification versus background refresh", () => {
     expect(feedback).not.toHaveClass("sr-only");
     expect(feedback).toHaveTextContent("请勿重复付款");
 
-    await act(async () => {
-      pending.finish(verificationResponse("WAITING", 1));
-      await Promise.resolve();
-    });
+    await pending.settle(verificationResponse("WAITING", 1));
     expect(queryButton).toHaveAttribute("aria-busy", "true");
     expect(feedback).toHaveTextContent("正在排队查询");
     expect(feedback).not.toHaveClass("sr-only");
@@ -1369,17 +1318,11 @@ describe("manual verification versus background refresh", () => {
     const pending = pendingFetch();
     const { container } = renderCheckout();
     fireEvent.click(screen.getByRole("button", { name: "我已付款，查询状态" }));
-    await act(async () => {
-      pending.finish(verificationResponse("WAITING", 1));
-      await Promise.resolve();
-    });
+    await pending.settle(verificationResponse("WAITING", 1));
     const feedback = container.querySelector("[data-checkout-action-feedback]")!;
     expect(feedback).toHaveTextContent("正在排队查询");
 
-    await act(async () => {
-      online = false;
-      window.dispatchEvent(new Event("offline"));
-    });
+    await act(async () => setOnline(false));
     expect(feedback).not.toBeInTheDocument();
     expect(container.querySelector("[data-checkout-notice-live]")).toHaveTextContent("网络已断开");
   });
@@ -1387,8 +1330,8 @@ describe("manual verification versus background refresh", () => {
 
 it("refreshes website branding and clears a removed help link without changing payment instructions", async () => {
   const first = initial({ systemName: "原网站", helpUrl: "https://shop.example.com/help", showProductName: true });
-  const updated = { ...first.checkout!, display: { name: "新网站", help_url: null, show_product_name: false } };
-  vi.stubGlobal("fetch", vi.fn(async () => response(updated)));
+  const updated = { ...first.checkout!, display: orderDisplay({ name: "新网站", show_product_name: false }) };
+  stubFetch(() => response(updated));
   renderCheckout(first);
   await advance(2500);
   expect(document.title).toContain("新网站");
@@ -1466,7 +1409,7 @@ describe("mobile one-click Alipay launch", () => {
   it("renders a direct alipays:// link after payload sync, copies exact payable amount, and guides WeChat/QQ browsers", async () => {
     const writeText = mockTextClipboard();
     const orderWithCode = alipayOrder();
-    vi.stubGlobal("fetch", vi.fn(async () => response(orderWithCode)));
+    stubFetch(() => response(orderWithCode));
     const { container } = renderCheckout(initial({ alipayLaunchAvailable: true }));
 
     // Before the first poll completes, a deferred button is rendered (coarse-pointer / narrow viewport class)
@@ -1484,40 +1427,33 @@ describe("mobile one-click Alipay launch", () => {
     );
 
     // Clicking inside WeChat in-app browser prevents direct scheme jump and displays clear guidance
-    const uaSpy = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+    const uaSpy = trackSpy(vi.spyOn(navigator, "userAgent", "get"));
+    uaSpy.mockReturnValue(
       "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) MicroMessenger/8.0.40",
     );
-    try {
-      const clickEvent = new MouseEvent("click", { bubbles: true, cancelable: true });
-      await act(async () => {
-        link.dispatchEvent(clickEvent);
-      });
-      expect(clickEvent.defaultPrevented).toBe(true);
-      expect(writeText).toHaveBeenCalledWith("10.01");
-      expect(container.querySelector("[data-save-payment-qr]")).toBeVisible();
-      expect(container.querySelector("[data-checkout-action-feedback]")).toHaveTextContent(
-        "微信或 QQ 内置浏览器不支持直接唤起支付宝",
-      );
-    } finally {
-      uaSpy.mockRestore();
-    }
+    const clickEvent = new MouseEvent("click", { bubbles: true, cancelable: true });
+    await act(async () => {
+      link.dispatchEvent(clickEvent);
+    });
+    expect(clickEvent.defaultPrevented).toBe(true);
+    expect(writeText).toHaveBeenCalledWith("10.01");
+    expect(container.querySelector("[data-save-payment-qr]")).toBeVisible();
+    expect(container.querySelector("[data-checkout-action-feedback]")).toHaveTextContent(
+      "微信或 QQ 内置浏览器不支持直接唤起支付宝",
+    );
 
     // In a standard mobile browser, clicking copies the exact payable amount and shows launch feedback
-    const normalUaSpy = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+    uaSpy.mockReturnValue(
       "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148 Safari/604.1",
     );
-    try {
-      await act(async () => {
-        link.addEventListener("click", (event) => event.preventDefault(), { once: true });
-        fireEvent.click(link);
-        await Promise.resolve();
-      });
-      expect(container.querySelector("[data-checkout-action-feedback]")).toHaveTextContent(
-        "已复制应付金额 ¥10.01，正在打开支付宝",
-      );
-    } finally {
-      normalUaSpy.mockRestore();
-    }
+    await act(async () => {
+      link.addEventListener("click", (event) => event.preventDefault(), { once: true });
+      fireEvent.click(link);
+      await Promise.resolve();
+    });
+    expect(container.querySelector("[data-checkout-action-feedback]")).toHaveTextContent(
+      "已复制应付金额 ¥10.01，正在打开支付宝",
+    );
   });
 
   it("blocks a direct launch after expiry between clock ticks", () => {
@@ -1529,34 +1465,31 @@ describe("mobile one-click Alipay launch", () => {
   });
 
   it.each([false, true])("checks the payment code after a slow clipboard write (changed=%s)", async (changed) => {
-    const navigate = vi.spyOn(alipayLaunch, "navigateToAlipayScheme").mockImplementation(() => {});
-    let finishCopy!: () => void;
-    const writeText = () => new Promise<void>((resolve) => { finishCopy = resolve; });
-    mockTextClipboard(writeText);
+    const navigate = trackSpy(
+      vi.spyOn(alipayLaunch, "navigateToAlipayScheme").mockImplementation(() => {}),
+    );
+    const copy = Promise.withResolvers<void>();
+    mockTextClipboard(() => copy.promise);
     const order = initial().checkout!;
     const pending = pendingFetch();
-    try {
-      renderCheckout(initial({ alipayLaunchAvailable: true }));
-      fireEvent.click(screen.getByRole("button", { name: "打开支付宝" }));
-      await act(async () => {
-        order.payment_instructions!.collection_code_payload = "https://qr.alipay.com/fkx12345";
-        pending.finish(response(order));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(2500);
-        if (changed) order.payment_instructions!.collection_code_payload = "https://qr.alipay.com/fkx67890";
-        pending.finish(response(order));
-      });
+    renderCheckout(initial({ alipayLaunchAvailable: true }));
+    fireEvent.click(screen.getByRole("button", { name: "打开支付宝" }));
+    await act(async () => {
+      order.payment_instructions!.collection_code_payload = "https://qr.alipay.com/fkx12345";
+      pending.finish(response(order));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+      if (changed) order.payment_instructions!.collection_code_payload = "https://qr.alipay.com/fkx67890";
+      pending.finish(response(order));
+    });
+    expect(navigate).not.toHaveBeenCalled();
+    await act(async () => copy.resolve());
+    if (changed) {
       expect(navigate).not.toHaveBeenCalled();
-      await act(async () => finishCopy());
-      if (changed) {
-        expect(navigate).not.toHaveBeenCalled();
-      } else {
-        expect(navigate).toHaveBeenCalledOnce();
-        expect(navigate).toHaveBeenCalledWith(expect.stringContaining("fkx12345"));
-      }
-    } finally {
-      navigate.mockRestore();
+    } else {
+      expect(navigate).toHaveBeenCalledOnce();
+      expect(navigate).toHaveBeenCalledWith(expect.stringContaining("fkx12345"));
     }
   });
 
@@ -1578,10 +1511,7 @@ describe("mobile one-click Alipay launch", () => {
     expect(launchButton).toBeDisabled();
     expect(launchButton).toHaveAttribute("aria-busy", "true");
 
-    await act(async () => {
-      pending.finish(new Response("", { status: 503 }));
-      await Promise.resolve();
-    });
+    await pending.settle(statusResponse(503));
 
     expect(container.querySelector("[data-qr-image]")).toBeNull();
     expect(screen.queryByRole("button", { name: "打开支付宝" })).not.toBeInTheDocument();
@@ -1591,18 +1521,8 @@ describe("mobile one-click Alipay launch", () => {
   it("resets launchingAlipay when preempted by manual query and disables launch while offline", async () => {
     mockTextClipboard();
     const orderWithCode = alipayOrder();
-    let resolveFirst!: (res: Response) => void;
-    const fetchMock = vi
-      .fn()
-      .mockImplementationOnce(
-        () =>
-          new Promise<Response>((resolve) => {
-            resolveFirst = resolve;
-          }),
-      )
-      .mockResolvedValueOnce(response(initial().checkout!))
-      .mockResolvedValueOnce(response(orderWithCode));
-    vi.stubGlobal("fetch", fetchMock);
+    const first = Promise.withResolvers<Response>();
+    stubFetchSequence([first.promise, response(), response(orderWithCode)]);
 
     renderCheckout(initial({ alipayLaunchAvailable: true }));
 
@@ -1613,7 +1533,7 @@ describe("mobile one-click Alipay launch", () => {
     // Clicking manual status check preempts the deferred launch and immediately clears launchingAlipay.
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "我已付款，查询状态" }));
-      resolveFirst(response(initial().checkout!));
+      first.resolve(response());
       await Promise.resolve();
     });
     expect(screen.queryByRole("button", { name: "打开支付宝" })).not.toBeInTheDocument();
@@ -1626,10 +1546,7 @@ describe("mobile one-click Alipay launch", () => {
     await advance(2500);
     expect(screen.getByRole("link", { name: "打开支付宝" })).toBeVisible();
 
-    await act(async () => {
-      online = false;
-      window.dispatchEvent(new Event("offline"));
-    });
+    await act(async () => setOnline(false));
     expect(screen.queryByRole("link", { name: "打开支付宝" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "打开支付宝" })).not.toBeInTheDocument();
     expect(document.querySelector("[data-qr-image]")).toBeNull();
@@ -1664,24 +1581,20 @@ describe("checkout zero-noise UX upgrades", () => {
   });
 
   it("keeps the latest copy result when an older clipboard operation finishes late", async () => {
-    let finishFirst!: () => void;
-    const writeText = vi.fn(async () => {}).mockImplementationOnce(
-      () => new Promise<void>((resolve) => { finishFirst = resolve; }),
-    );
+    const first = Promise.withResolvers<void>();
+    const writeText = vi.fn(async () => {}).mockReturnValueOnce(first.promise);
     mockTextClipboard(writeText);
     const { container } = renderCheckout();
     fireEvent.click(container.querySelector("[data-payable-amount]")!);
     await act(async () => {
       fireEvent.click(container.querySelector("[data-merchant-order-no]")!);
     });
-    await act(async () => finishFirst());
+    await act(async () => first.resolve());
     expect(container.querySelector("[data-qr-toast]")).toHaveTextContent("已复制商家订单号");
   });
 
   it("switches countdown badge to urgent warning under 60 seconds without replacing the badge node", async () => {
-    const value = initial();
-    value.checkout!.checkout.expires_at = new Date(epoch + 60_000).toISOString();
-    renderCheckout(value);
+    renderCheckout(initialWithExpiry(60_000));
     const timer = screen.getByRole("timer");
     const badge = timer.closest('[data-slot="badge"]')!;
     expect(badge).toHaveAttribute("data-variant", "secondary");
@@ -1707,39 +1620,35 @@ describe("checkout zero-noise UX upgrades", () => {
   });
 
   it("counts down and navigates on CONFIRMED when auto_return_seconds is configured, and cancels on stay", async () => {
-    const navSpy = vi.spyOn(alipayLaunch, "navigateToReturnUrl").mockImplementation(() => undefined);
-    try {
-      const paid = paidOrder(3);
+    const navSpy = mockReturnNavigation();
+    const paid = paidOrder(3);
 
-      const { unmount } = renderCheckout(initial({ checkout: paid }));
-      const returnLink = screen.getByRole("link", { name: "返回商家 (3s)" });
-      expect(returnLink).toHaveAttribute("href", "https://shop.example.com/done");
+    const { unmount } = renderCheckout(initial({ checkout: paid }));
+    const returnLink = screen.getByRole("link", { name: "返回商家 (3s)" });
+    expect(returnLink).toHaveAttribute("href", "https://shop.example.com/done");
 
-      // Pauses while tab is hidden.
-      hidden = true;
-      await advance(2000);
-      expect(screen.getByRole("link", { name: "返回商家 (3s)" })).toBeInTheDocument();
-      expect(navSpy).not.toHaveBeenCalled();
+    // Pauses while tab is hidden.
+    hidden = true;
+    await advance(2000);
+    expect(screen.getByRole("link", { name: "返回商家 (3s)" })).toBeInTheDocument();
+    expect(navSpy).not.toHaveBeenCalled();
 
-      // Cancelling stops auto-return cleanly.
-      hidden = false;
-      await advance(1000);
-      expect(screen.getByRole("link", { name: "返回商家 (2s)" })).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "留在当前页" }));
-      expect(screen.getByRole("link", { name: "返回商家" })).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "留在当前页" })).not.toBeInTheDocument();
-      await advance(5000);
-      expect(navSpy).not.toHaveBeenCalled();
-      unmount();
+    // Cancelling stops auto-return cleanly.
+    hidden = false;
+    await advance(1000);
+    expect(screen.getByRole("link", { name: "返回商家 (2s)" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "留在当前页" }));
+    expect(screen.getByRole("link", { name: "返回商家" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "留在当前页" })).not.toBeInTheDocument();
+    await advance(5000);
+    expect(navSpy).not.toHaveBeenCalled();
+    unmount();
 
-      // Reaching zero navigates to the exact merchant return URL.
-      renderCheckout(initial({ checkout: paid }));
-      await advance(3000);
-      expect(navSpy).toHaveBeenCalledTimes(1);
-      expect(navSpy).toHaveBeenCalledWith("https://shop.example.com/done");
-    } finally {
-      navSpy.mockRestore();
-    }
+    // Reaching zero navigates to the exact merchant return URL.
+    renderCheckout(initial({ checkout: paid }));
+    await advance(3000);
+    expect(navSpy).toHaveBeenCalledTimes(1);
+    expect(navSpy).toHaveBeenCalledWith("https://shop.example.com/done");
   });
 
   it("rejects out-of-range auto_return_seconds in parseCheckoutPayload", () => {
@@ -1773,20 +1682,18 @@ describe("checkout zero-noise UX upgrades", () => {
   });
 
   it("renders same-origin custom merchant logo with fallback and applies static brand accent attribute", () => {
-    const order = initial().checkout!;
-    order.display = {
-      name: "海风书店",
-      help_url: null,
-      show_product_name: true,
-      brand_accent: "emerald",
-      logo_version: "a1b2c3d4e5f6",
+    const order = {
+      ...initial().checkout!,
+      display: orderDisplay({
+        name: "海风书店",
+        brand_accent: "emerald",
+        logo_version: "a1b2c3d4e5f6",
+      }),
     };
-    const { container } = render(
-      createElement(CheckoutApp, {
-        initial: initial({
-          checkout: order,
-          logoBaseUrl: "/api/public/v1/checkouts/pct1_test/logo.png",
-        }),
+    const { container } = renderCheckout(
+      initial({
+        checkout: order,
+        logoBaseUrl: "/api/public/v1/checkouts/pct1_test/logo.png",
       }),
     );
     expect(container.querySelector("[data-checkout-page]")).toHaveAttribute(
@@ -1805,13 +1712,14 @@ describe("checkout zero-noise UX upgrades", () => {
   });
 
   it("renders localized English and Traditional Chinese checkouts while keeping custom admin copy precedence", () => {
-    const enOrder = initial().checkout!;
-    enOrder.display = {
-      name: "Acme Store",
-      help_url: "https://help.example.com",
-      show_product_name: true,
-      locale: "en",
-      notice: "Instant delivery after payment",
+    const enOrder = {
+      ...initial().checkout!,
+      display: orderDisplay({
+        name: "Acme Store",
+        help_url: "https://help.example.com",
+        locale: "en",
+        notice: "Instant delivery after payment",
+      }),
     };
     const { unmount } = renderCheckout(initial({ checkout: enOrder }));
     expect(document.documentElement.lang).toBe("en");
@@ -1822,32 +1730,25 @@ describe("checkout zero-noise UX upgrades", () => {
     expect(screen.getByText("Instant delivery after payment")).toBeVisible();
     unmount();
 
-    const paidEn = initial().checkout!;
-    paidEn.payment_instructions = null;
-    paidEn.payment = {
-      status: "CONFIRMED",
-      basis: "INFERRED",
-      received_amount_cents: 1001,
-    };
-    paidEn.display = {
-      name: "Acme Store",
-      help_url: null,
-      show_product_name: true,
-      locale: "en",
-      auto_return_seconds: 5,
-    };
+    const paidEn = terminalOrder("CONFIRMED", {
+      display: orderDisplay({
+        name: "Acme Store",
+        locale: "en",
+        auto_return_seconds: 5,
+      }),
+    });
     const { unmount: unmountPaid } = renderCheckout(initial({ checkout: paidEn }));
     expect(document.title).toBe("✓ Payment confirmed | Acme Store");
     expect(screen.getByRole("link", { name: "Return to merchant (5s)" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Stay on this page" })).toBeVisible();
     unmountPaid();
 
-    const twOrder = initial().checkout!;
-    twOrder.display = {
-      name: "星辰書店",
-      help_url: null,
-      show_product_name: true,
-      locale: "zh-TW",
+    const twOrder = {
+      ...initial().checkout!,
+      display: orderDisplay({
+        name: "星辰書店",
+        locale: "zh-TW",
+      }),
     };
     renderCheckout(initial({ checkout: twOrder }));
     expect(document.documentElement.lang).toBe("zh-TW");
@@ -1856,103 +1757,70 @@ describe("checkout zero-noise UX upgrades", () => {
   });
 
   it("propagates brand accent to the portalled QR dialog and reacts when locale switches to auto", async () => {
-    const langSpy = vi.spyOn(navigator, "languages", "get").mockReturnValue(["en-US", "en"]);
-    try {
-      const startOrder = initial().checkout!;
-      startOrder.display = {
+    trackSpy(vi.spyOn(navigator, "languages", "get").mockReturnValue(["en-US", "en"]));
+    const startOrder = {
+      ...initial().checkout!,
+      display: orderDisplay({
         name: "Acme",
-        help_url: null,
-        show_product_name: true,
         brand_accent: "emerald",
         locale: "zh-CN",
-      };
-      const updatedOrder = {
-        ...startOrder,
-        display: {
-          ...startOrder.display,
-          locale: "auto" as const,
-        },
-      };
-      vi.stubGlobal("fetch", vi.fn(async () => response(updatedOrder)));
+      }),
+    };
+    const updatedOrder = {
+      ...startOrder,
+      display: {
+        ...startOrder.display,
+        locale: "auto" as const,
+      },
+    };
+    stubFetch(() => response(updatedOrder));
 
-      renderCheckout(initial({ checkout: startOrder, resolvedLocale: "zh-CN" }));
+    renderCheckout(initial({ checkout: startOrder, resolvedLocale: "zh-CN" }));
 
-      // Portalled QR dialog carries the merchant's brand accent attribute.
-      fireEvent.click(document.querySelector("[data-qr-trigger]")!);
-      const dialog = screen.getByRole("dialog");
-      expect(dialog).toHaveAttribute("data-checkout-accent", "emerald");
-      fireEvent.click(screen.getByRole("button", { name: "关闭二维码" }));
+    // Portalled QR dialog carries the merchant's brand accent attribute.
+    fireEvent.click(document.querySelector("[data-qr-trigger]")!);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAttribute("data-checkout-accent", "emerald");
+    fireEvent.click(screen.getByRole("button", { name: "关闭二维码" }));
 
-      // Polling updates locale from zh-CN -> auto, resolving navigator.languages to English.
-      await advance(1600);
-      expect(document.documentElement.lang).toBe("en");
-      expect(screen.getByRole("heading", { name: "Pay with Alipay" })).toBeVisible();
-    } finally {
-      langSpy.mockRestore();
-    }
+    // Polling updates locale from zh-CN -> auto, resolving navigator.languages to English.
+    await advance(1600);
+    expect(document.documentElement.lang).toBe("en");
+    expect(screen.getByRole("heading", { name: "Pay with Alipay" })).toBeVisible();
   });
 
   it("preserves negotiated locale on orderless 503/429 error pages after hydration and matches online recovery banner", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 503 })));
-    const { container } = render(
-      createElement(CheckoutApp, {
-        initial: initial({
-          checkout: null,
-          qrAvailable: false,
-          resolvedLocale: "en",
-          initialError: {
-            status: 503,
-            code: "service_unavailable",
-            message: "Temporarily unavailable",
-            retryAfterSeconds: 10,
-          },
-        }),
-      }),
+    stubFetch(() => statusResponse(503));
+    const { container } = renderCheckout(
+      errorInitial(
+        503,
+        {
+          code: "service_unavailable",
+          message: "Temporarily unavailable",
+          retryAfterSeconds: 10,
+        },
+        { resolvedLocale: "en" },
+      ),
     );
 
     expect(document.documentElement.lang).toBe("en");
     expect(screen.getByRole("heading", { name: "Checkout temporarily unavailable" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Retry loading order" })).toBeInTheDocument();
 
-    await act(async () => {
-      online = false;
-      window.dispatchEvent(new Event("offline"));
-    });
+    await act(async () => setOnline(false));
     expect(container.querySelector(".checkout-notice-banner")).toHaveAttribute("data-variant", "warning");
     expect(container.querySelector("[data-checkout-notice-live]")).toHaveTextContent("You are offline");
 
-    await act(async () => {
-      online = true;
-      window.dispatchEvent(new Event("online"));
-    });
+    await act(async () => setOnline(true));
     expect(container.querySelector(".checkout-notice-banner")).toHaveAttribute("data-variant", "default");
     expect(container.querySelector("[data-checkout-notice-live]")).toHaveTextContent("Back online");
   });
 
   it("ignores a cached verification result after the manual request was interrupted offline", async () => {
-    let calls = 0;
-    let resolveFirst!: (res: Response) => void;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => {
-        calls += 1;
-        if (calls === 1) {
-          return new Promise<Response>((resolve) => {
-            resolveFirst = resolve;
-          });
-        }
-        return Promise.resolve(
-          response({
-            ...initial().checkout!,
-            verification: {
-              id: "ver_1",
-              state: "COMPLETED",
-              requested_at: new Date(epoch).toISOString(),
-              retry_after_seconds: 0,
-            },
-          }),
-        );
-      }),
+    const first = Promise.withResolvers<Response>();
+    stubFetchSequence(
+      [first.promise],
+      () => verificationResponse("COMPLETED", 0, { id: "ver_1" }),
     );
     const { container } = renderCheckout();
 
@@ -1960,14 +1828,10 @@ describe("checkout zero-noise UX upgrades", () => {
     expect(container.querySelector("[data-checkout-action-feedback]")).toHaveTextContent("正在查询付款结果");
 
     // The aborted POST has no known verification ID.
+    await act(async () => setOnline(false));
+    first.resolve(response());
     await act(async () => {
-      online = false;
-      window.dispatchEvent(new Event("offline"));
-    });
-    resolveFirst(response(initial().checkout!));
-    await act(async () => {
-      online = true;
-      window.dispatchEvent(new Event("online"));
+      setOnline(true);
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -1976,34 +1840,28 @@ describe("checkout zero-noise UX upgrades", () => {
   });
 
   it("moves focus to return link on cancel and prevents BFCache pageshow from re-triggering auto-return", async () => {
-    const navSpy = vi.spyOn(alipayLaunch, "navigateToReturnUrl").mockImplementation(() => undefined);
-    try {
-      const paid = paidOrder(3);
+    const navSpy = mockReturnNavigation();
+    const paid = paidOrder(3);
 
-      const { unmount } = renderCheckout(initial({ checkout: paid }));
-      const returnLink = screen.getByRole("link", { name: "返回商家 (3s)" });
-      const cancelBtn = screen.getByRole("button", { name: "留在当前页" });
-      cancelBtn.focus();
-      fireEvent.click(cancelBtn);
-      expect(returnLink).toHaveFocus();
-      unmount();
+    const { unmount } = renderCheckout(initial({ checkout: paid }));
+    const returnLink = screen.getByRole("link", { name: "返回商家 (3s)" });
+    const cancelBtn = screen.getByRole("button", { name: "留在当前页" });
+    cancelBtn.focus();
+    fireEvent.click(cancelBtn);
+    expect(returnLink).toHaveFocus();
+    unmount();
 
-      // Auto-return reaches 0 -> navigates once; BFCache pageshow(persisted) must not restart timer.
-      renderCheckout(initial({ checkout: paid }));
-      await advance(3000);
-      expect(navSpy).toHaveBeenCalledTimes(1);
+    // Auto-return reaches 0 -> navigates once; BFCache pageshow(persisted) must not restart timer.
+    renderCheckout(initial({ checkout: paid }));
+    await advance(3000);
+    expect(navSpy).toHaveBeenCalledTimes(1);
 
-      await act(async () => {
-        window.dispatchEvent(new Event("pagehide"));
-        const persistedShow = new Event("pageshow") as PageTransitionEvent;
-        Object.defineProperty(persistedShow, "persisted", { value: true });
-        window.dispatchEvent(persistedShow);
-        await vi.advanceTimersByTimeAsync(5000);
-      });
-      expect(navSpy).toHaveBeenCalledTimes(1);
-    } finally {
-      navSpy.mockRestore();
-    }
+    await act(async () => {
+      dispatchPageHide();
+      restorePage();
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(navSpy).toHaveBeenCalledTimes(1);
   });
 
   it("auto-dismisses QR copy failure toast and calls clipboard.write synchronously with Promise<Blob>", async () => {
@@ -2018,81 +1876,60 @@ describe("checkout zero-noise UX upgrades", () => {
         this.data = data;
       }
     }
-    const origClipboardItem = globalThis.ClipboardItem;
-    Object.defineProperty(globalThis, "ClipboardItem", { value: MockClipboardItem, configurable: true });
+    vi.stubGlobal("ClipboardItem", MockClipboardItem);
     mockClipboard({ write });
-    const ctxSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
-      imageSmoothingEnabled: false,
-      fillStyle: "",
-      fillRect: vi.fn(),
-      drawImage: vi.fn(),
-    } as unknown as CanvasRenderingContext2D);
-    const toBlobSpy = vi
-      .spyOn(HTMLCanvasElement.prototype, "toBlob")
-      .mockImplementation((cb) => {
-        setTimeout(() => cb(new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" })), 10);
-      });
-    try {
-      const { container } = renderCheckout();
-      const img = container.querySelector<HTMLImageElement>("[data-qr-image]")!;
-      Object.defineProperty(img, "complete", { value: true, configurable: true });
-      Object.defineProperty(img, "naturalWidth", { value: 240, configurable: true });
+    mockQrCanvas(false, (cb) => {
+      setTimeout(() => cb(new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" })), 10);
+    });
 
-      fireEvent.click(container.querySelector("[data-qr-trigger]")!);
-      const dialog = screen.getByRole("dialog");
-      const copyBtn = within(dialog).getByRole("button", { name: "复制二维码" });
-      fireEvent.click(copyBtn);
+    const { container } = renderCheckout();
+    const img = container.querySelector<HTMLImageElement>("[data-qr-image]")!;
+    Object.defineProperty(img, "complete", { value: true, configurable: true });
+    Object.defineProperty(img, "naturalWidth", { value: 240, configurable: true });
 
-      // clipboard.write is called synchronously BEFORE toBlob's async callback fires!
-      expect(write).toHaveBeenCalledTimes(1);
-      const passedItem = (writeCalls[0] as MockClipboardItem[])[0]!;
-      expect(passedItem.data["image/png"]).toBeInstanceOf(Promise);
+    fireEvent.click(container.querySelector("[data-qr-trigger]")!);
+    const dialog = screen.getByRole("dialog");
+    const copyBtn = within(dialog).getByRole("button", { name: "复制二维码" });
+    fireEvent.click(copyBtn);
 
-      await advance(20);
-      expect(within(dialog).getByText(/复制失败/)).toBeVisible();
+    // clipboard.write is called synchronously BEFORE toBlob's async callback fires!
+    expect(write).toHaveBeenCalledTimes(1);
+    const passedItem = (writeCalls[0] as MockClipboardItem[])[0]!;
+    expect(passedItem.data["image/png"]).toBeInstanceOf(Promise);
 
-      // Failure toast auto-dismisses after 3.5s instead of staying mounted forever.
-      await advance(3600);
-      expect(dialog.querySelector("[data-qr-dialog-status]")?.textContent?.trim()).toBe("");
-    } finally {
-      toBlobSpy.mockRestore();
-      ctxSpy.mockRestore();
-      Object.defineProperty(globalThis, "ClipboardItem", { value: origClipboardItem, configurable: true });
-    }
+    await advance(20);
+    expect(within(dialog).getByText(/复制失败/)).toBeVisible();
+
+    // Failure toast auto-dismisses after 3.5s instead of staying mounted forever.
+    await advance(3600);
+    expect(dialog.querySelector("[data-qr-dialog-status]")?.textContent?.trim()).toBe("");
   });
 
   it("keeps buyer's stay-on-page cancellation across a transient 503 recovery", async () => {
-    const navSpy = vi.spyOn(alipayLaunch, "navigateToReturnUrl").mockImplementation(() => undefined);
-    try {
-      const paid = paidOrder(3);
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(new Response("", { status: 503 }))
-        .mockResolvedValue(response(paid));
-      vi.stubGlobal("fetch", fetchMock);
+    const navSpy = mockReturnNavigation();
+    const paid = paidOrder(3);
+    const fetchMock = stubFetchSequence([statusResponse(503)]);
+    fetchMock.mockResolvedValue(response(paid));
 
-      renderCheckout(initial({ checkout: paid }));
-      expect(screen.getByRole("link", { name: "返回商家 (3s)" })).toBeInTheDocument();
+    renderCheckout(initial({ checkout: paid }));
+    expect(screen.getByRole("link", { name: "返回商家 (3s)" })).toBeInTheDocument();
 
-      // Buyer cancels auto-return to stay on the receipt page.
-      fireEvent.click(screen.getByRole("button", { name: "留在当前页" }));
-      expect(screen.getByRole("link", { name: "返回商家" })).toBeInTheDocument();
+    // Buyer cancels auto-return to stay on the receipt page.
+    fireEvent.click(screen.getByRole("button", { name: "留在当前页" }));
+    expect(screen.getByRole("link", { name: "返回商家" })).toBeInTheDocument();
 
-      // Background poll hits a transient 503 (UNAVAILABLE), then recovers back to CONFIRMED.
-      await advance(30000);
-      expect(screen.getByRole("heading", { name: "收银台暂不可用" })).toBeInTheDocument();
+    // Background poll hits a transient 503 (UNAVAILABLE), then recovers back to CONFIRMED.
+    await advance(30000);
+    expect(screen.getByRole("heading", { name: "收银台暂不可用" })).toBeInTheDocument();
 
-      await advance(2500);
-      expect(screen.getByRole("heading", { name: "付款成功" })).toBeInTheDocument();
-      expect(screen.getByRole("link", { name: "返回商家" })).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "留在当前页" })).not.toBeInTheDocument();
+    await advance(2500);
+    expect(screen.getByRole("heading", { name: "付款成功" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "返回商家" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "留在当前页" })).not.toBeInTheDocument();
 
-      // Waiting beyond auto_return_seconds must never restart auto-return or navigate away.
-      await advance(5000);
-      expect(navSpy).not.toHaveBeenCalled();
-    } finally {
-      navSpy.mockRestore();
-    }
+    // Waiting beyond auto_return_seconds must never restart auto-return or navigate away.
+    await advance(5000);
+    expect(navSpy).not.toHaveBeenCalled();
   });
 
   it.each(["BFCache restore", "tab switch", "reconnect", "scheduled poll"])(
@@ -2106,72 +1943,55 @@ describe("checkout zero-noise UX upgrades", () => {
           }
           await vi.advanceTimersByTimeAsync(1000);
           if (cause === "BFCache restore") {
-            window.dispatchEvent(new Event("pagehide"));
-            window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+            dispatchPageHide();
+            restorePage();
           } else if (cause === "tab switch") {
-            hidden = true;
-            document.dispatchEvent(new Event("visibilitychange"));
-            hidden = false;
-            document.dispatchEvent(new Event("visibilitychange"));
+            setHidden(true);
+            setHidden(false);
           } else {
-            online = false;
-            window.dispatchEvent(new Event("offline"));
+            setOnline(false);
             await vi.advanceTimersByTimeAsync(4000);
-            online = true;
-            window.dispatchEvent(new Event("online"));
+            setOnline(true);
           }
         });
       }
       const seconds = cause === "scheduled poll" ? 30 : 3;
-      const navSpy = vi.spyOn(alipayLaunch, "navigateToReturnUrl").mockImplementation(() => undefined);
-      try {
-        const paid = paidOrder(seconds);
-        const disputed = {
-          ...paid,
-          payment: { status: "DISPUTED" as const, basis: "INFERRED" as const, received_amount_cents: 1001 },
-        };
+      const navSpy = mockReturnNavigation();
+      const paid = paidOrder(seconds);
+      const disputed = terminalOrder("DISPUTED", { display: paid.display });
 
-        const pending = pendingFetch();
-        const { unmount } = renderCheckout(initial({ checkout: paid }));
-        expect(screen.getByRole("link", { name: `返回商家 (${seconds}s)` })).toBeInTheDocument();
+      const pending = pendingFetch();
+      const { unmount } = renderCheckout(initial({ checkout: paid }));
+      expect(screen.getByRole("link", { name: `返回商家 (${seconds}s)` })).toBeInTheDocument();
 
-        await revisit();
+      await revisit();
 
-        // Never navigate on a stale confirmation while the refresh is pending.
-        if (cause !== "scheduled poll") {
-          expect(screen.getByRole("link", { name: "返回商家" })).toBeInTheDocument();
-          expect(screen.queryByRole("button", { name: "留在当前页" })).not.toBeInTheDocument();
-        }
-        await advance(4000);
-        expect(navSpy).not.toHaveBeenCalled();
-
-        // Server confirms order has transitioned to DISPUTED -> stay on disputed view without navigating.
-        await act(async () => {
-          pending.finish(response(disputed));
-          await Promise.resolve();
-        });
-        expect(screen.getByRole("heading", { name: "付款待商家核实" })).toBeInTheDocument();
-        expect(navSpy).not.toHaveBeenCalled();
-        unmount();
-
-        // A fresh confirmation must still allow the countdown to finish.
-        const pendingStillPaid = pendingFetch();
-        renderCheckout(initial({ checkout: paid }));
-        await revisit();
-        if (cause !== "scheduled poll") {
-          expect(screen.queryByRole("button", { name: "留在当前页" })).not.toBeInTheDocument();
-        }
-        await act(async () => {
-          pendingStillPaid.finish(response(paid));
-          await Promise.resolve();
-        });
-        const remaining = cause === "scheduled poll" ? 1 : seconds;
-        expect(screen.getByRole("link", { name: `返回商家 (${remaining}s)` })).toBeInTheDocument();
-        await advance(3000);
-        expect(navSpy).toHaveBeenCalledTimes(1);
-      } finally {
-        navSpy.mockRestore();
+      // Never navigate on a stale confirmation while the refresh is pending.
+      if (cause !== "scheduled poll") {
+        expect(screen.getByRole("link", { name: "返回商家" })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "留在当前页" })).not.toBeInTheDocument();
       }
+      await advance(4000);
+      expect(navSpy).not.toHaveBeenCalled();
+
+      // Server confirms order has transitioned to DISPUTED -> stay on disputed view without navigating.
+      await pending.settle(response(disputed));
+      expect(screen.getByRole("heading", { name: "付款待商家核实" })).toBeInTheDocument();
+      expect(navSpy).not.toHaveBeenCalled();
+      unmount();
+
+      // A fresh confirmation must still allow the countdown to finish.
+      const pendingStillPaid = pendingFetch();
+      renderCheckout(initial({ checkout: paid }));
+      await revisit();
+      if (cause !== "scheduled poll") {
+        expect(screen.queryByRole("button", { name: "留在当前页" })).not.toBeInTheDocument();
+      }
+      await pendingStillPaid.settle(response(paid));
+      const remaining = cause === "scheduled poll" ? 1 : seconds;
+      expect(screen.getByRole("link", { name: `返回商家 (${remaining}s)` })).toBeInTheDocument();
+      await advance(3000);
+      expect(navSpy).toHaveBeenCalledTimes(1);
     },
   );
 });
