@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { DetailLink } from "@/components/detail-navigation";
 import { ChevronRightIcon } from "lucide-react";
@@ -8,8 +7,7 @@ import { CopyText } from "@/components/copy-text";
 import { MetaRow, SectionBlock } from "@/components/detail-layout";
 import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
-import { JsonDialog } from "@/components/json-dialog";
-import { RawJsonMenu } from "@/components/raw-json-menu";
+import { RawJsonAction } from "@/components/raw-json-menu";
 import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -92,7 +90,6 @@ export function AuditDetailView({
   eventId: string;
   mode?: "page" | "sheet";
 }) {
-  const [jsonOpen, setJsonOpen] = useState(false);
   const query = useQuery(auditEventQuery(source, eventId));
 
   if (query.isPending) {
@@ -225,7 +222,7 @@ export function AuditDetailView({
               </Badge>
             )}
           </div>
-          <RawJsonMenu size="icon-xs" onInspectJson={() => setJsonOpen(true)} />
+          <RawJsonAction key={`${source}:${eventId}`} size="icon-xs" title="审计事件原始数据" value={ev} />
         </div>
         {mode === "page" ? (
           <>
@@ -632,8 +629,6 @@ export function AuditDetailView({
           </div>
         </Disclosure>
       )}
-
-      <JsonDialog open={jsonOpen} onOpenChange={setJsonOpen} title="审计事件原始数据" value={ev} />
     </div>
   );
 }

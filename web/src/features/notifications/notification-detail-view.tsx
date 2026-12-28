@@ -21,8 +21,7 @@ import {
 } from "@/components/detail-layout";
 import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
-import { JsonDialog } from "@/components/json-dialog";
-import { RawJsonMenu } from "@/components/raw-json-menu";
+import { RawJsonAction } from "@/components/raw-json-menu";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { StatusDot, StatusPill } from "@/components/status-badge";
@@ -81,11 +80,9 @@ export function NotificationDetailView({
   const [redeliverOpen, setRedeliverOpen] = useState(false);
   const [redelivering, setRedelivering] = useState(false);
   const isMobile = useIsMobile();
-  const [jsonOpen, setJsonOpen] = useState(false);
 
   useEffect(() => {
     setRedeliverOpen(false);
-    setJsonOpen(false);
     getOpKey.reset();
   }, [deliveryId, getOpKey]);
 
@@ -277,8 +274,10 @@ export function NotificationDetailView({
           {orderLinkButton}
         </>
       )}
-      <RawJsonMenu
-        onInspectJson={() => setJsonOpen(true)}
+      <RawJsonAction
+        key={delivery.delivery_id}
+        title="通知原始数据"
+        value={{ detail, attempts }}
         extraItems={isMobile && !isAcknowledged && canToggleReminder && (
           <DropdownMenuItem disabled={toggling} onClick={() => void toggleReminder()}>
             {reminderIgnored ? <EyeIcon aria-hidden="true" /> : <EyeOffIcon aria-hidden="true" />}
@@ -665,13 +664,6 @@ export function NotificationDetailView({
         reasonRequired
         reasonPlaceholder="例如：业务端回调接口已修复"
         onConfirm={handleRedeliver}
-      />
-
-      <JsonDialog
-        open={jsonOpen}
-        onOpenChange={setJsonOpen}
-        title="通知原始数据"
-        value={{ detail, attempts }}
       />
     </>
   );

@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Code2Icon, MoreHorizontalIcon } from "lucide-react";
+import { JsonDialog } from "@/components/json-dialog";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -9,18 +10,27 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
-/** Compact overflow menu keeping developer-oriented raw JSON out of primary action bars. */
-export function RawJsonMenu({
-  onInspectJson,
-  jsonLabel = "查看原始数据",
-  size = "icon-sm",
-  extraItems,
-}: {
-  onInspectJson: () => void;
-  jsonLabel?: string;
+type MenuOptions = {
   size?: "icon-xs" | "icon-sm";
   extraItems?: ReactNode;
-}) {
+};
+
+export function RawJsonAction({ title, value, ...menu }: MenuOptions & { title: string; value: unknown }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <RawJsonMenu {...menu} onInspectJson={() => setOpen(true)} />
+      <JsonDialog open={open} onOpenChange={setOpen} title={title} value={value} />
+    </>
+  );
+}
+
+// The ledger also opens its shared inspector from individual source rows.
+export function RawJsonMenu({
+  onInspectJson,
+  size = "icon-sm",
+  extraItems,
+}: MenuOptions & { onInspectJson: () => void }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -33,7 +43,7 @@ export function RawJsonMenu({
           {extraItems}
           <DropdownMenuItem onClick={onInspectJson}>
             <Code2Icon aria-hidden="true" />
-            {jsonLabel}
+            查看原始数据
           </DropdownMenuItem>
         </DropdownMenuGroup>
       </DropdownMenuContent>

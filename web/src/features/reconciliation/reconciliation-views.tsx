@@ -20,9 +20,8 @@ import { CopyText } from "@/components/copy-text";
 import { MetaRow, MobileBackLink, SectionBlock } from "@/components/detail-layout";
 import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
-import { JsonDialog } from "@/components/json-dialog";
 import { ManualSettlementDialog } from "@/components/manual-settlement-dialog";
-import { RawJsonMenu } from "@/components/raw-json-menu";
+import { RawJsonAction } from "@/components/raw-json-menu";
 import { StatusDot, StatusPill } from "@/components/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -247,7 +246,6 @@ export function ExceptionDetailView({
   const { demoReadOnly } = useAuth();
   const getOpKey = useOperationKey();
   const [manualExceptionId, setManualExceptionId] = useState<string | null>(null);
-  const [jsonOpen, setJsonOpen] = useState(false);
   const [reminderBusyId, changeReminder] = useReminderAction(getOpKey, siteId, "FINANCIAL_EXCEPTION");
   const toggling = reminderBusyId !== null;
 
@@ -461,8 +459,10 @@ export function ExceptionDetailView({
               <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
             </Button>
           )}
-          <RawJsonMenu
-            onInspectJson={() => setJsonOpen(true)}
+          <RawJsonAction
+            key={exceptionId}
+            title="异常原始数据"
+            value={ex}
             extraItems={
               ex.candidate_id ? (
                 <DropdownMenuItem
@@ -737,8 +737,6 @@ export function ExceptionDetailView({
           source={manualSource}
         />
       )}
-
-      <JsonDialog open={jsonOpen} onOpenChange={setJsonOpen} title="异常原始数据" value={ex} />
     </div>
   );
 }
@@ -771,7 +769,6 @@ export function ConflictDetailView({
   const [resolving, setResolving] = useState(false);
   const [reminderBusyId, changeReminder] = useReminderAction(getOpKey, null, "LEDGER_CONFLICT");
   const toggling = reminderBusyId !== null;
-  const [jsonOpen, setJsonOpen] = useState(false);
 
   const query = useQuery({
     queryKey: ["conflict-detail", conflictId],
@@ -1136,7 +1133,7 @@ export function ConflictDetailView({
               <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
             </Button>
           )}
-          <RawJsonMenu onInspectJson={() => setJsonOpen(true)} />
+          <RawJsonAction key={conflictId} title="冲突原始数据" value={detail} />
         </div>
       </div>
 
@@ -1191,8 +1188,6 @@ export function ConflictDetailView({
         reasonPlaceholder="填写核对依据…"
         onConfirm={handleResolve}
       />
-
-      <JsonDialog open={jsonOpen} onOpenChange={setJsonOpen} title="冲突原始数据" value={detail} />
     </div>
   );
 }
@@ -1214,11 +1209,9 @@ export function MatchDetailView({
   const getOpKey = useOperationKey();
   const [reverseOpen, setReverseOpen] = useState(false);
   const [reversing, setReversing] = useState(false);
-  const [jsonOpen, setJsonOpen] = useState(false);
 
   useEffect(() => {
     setReverseOpen(false);
-    setJsonOpen(false);
     getOpKey.reset();
   }, [paymentMatchId, getOpKey]);
 
@@ -1293,7 +1286,7 @@ export function MatchDetailView({
                 撤销关联
               </Button>
             )}
-            <RawJsonMenu onInspectJson={() => setJsonOpen(true)} />
+            <RawJsonAction key={paymentMatchId} title="匹配原始数据" value={m} />
           </div>
         </div>
       </div>
@@ -1406,8 +1399,6 @@ export function MatchDetailView({
         reasonPlaceholder="例如：误关联至其他买家同额转账"
         onConfirm={handleReverse}
       />
-
-      <JsonDialog open={jsonOpen} onOpenChange={setJsonOpen} title="匹配原始数据" value={m} />
     </div>
   );
 }
@@ -1419,7 +1410,6 @@ export function CandidateDetailView({
   candidateId: string;
   siteId?: string | null;
 }) {
-  const [jsonOpen, setJsonOpen] = useState(false);
   const query = useQuery({
     queryKey: ["candidate-detail", siteId ?? "all", candidateId],
     queryFn: ({ signal }) => fetchMatchCandidate(siteId, candidateId, signal),
@@ -1448,7 +1438,7 @@ export function CandidateDetailView({
             <StatusPill spec={spec} />
             <span className="text-xs text-muted-foreground">规则 v{c.rule_version}</span>
           </div>
-          <RawJsonMenu size="icon-xs" onInspectJson={() => setJsonOpen(true)} />
+          <RawJsonAction key={candidateId} size="icon-xs" title="候选匹配证据" value={c} />
         </div>
         {amount !== null && <MetaRow label="匹配金额" value={money(amount)} tabular />}
         {occurredAt !== null && <MetaRow label="入账时间" value={preciseDateTime(occurredAt)} tabular />}
@@ -1510,8 +1500,6 @@ export function CandidateDetailView({
           ))}
         </div>
       </Disclosure>
-
-      <JsonDialog open={jsonOpen} onOpenChange={setJsonOpen} title="候选匹配证据" value={c} />
     </div>
   );
 }
@@ -1525,7 +1513,6 @@ export function ReconciliationLedgerView({
   orderId?: string;
   siteId?: string | null;
 }) {
-  const [jsonOpen, setJsonOpen] = useState(false);
   const entryQuery = useQuery({
     queryKey: ["recon-ledger", siteId ?? "all", ledgerEntryId, orderId ?? null],
     placeholderData: keepPreviousData,
@@ -1570,7 +1557,12 @@ export function ReconciliationLedgerView({
                 完整流水页
               </Button>
             )}
-            <RawJsonMenu size="icon-xs" onInspectJson={() => setJsonOpen(true)} />
+            <RawJsonAction
+              key={e.ledger_entry_id}
+              size="icon-xs"
+              title="对账流水原始数据"
+              value={{ entry: e, candidates }}
+            />
           </div>
         </div>
         <Separator className="bg-border/70" />
@@ -1656,13 +1648,6 @@ export function ReconciliationLedgerView({
           </div>
         )}
       </SectionBlock>
-
-      <JsonDialog
-        open={jsonOpen}
-        onOpenChange={setJsonOpen}
-        title="对账流水原始数据"
-        value={{ entry: e, candidates }}
-      />
     </div>
   );
 }
