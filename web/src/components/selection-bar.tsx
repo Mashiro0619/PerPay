@@ -1,17 +1,16 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { XIcon } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
+import { useBarPresence } from "@/hooks/use-bar-presence";
 
 /**
  * Viewport-fixed floating batch selection bar so selected-row actions remain
  * reachable after scrolling long desktop tables or mobile card lists.
  * Press `Escape` (when no modal/popover/input is active) to clear selection.
  */
-let activeSelectionBarCount = 0;
-
 export function SelectionBar({
   count,
   onClear,
@@ -28,28 +27,7 @@ export function SelectionBar({
   onClearRef.current = onClear;
   const lastCountRef = useRef(count);
   if (count > 0) lastCountRef.current = count;
-  const [rendered, setRendered] = useState(active);
-  if (active && !rendered) {
-    setRendered(true);
-  }
-  useEffect(() => {
-    if (active || !rendered) return;
-    const timer = window.setTimeout(() => setRendered(false), 160);
-    return () => window.clearTimeout(timer);
-  }, [active, rendered]);
-
-  useEffect(() => {
-    if (!active) return;
-    const root = document.documentElement;
-    activeSelectionBarCount += 1;
-    root.dataset.selectionBar = "true";
-    return () => {
-      activeSelectionBarCount = Math.max(0, activeSelectionBarCount - 1);
-      if (activeSelectionBarCount === 0) {
-        delete root.dataset.selectionBar;
-      }
-    };
-  }, [active]);
+  const rendered = useBarPresence("selectionBar", active);
 
   useEffect(() => {
     if (!active || disabled) return;
@@ -81,7 +59,7 @@ export function SelectionBar({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [active, disabled]);
 
-  if (!rendered || typeof document === "undefined") return null;
+  if (!rendered) return null;
 
   const shownCount = active ? count : lastCountRef.current;
 

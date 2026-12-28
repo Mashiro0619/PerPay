@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent } from "react";
 import { createPortal } from "react-dom";
 import { RotateCcwIcon, SaveIcon } from "lucide-react";
 import { cn } from "cn";
@@ -6,8 +6,7 @@ import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { useRegisterDraft } from "@/context/drafts";
 import { shortcutLabel } from "@/lib/format";
-
-let activeDirtyBarCount = 0;
+import { useBarPresence } from "@/hooks/use-bar-presence";
 
 /**
  * Viewport-fixed floating save bar portaled to `document.body` so ancestor animations
@@ -40,29 +39,7 @@ export function DirtyBar({
   onReset: () => void;
 }) {
   useRegisterDraft(dirty, { message, allowPathname, customLeavePrompt, saving });
-  const visible = dirty && !headless;
-  const [rendered, setRendered] = useState(visible);
-  if (visible && !rendered) {
-    setRendered(true);
-  }
-  useEffect(() => {
-    if (visible || !rendered) return;
-    const timer = window.setTimeout(() => setRendered(false), 160);
-    return () => window.clearTimeout(timer);
-  }, [visible, rendered]);
-
-  useEffect(() => {
-    if (!visible) return;
-    const root = document.documentElement;
-    activeDirtyBarCount += 1;
-    root.dataset.dirtyBar = "true";
-    return () => {
-      activeDirtyBarCount -= 1;
-      if (activeDirtyBarCount === 0) {
-        delete root.dataset.dirtyBar;
-      }
-    };
-  }, [visible]);
+  const rendered = useBarPresence("dirtyBar", dirty && !headless);
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (
@@ -86,7 +63,7 @@ export function DirtyBar({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [active]);
 
-  if (headless || !rendered || typeof document === "undefined") return null;
+  if (headless || !rendered) return null;
 
   const shortcut = shortcutLabel("S");
 

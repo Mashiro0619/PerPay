@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { DirtyBar } from "../src/components/dirty-bar";
+import { SelectionBar } from "../src/components/selection-bar";
 import { DraftProvider, useDraftNavigation, useRegisterDraft } from "../src/context/drafts";
 
 function DirtyForm({
@@ -38,6 +39,32 @@ describe("DraftProvider", () => {
     expect(fireEvent(window, new Event("beforeunload", { cancelable: true }))).toBe(false);
     unmount();
     expect(fireEvent.keyDown(window, key)).toBe(true);
+  });
+
+  it("reserves each bottom offset until the last visible bar of that kind closes", () => {
+    const save = vi.fn();
+    const root = document.documentElement.dataset;
+    const bars = (dirty: boolean, count: number) => (
+      <>
+        <DirtyBar dirty={dirty} onSave={save} onReset={vi.fn()} />
+        <SelectionBar count={count} onClear={vi.fn()}>忽略</SelectionBar>
+      </>
+    );
+    const first = render(bars(true, 1));
+    const second = render(bars(true, 3));
+    first.unmount();
+    expect(root.dirtyBar).toBe("true");
+    expect(root.selectionBar).toBe("true");
+    second.rerender(bars(false, 3));
+    expect(root.dirtyBar).toBeUndefined();
+    expect(root.selectionBar).toBe("true");
+    second.rerender(bars(true, 0));
+    expect(root.selectionBar).toBeUndefined();
+    expect(root.dirtyBar).toBe("true");
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    expect(save).toHaveBeenCalledOnce();
+    second.unmount();
+    expect(root.dirtyBar).toBeUndefined();
   });
 
   it("keeps dirty protection active across proceed when the dirty component stays mounted", async () => {
