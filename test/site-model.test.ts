@@ -4,13 +4,14 @@ import {
   createSiteInputSchema,
   generateSiteClientId,
   siteClientIdSchema,
+  siteDisplaySchema,
   siteConfigurationSchema,
   sitePolicySchema,
   updateSiteDefaultsInputSchema,
   updateSiteInputSchema,
   type SitePolicy,
 } from "../src/sites/model.ts";
-import { DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS } from "../src/shared/checkout-display.ts";
+import { DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS, siteDisplayToPublic } from "../src/shared/checkout-display.ts";
 
 const policy = (): SitePolicy => ({
   orders: { order_ttl_seconds: 300, amount_offset_mode: "INCREASE", allow_zero_amount_offset: false, amount_offset_maximum_cents: 99, amount_reuse_cooldown_seconds: 60, pending_order_limit: null },
@@ -20,6 +21,21 @@ const policy = (): SitePolicy => ({
 const configuration = () => ({ name: "网站 A", accepting_orders: true, notifications_enabled: false, notification_origin: null as string | null, return_origin: null as string | null, policy: policy() });
 
 describe("complete website configuration", () => {
+  it("keeps display defaults isolated and site-only fields out of the checkout", () => {
+    const identity = { checkout_name: "Shop", checkout_help_url: null, checkout_show_product_name: true };
+    const display = siteDisplaySchema.parse(identity);
+    const other = siteDisplaySchema.parse(identity);
+    display.checkout_summary_blocks.reverse();
+    display.checkout_trust_badges.push("本店专属");
+    assert.deepEqual(other, { ...identity, ...DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS });
+    assert.notDeepEqual(other.checkout_summary_blocks, display.checkout_summary_blocks);
+    assert.deepEqual(other.checkout_trust_badges, []);
+
+    const view = siteDisplayToPublic({ ...display, checkout_theme_id: "private-theme" });
+    assert.ok(!Object.hasOwn(view, "theme_id"));
+    assert.ok(!Object.hasOwn(view, "logo_png_base64"));
+    assert.deepEqual(view.trust_badges, ["本店专属"]);
+  });
   it("accepts a website without credentials or callback origins", () => {
     assert.deepEqual(siteConfigurationSchema.parse(configuration()), configuration());
   });

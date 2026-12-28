@@ -14,6 +14,7 @@ import type { SiteSecretPurpose } from "../settings/crypto.ts";
 import type { SettingsAuditContext } from "../settings/store.ts";
 import { SiteSecretCipher, merchantSecret } from "./crypto.ts";
 import { apiKeyId } from "../security/api-signature.ts";
+import { CHECKOUT_FIELDS } from "../shared/checkout-display.ts";
 import { checkoutLogoVersion } from "../shared/checkout-logo.ts";
 import {
   changeSiteClientIdInputSchema, fingerprintSiteClientIdChange,
@@ -25,23 +26,7 @@ import {
 
 type DatabaseOwner = Pick<AppDatabase, "read" | "write" | "instanceId">;
 const SITE_POLICY_AUDIT_FIELDS = ["orders.order_ttl_seconds", "orders.amount_offset_mode", "orders.allow_zero_amount_offset", "orders.amount_offset_maximum_cents", "orders.amount_reuse_cooldown_seconds", "orders.pending_order_limit",
-  "display.checkout_theme_id", "display.checkout_theme_mode", "display.checkout_desktop_layout", "display.checkout_split_reverse",
-  "display.checkout_brand_accent", "display.checkout_brand_color", "display.checkout_brand_secondary_color", "display.checkout_bg_color_light", "display.checkout_bg_color_dark",
-  "display.checkout_surface_style", "display.checkout_card_style", "display.checkout_card_width", "display.checkout_density", "display.checkout_corner_style", "display.checkout_font_style", "display.checkout_amount_emphasis",
-  "display.checkout_button_style", "display.checkout_button_pill", "display.checkout_logo_png_base64", "display.checkout_logo_shape",
-  "display.checkout_qr_dot_style", "display.checkout_qr_center_badge", "display.checkout_qr_frame_style", "display.checkout_qr_fg_color", "display.checkout_qr_size",
-  "display.checkout_bg_blur", "display.checkout_bg_overlay", "display.checkout_banner_height", "display.checkout_banner_align", "display.checkout_custom_css", "display.checkout_support_qr_label",
-  "display.checkout_locale", "display.checkout_show_locale_toggle", "display.checkout_auto_return_seconds",
-  "display.checkout_name", "display.checkout_subtitle", "display.checkout_help_url", "display.checkout_help_label",
-  "display.checkout_show_brand", "display.checkout_show_product_name",
-  "display.checkout_show_merchant_order_no", "display.checkout_show_countdown", "display.checkout_show_amount_adjustment",
-  "display.checkout_show_alipay_launch", "display.checkout_show_theme_toggle",
-  "display.checkout_show_payment_instructions", "display.checkout_show_expired_detail", "display.checkout_show_disputed_detail", "display.checkout_show_closed_detail",
-  "display.checkout_payment_instructions", "display.checkout_adjustment_hint", "display.checkout_notice", "display.checkout_notice_tone",
-  "display.checkout_trust_badges", "display.checkout_pay_heading", "display.checkout_query_button_label", "display.checkout_footer_text",
-  "display.checkout_highlights", "display.checkout_faq", "display.checkout_confirmed_guide",
-  "display.checkout_summary_blocks", "display.checkout_payment_blocks",
-  "display.checkout_confirmed_detail", "display.checkout_expired_detail", "display.checkout_disputed_detail", "display.checkout_closed_detail",
+  ...Object.keys(CHECKOUT_FIELDS).map((key) => `display.${key}`),
   "notification_delivery.timeout_milliseconds",
   "notification_delivery.maximum_attempts", "notification_delivery.retry_base_seconds", "notification_delivery.retry_maximum_seconds"];
 const SITE_AUDIT_FIELDS = ["name", "accepting_orders", "notifications_enabled", "notification_origin", "return_origin", "collection.mode", "collection.accounts",
