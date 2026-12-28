@@ -428,9 +428,14 @@ function readWorkItemPage(
     // A separate read-only connection cannot see the writer's temporary tables.
     if (!signal && visibility === "ACTIVE" && ensureWorkItemsIndex(connection)) {
       ensureWorkItemsSortIndex(connection, query.sortBy);
-      const typeClause = input.type === "ALL" ? "" : "AND work_items.kind = ?";
-      const rows = connection
-        .prepare(`
+      const limit = input.limit + 1;
+      const windowSize = limit * 6;
+      const readIndexed = (prefix: boolean) => {
+        const source = prefix ? `(
+          SELECT rowid AS rid FROM active_work_items ${seek.where ? "WHERE " + seek.where : ""}
+          ORDER BY ${seek.orderBy} LIMIT ?
+        ) AS page CROSS JOIN active_work_items AS work_items ON work_items.rowid = page.rid` : "active_work_items AS work_items";
+        return connection.prepare(`
           ${ACTIVE_WORK_ITEMS_RUNTIME_CTES}
           SELECT work_items.*,
                  0 AS ignored,
@@ -439,24 +444,37 @@ function readWorkItemPage(
                  1 AS actionable,
                  0 AS ended,
                  work_items.${sort} AS sort_at
-            FROM active_work_items AS work_items
+            FROM ${source}
             LEFT JOIN active_wi_site_origins AS active_site
               ON work_items.kind = 'NOTIFICATION_FAILURE' AND active_site.client_id = work_items.target_site_id
            WHERE ${activeWorkItemLivePredicate("work_items", "active_site")}
-             ${typeClause}
-             ${seek.where ? "AND " + seek.where : ""}
+             ${!prefix && seek.where ? "AND " + seek.where : ""}
+             ${input.type === "ALL" ? "" : "AND work_items.kind = ?"}
              ${search.where ? "AND " + search.where : ""}
              ${indexedSiteFilter ? "AND " + indexedSiteFilter.where : ""}
            ORDER BY ${seek.orderBy} LIMIT ?
-        `)
-        .all(
-          ...(input.type === "ALL" ? [] : [input.type]),
+        `).all(
           ...seek.parameters,
+          ...(prefix ? [windowSize] : []),
+          ...(input.type === "ALL" ? [] : [input.type]),
           ...search.parameters,
-          ...(indexedSiteFilter ? indexedSiteFilter.parameters : []),
-          input.limit + 1,
+          ...(indexedSiteFilter?.parameters ?? []),
+          limit,
         ) as unknown as WorkItemRow[];
-      return toPage(rows);
+      };
+      // Small scopes are cheaper to sort directly. For a large scope, read a
+      // bounded prefix in cursor order. Only a full page plus one proves it is sufficient.
+      if (indexedSiteFilter && !query.q && !connection.isTransaction) {
+        const largeScope = connection.prepare(`
+          SELECT 1 FROM active_work_items AS work_items
+          WHERE ${indexedSiteFilter.where} LIMIT 1 OFFSET ?
+        `).get(...indexedSiteFilter.parameters, windowSize);
+        if (largeScope) {
+          const rows = readIndexed(true);
+          if (rows.length === limit) return toPage(rows);
+        }
+      }
+      return toPage(readIndexed(false));
     }
     const active = visibility === "ACTIVE";
     // Active notifications are filtered before the joins. Other kinds still use

@@ -176,6 +176,35 @@ describe("incremental confirmed-totals and active-work-items indexes", () => {
     }
   });
 
+  it("keeps paging when the ordered prefix contains exactly one page for a site", async () => {
+    const f = await createSitePaymentFixture();
+    try {
+      await warmWorkItemsIndex(f.database);
+      // All timestamps tie. Three visible entries precede a long run from another site.
+      const insert = f.database.read(db => db.prepare(`
+        INSERT INTO active_work_items(kind, item_id, provider_account_key, status, category,
+                                     created_at, actionable_at, priority, site_id)
+        VALUES('FINANCIAL_EXCEPTION', ?, 'primary', 'OPEN', 'AMOUNT', 100, 100, 1, ?)
+      `));
+      const selected: string[] = [];
+      for (let i = 1; i <= 90; i++) {
+        const id = i.toString(16).padStart(8, "0") + "-1111-4111-9111-111111111111";
+        const site = i <= 3 || i > 50 ? "site_a" : "site_b";
+        insert.run(id, site);
+        if (site === "site_a") selected.push(id);
+      }
+      const query = { q: "", sortBy: "priority", sortOrder: "asc" } as const;
+      const input = { apiClientId: "site_a", type: "ALL", limit: 3, query } as const;
+      const first = adminWorkItemPage(f.database, { ...input, cursor: null });
+      assert.deepEqual(first.items.map(item => item.itemId), selected.slice(0, 3));
+      assert.ok(first.nextCursor);
+      const second = adminWorkItemPage(f.database, { ...input, cursor: first.nextCursor });
+      assert.deepEqual(second.items.map(item => item.itemId), selected.slice(3, 6));
+    } finally {
+      f.close();
+    }
+  });
+
   it("keeps a partially indexed reminder table private and retries only the failed step", async () => {
     const f = await createSitePaymentFixture();
     try {
