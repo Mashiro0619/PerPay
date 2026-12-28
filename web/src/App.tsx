@@ -250,7 +250,6 @@ function createAdminRouter(basename: string) {
           { path: "/sites", element: <SitesPage /> },
           { path: "/sites/new", element: <SiteCreatePage /> },
           { path: "/sites/defaults", element: <Navigate to="/settings/site-defaults" replace /> },
-          { path: "/sites/settings/*", element: <NotFoundPage /> },
           ...workspacePages.map(({ path, element }) => ({
             path: path === "/" ? sitePath : sitePath + path,
             element,

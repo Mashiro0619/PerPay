@@ -12,7 +12,7 @@ export function scopedPath(path: string, clientId: string | null | undefined): s
   return `${siteBasePath(clientId)}${normalized}`;
 }
 
-const RESERVED_SITE_SEGMENTS = new Set(["new", "defaults", "settings"]);
+const RESERVED_SITE_SEGMENTS = new Set(["new", "defaults"]);
 
 // Only route names are case insensitive. Leave record IDs escaped for React Router.
 function normalizeSection(pathname: string): string {

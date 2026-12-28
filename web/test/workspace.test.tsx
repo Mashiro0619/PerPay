@@ -8,8 +8,8 @@ import { AuthProvider } from "../src/context/auth";
 import { sitesKey, statusKey, settingsKey, WorkspaceProvider, useWorkspace } from "../src/context/workspace";
 import { alipayAccount, apiError, settings } from "./fixtures";
 
-function workspace() {
-  const site = { client_id: "site_101", configuration: { name: "第 101 个网站" } };
+function workspace(clientId = "site_101") {
+  const site = { client_id: clientId, configuration: { name: "第 101 个网站" } };
   queryClient.setQueryData(sessionKey, { username: "admin" });
   queryClient.setQueryData(sitesKey, { data: [], page: { next_cursor: "more" } });
   queryClient.setQueryData(["site", site.client_id], { data: site });
@@ -19,13 +19,20 @@ function workspace() {
   return renderHook(useWorkspace, {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/sites/site_101/orders"]}>
+        <MemoryRouter initialEntries={[`/sites/${clientId}/orders`]}>
           <AuthProvider><WorkspaceProvider>{children}</WorkspaceProvider></AuthProvider>
         </MemoryRouter>
       </QueryClientProvider>
     ),
   }).result;
 }
+
+it("uses the site workspace for a site named settings", () => {
+  const result = workspace("settings");
+  expect(result.current.siteId).toBe("settings");
+  expect(result.current.activeSite?.client_id).toBe("settings");
+  expect(result.current.workItemCount).toBe(2);
+});
 
 it("keeps transiently unavailable workspace data but hides it when access is refused", async () => {
   let status = 503;
