@@ -5,6 +5,8 @@ import { existsSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { createPreviewDemo, DEMO_QR_TEXT } from "../scripts/preview-demo.ts";
+import { AppDatabase } from "../src/database/database.ts";
+import { OrderService } from "../src/orders/service.ts";
 import { renderCollectionCodeSvg } from "../src/http/web/collection-code.ts";
 import { PRODUCTION_PROVIDER_ENDPOINT } from "../src/settings/model.ts";
 
@@ -278,6 +280,25 @@ describe("isolated documentation preview", () => {
     }
     assert.ok(demo);
     assert.equal(existsSync(demo.directory), false);
+  });
+
+  it("rolls back the whole morning if generating a later order fails", async t => {
+    const create = OrderService.prototype.create;
+    const close = AppDatabase.prototype.close;
+    let created = 0;
+    let retained: number | undefined;
+    t.mock.method(OrderService.prototype, "create", function (this: OrderService, ...args: Parameters<typeof create>) {
+      const result = create.apply(this, args);
+      if (++created === 3) throw new Error("preview interrupted");
+      return result;
+    });
+    t.mock.method(AppDatabase.prototype, "close", function (this: AppDatabase) {
+      retained = this.read(db => Number(db.prepare("SELECT count(*) AS n FROM payment_orders").get()?.n));
+      return close.call(this);
+    });
+    await assert.rejects(createPreviewDemo({ now: midnight }), /preview interrupted/);
+    assert.equal(created, 3);
+    assert.equal(retained, 0);
   });
 
   it("rejects invalid ports and clocks before allocating a database", async () => {

@@ -113,8 +113,7 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
       throw new SettingsError("provider_application_key_verification_failed", "本地演示未连接支付宝，无法检查连接或启用密钥。 当前密钥未更换。");
     } });
     settings.initialize();
-    const ledger = new LedgerStore(db);
-    const historicalLedger = seedHistoricalLedgerSource(ledger, capturedAt);
+    const historicalLedger = seedHistoricalLedgerSource(new LedgerStore(db), capturedAt);
     const audit = { actorId: "admin", requestId: "DEMO_SETUP_REQUEST", remoteAddressHash: "0".repeat(64) };
     const application = generateKeyPairSync("rsa", { modulusLength: 2048 });
     const platform = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -132,7 +131,8 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
     // application change, so its duplicate-source examples keep one identity.
     db.write(connection => connection.prepare("INSERT INTO alipay_account_generations (provider_account_key,account_id,created_at) VALUES (?,?,?)").run("preview-historical", account.id, capturedAt - 27 * DAY));
     const midnight = Math.floor((capturedAt + 8 * 3_600_000) / DAY) * DAY - 8 * 3_600_000;
-    let now = midnight - (HISTORY_DAYS - 1) * DAY;
+    const historyStart = midnight - (HISTORY_DAYS - 1) * DAY;
+    let now = historyStart;
     // Rebase only the empty, newly migrated order clock before creating any financial facts.
     db.write(connection => {
       assert.equal(Number(connection.prepare("SELECT COUNT(*) AS n FROM payment_orders").get()?.n), 0);
@@ -171,87 +171,93 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
     const unconfiguredSite = createSite("示例网站·待配置", { credentials: false, acceptingOrders: false, origin: null });
     const noNotificationSite = createSite("示例网站·无通知", { notifications: false, origin: null });
     const limitedSite = createSite("示例网站·容量限制", { pendingOrderLimit: 2 });
-    const orders = new OrderService(db, () => settings.instanceSnapshot(), () => liveStarted === null ? now : liveNow(), sites, undefined, { accounts: () => accounts.store().snapshots(), available: () => true });
-    orders.initialize();
-    const reconciliation = new ReconciliationStore(db);
-    const webhooks = new WebhookStore(db);
     assert.ok(account.provider_account_key);
     const providerAccountKey = account.provider_account_key;
     let sequence = 0;
     let ledgerSequence = 0;
-    function credit(cents: number, product: string) {
-      const n = ++ledgerSequence;
-      const occurredAt = beijing(now);
-      const amount = (cents / 100).toFixed(2);
-      const id = previewLedgerNumber(now, n, 10);
-      const tradeNumber = previewTradeNumber(now, n, 10);
-      const payer = previewPayer(n);
-      const run = ledger.startIngestRun({ providerAccountKey, start: beijing(now - MINUTE), end: beijing(now + 1000 + n), pageSize: 1, now });
-      const result = ledger.recordPage({
-        ingestRunId: run.ingestRunId,
-        page: { pageNo: 1, pageSize: 1, totalSize: 1, hasMore: false, details: [{
-          raw: { account_log_id: id, amount, direction: "CREDIT", occurred_at: occurredAt,
-            alipay_order_no: tradeNumber, other_account: payer, trans_memo: product, synthetic: true },
-          accountLogId: id, occurredAt, amount, direction: "CREDIT",
-          alipayOrderNo: tradeNumber,
-          merchantOrderNo: null, transMemo: product, otherAccount: payer,
-        }] },
-        // Synthetic evidence, not a provider response or a real signature verification.
-        evidence: { httpStatus: 200, headers: { "alipay-request-id": id }, body: JSON.stringify({ id, amount, occurredAt, synthetic: true }), traceId: id, signatureVerified: true },
-        now: now + 1,
+    function orderScenarios(database: Pick<AppDatabase, "read" | "write" | "instanceId">) {
+      const orders = new OrderService(database, () => settings.instanceSnapshot(), () => liveStarted === null ? now : liveNow(), sites, undefined, {
+        accounts: () => accounts.store().snapshots(), available: () => true,
       });
-      const entry = result.normalized[0];
-      assert.ok(entry?.kind === "created");
-      return entry.entry;
-    }
-    function deliver(clientId: string, outcome: CompleteWebhookAttemptInput["outcome"] = "ACKNOWLEDGED", maximumAttempts = 5, expectedOrderId?: string) {
-
-      const claim = webhooks.claimNext({ clientId, siteRevision: sites.get(clientId)!.revision, now, leaseMilliseconds: 30_000, maximumAttempts });
-      if (!claim) return false;
-      if (expectedOrderId !== undefined) assert.equal(claim.event.orderId, expectedOrderId, "Demo notification must belong to the intended order");
-      const body = Buffer.from(outcome === "ACKNOWLEDGED" ? NATIVE_ACK : JSON.stringify({ error: "synthetic_receiver_failure" }));
-      const httpStatus = outcome === "ACKNOWLEDGED" ? 200 : outcome === "PERMANENT_FAILURE" ? 410 : 503;
-      const ack = assessWebhookAck({ status: httpStatus, contentType: "application/json", contentEncoding: null,
-        body, eventId: claim.event.eventId, deliveryId: claim.delivery.deliveryId });
-      assert.equal(ack.acknowledged, outcome === "ACKNOWLEDGED");
-      webhooks.completeAttempt({
-        deliveryId: claim.delivery.deliveryId, attemptId: claim.attempt.attemptId, leaseToken: claim.attempt.leaseToken,
-        outcome, now: now + 120, maximumAttempts, retryBaseMilliseconds: 20 * MINUTE, retryMaximumMilliseconds: 20 * MINUTE,
-        resolvedAddressesFingerprint: "b".repeat(64), connectedAddress: "203.0.113.10",
-        httpStatus, responseBytes: body.byteLength,
-        responseFingerprint: createHash("sha256").update(body).digest("hex"),
-        ackCode: ack.code,
-        errorCode: ack.acknowledged ? null : ack.code,
-      });
-      return true;
-    }
-    function create(productIndex: number, status: "paid" | "closed" | "expired" | "open" = "paid", notify = true, deliveryOutcome: CompleteWebhookAttemptInput["outcome"] = "ACKNOWLEDGED", options: {
-      site?: SiteSnapshot; productName?: string; amountCents?: number; note?: string; returnUrl?: boolean;
-    } = {}) {
-      const [defaultProduct, defaultAmount] = PRODUCTS[productIndex % PRODUCTS.length]!;
-      const product = previewProductName(options.productName ?? defaultProduct);
-      const amount = options.amountCents ?? defaultAmount;
-      const site = options.site ?? demoSites[sequence % demoSites.length]!;
-      const siteOrders = orders.forSite(site.clientId);
-      const order = siteOrders.create(createOrderRequestSchema.parse({
-        idempotency_key: "DEMO_ORDER_REQUEST_" + ++sequence,
-        merchant_order_no: previewOrderNumber(now, sequence, 10),
-        product_name: product, amount_cents: amount, note: previewDescription(options.note ?? "数字商品，授权及下载入口通过订单页提供。"),
-        ...(notify ? { notify_url: site.configuration.notification_origin + "/api/payments/perpay" } : {}),
-        ...(options.returnUrl ? { return_url: site.configuration.return_origin + "/orders/complete" } : {}),
-      })).order;
-      if (status === "paid") {
-        now += 35_000 + (sequence % 5) * 12_000;
-        const entry = credit(order.payableAmountCents, product);
-        assert.equal(reconciliation.reconcileEntry(entry.ledgerEntryId, now + 2500).kind, "auto_settled");
-        now += 3000;
-        deliver(site.clientId, deliveryOutcome, deliveryOutcome === "PERMANENT_FAILURE" ? 1 : 5, notify ? order.orderId : undefined);
-      } else if (status === "closed") {
-        now += 8000;
-        siteOrders.close(order.orderId);
+      const ledger = new LedgerStore(database);
+      const reconciliation = new ReconciliationStore(database);
+      const webhooks = new WebhookStore(database);
+      function credit(cents: number, product: string) {
+        const n = ++ledgerSequence;
+        const occurredAt = beijing(now);
+        const amount = (cents / 100).toFixed(2);
+        const id = previewLedgerNumber(now, n, 10);
+        const tradeNumber = previewTradeNumber(now, n, 10);
+        const payer = previewPayer(n);
+        const run = ledger.startIngestRun({ providerAccountKey, start: beijing(now - MINUTE), end: beijing(now + 1000 + n), pageSize: 1, now });
+        const result = ledger.recordPage({
+          ingestRunId: run.ingestRunId,
+          page: { pageNo: 1, pageSize: 1, totalSize: 1, hasMore: false, details: [{
+            raw: { account_log_id: id, amount, direction: "CREDIT", occurred_at: occurredAt,
+              alipay_order_no: tradeNumber, other_account: payer, trans_memo: product, synthetic: true },
+            accountLogId: id, occurredAt, amount, direction: "CREDIT",
+            alipayOrderNo: tradeNumber,
+            merchantOrderNo: null, transMemo: product, otherAccount: payer,
+          }] },
+          // Synthetic evidence, not a provider response or a real signature verification.
+          evidence: { httpStatus: 200, headers: { "alipay-request-id": id }, body: JSON.stringify({ id, amount, occurredAt, synthetic: true }), traceId: id, signatureVerified: true },
+          now: now + 1,
+        });
+        const entry = result.normalized[0];
+        assert.ok(entry?.kind === "created");
+        return entry.entry;
       }
-      return { ...order, apiClientId: site.clientId };
+      function deliver(clientId: string, outcome: CompleteWebhookAttemptInput["outcome"] = "ACKNOWLEDGED", maximumAttempts = 5, expectedOrderId?: string) {
+        const claim = webhooks.claimNext({ clientId, siteRevision: sites.get(clientId)!.revision, now, leaseMilliseconds: 30_000, maximumAttempts });
+        if (!claim) return false;
+        if (expectedOrderId !== undefined) assert.equal(claim.event.orderId, expectedOrderId, "Demo notification must belong to the intended order");
+        const body = Buffer.from(outcome === "ACKNOWLEDGED" ? NATIVE_ACK : JSON.stringify({ error: "synthetic_receiver_failure" }));
+        const httpStatus = outcome === "ACKNOWLEDGED" ? 200 : outcome === "PERMANENT_FAILURE" ? 410 : 503;
+        const ack = assessWebhookAck({ status: httpStatus, contentType: "application/json", contentEncoding: null,
+          body, eventId: claim.event.eventId, deliveryId: claim.delivery.deliveryId });
+        assert.equal(ack.acknowledged, outcome === "ACKNOWLEDGED");
+        webhooks.completeAttempt({
+          deliveryId: claim.delivery.deliveryId, attemptId: claim.attempt.attemptId, leaseToken: claim.attempt.leaseToken,
+          outcome, now: now + 120, maximumAttempts, retryBaseMilliseconds: 20 * MINUTE, retryMaximumMilliseconds: 20 * MINUTE,
+          resolvedAddressesFingerprint: "b".repeat(64), connectedAddress: "203.0.113.10",
+          httpStatus, responseBytes: body.byteLength,
+          responseFingerprint: createHash("sha256").update(body).digest("hex"),
+          ackCode: ack.code,
+          errorCode: ack.acknowledged ? null : ack.code,
+        });
+        return true;
+      }
+      function create(productIndex: number, status: "paid" | "closed" | "expired" | "open" = "paid", notify = true, deliveryOutcome: CompleteWebhookAttemptInput["outcome"] = "ACKNOWLEDGED", options: {
+        site?: SiteSnapshot; productName?: string; amountCents?: number; note?: string; returnUrl?: boolean;
+      } = {}) {
+        const [defaultProduct, defaultAmount] = PRODUCTS[productIndex % PRODUCTS.length]!;
+        const product = previewProductName(options.productName ?? defaultProduct);
+        const amount = options.amountCents ?? defaultAmount;
+        const site = options.site ?? demoSites[sequence % demoSites.length]!;
+        const siteOrders = orders.forSite(site.clientId);
+        const order = siteOrders.create(createOrderRequestSchema.parse({
+          idempotency_key: "DEMO_ORDER_REQUEST_" + ++sequence,
+          merchant_order_no: previewOrderNumber(now, sequence, 10),
+          product_name: product, amount_cents: amount, note: previewDescription(options.note ?? "数字商品，授权及下载入口通过订单页提供。"),
+          ...(notify ? { notify_url: site.configuration.notification_origin + "/api/payments/perpay" } : {}),
+          ...(options.returnUrl ? { return_url: site.configuration.return_origin + "/orders/complete" } : {}),
+        })).order;
+        if (status === "paid") {
+          now += 35_000 + (sequence % 5) * 12_000;
+          const entry = credit(order.payableAmountCents, product);
+          assert.equal(reconciliation.reconcileEntry(entry.ledgerEntryId, now + 2500).kind, "auto_settled");
+          now += 3000;
+          deliver(site.clientId, deliveryOutcome, deliveryOutcome === "PERMANENT_FAILURE" ? 1 : 5, notify ? order.orderId : undefined);
+        } else if (status === "closed") {
+          now += 8000;
+          siteOrders.close(order.orderId);
+        }
+        return { ...order, apiClientId: site.clientId };
+      }
+      return { orders, ledger, reconciliation, webhooks, create, deliver };
     }
+    const { orders, ledger, reconciliation, webhooks, create, deliver } = orderScenarios(db);
+    orders.initialize();
     const setNow = (time: number) => {
       assert.ok(Number.isSafeInteger(time) && time >= now && time <= capturedAt, "Demo scenarios must advance within the captured timeline");
       now = time;
@@ -265,30 +271,49 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
     // Generate synthetic order/payment events through the domain services. The daily basket
     // varies deterministically by date, weekday, product mix and a gentle trend.
     // Morning history leaves expired unpaid slots clear before afternoon cases.
-    const history: { at: number; product: number; status: "paid" | "closed" | "expired"; notify: boolean }[] = [];
-    for (let d = 0; d < HISTORY_DAYS; d++) {
-      const day = midnight - (HISTORY_DAYS - 1 - d) * DAY;
+    // Leave two hours for the live cases and two minutes to finish the last historical order.
+    const historyCutoff = capturedAt - 2 * HOUR - 2 * MINUTE;
+    let nextDay = historyStart;
+    function seedMorning(day: number, until: number) {
+      const d = (day - historyStart) / DAY;
       const weekday = new Date(day + 8 * HOUR).getUTCDay();
       const growth = 11 + 7 * d / (HISTORY_DAYS - 1);
       const count = Math.max(6, Math.round(growth * WEEKDAY_VOLUME[weekday]! + (sample(day, "volume") - 0.5) * 7));
       const start = day + 7 * HOUR + Math.floor(sample(day, "opening") * 30 * MINUTE);
       const span = 4 * HOUR;
-      for (let i = 0; i < count; i++) {
-        const at = Math.floor(start + span * (i + 0.15 + sample(day, "time:" + i) * 0.7) / count);
-        // Today includes only elapsed time, with room for the live checkout cases.
-        if (at + 2 * MINUTE > capturedAt - 120 * MINUTE) continue;
-        const outcome = sample(day, "status:" + i);
-        history.push({ at, product: PRODUCT_MIX[Math.floor(sample(day, "product:" + i) * PRODUCT_MIX.length)]!,
-          status: outcome < 0.06 ? "closed" : outcome < 0.13 ? "expired" : "paid", notify: sample(day, "notify:" + i) >= 0.08 });
-      }
+      db.write(connection => {
+        // Only the generated morning orders share a commit. A failed store call
+        // invalidates the whole batch, even if an intermediate caller catches it.
+        let writing = false;
+        const history = orderScenarios({
+          read: db.read.bind(db),
+          instanceId: () => db.instanceId(),
+          write(operation) {
+            assert.ok(!writing && db.read(active => active === connection && active.isTransaction));
+            writing = true;
+            const result = operation(connection);
+            assert.ok(!result || typeof result !== "object" || !("then" in result));
+            writing = false;
+            return result;
+          },
+        });
+        for (let i = 0; i < count; i++) {
+          const at = Math.floor(start + span * (i + 0.15 + sample(day, "time:" + i) * 0.7) / count);
+          if (at > historyCutoff) break;
+          const outcome = sample(day, "status:" + i);
+          const product = PRODUCT_MIX[Math.floor(sample(day, "product:" + i) * PRODUCT_MIX.length)]!;
+          setNow(at);
+          const status = outcome < 0.06 ? "closed" : outcome < 0.13 ? "expired" : "paid";
+          history.create(product, status, sample(day, "notify:" + i) >= 0.08);
+          assert.ok(now <= until, "Historical order processing must finish before the next scenario");
+        }
+        assert.ok(!writing);
+      });
     }
-    let historyPosition = 0;
     const advanceTo = (time: number) => {
-      while (historyPosition < history.length && history[historyPosition]!.at < time) {
-        const item = history[historyPosition++]!;
-        setNow(item.at);
-        create(item.product, item.status, item.notify);
-        assert.ok(now <= time, "Historical order processing must finish before the next scenario");
+      while (nextDay <= midnight && nextDay + 7 * HOUR < time) {
+        seedMorning(nextDay, time);
+        nextDay += DAY;
       }
       setNow(time);
     };
@@ -404,7 +429,7 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
     notifications.finalize();
     const ledgerQueries = seedCurrentLedgerSourceCopies(ledger, providerAccountKey, historicalLedger, now);
     setNow(capturedAt);
-    assert.equal(historyPosition, history.length, "All scheduled history must be seeded");
+    assert.ok(nextDay + 7 * HOUR > historyCutoff, "All scheduled history must be seeded");
     // Exercise the real expiry path, including the lifecycle.expired order.
     for (const orderId of Object.values(lifecycle)) orders.adminGet(orderId);
     const stats = systemAnalytics(db, 30, now);

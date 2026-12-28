@@ -118,10 +118,12 @@ export interface OrderAccountOptions {
   readonly random?: () => number;
 }
 
+type OrderDatabase = Pick<AppDatabase, "read" | "write" | "instanceId">;
+
 export class OrderService {
   readonly #store: OrderStore;
   readonly #settings: () => RuntimeSettingsSnapshot | InstanceRuntimeSettingsSnapshot;
-  readonly #database: AppDatabase;
+  readonly #database: OrderDatabase;
   readonly #physicalClock: (() => number) | undefined;
   readonly #sites: SiteStore | undefined;
   readonly #clientId: string | undefined;
@@ -129,7 +131,7 @@ export class OrderService {
   readonly #themes: CheckoutThemeStore;
 
   constructor(
-    database: AppDatabase,
+    database: OrderDatabase,
     settings: () => RuntimeSettingsSnapshot | InstanceRuntimeSettingsSnapshot,
     physicalClock?: () => number,
     sites?: SiteStore,
