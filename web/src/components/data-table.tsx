@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   ArrowDownIcon,
   ArrowUpDownIcon,
@@ -9,6 +9,7 @@ import {
   InboxIcon,
 } from "lucide-react";
 import { cn } from "cn";
+import { beijingDate } from "../../../src/shared/created-dates";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -256,6 +257,27 @@ export function DataTable<T>(props: DataTableProps<T>) {
   );
 }
 
+const ROW_CONTROLS = "button, a, [role='checkbox'], [role='menuitem'], [data-row-ignore]";
+
+function handleRowKey(event: KeyboardEvent<HTMLTableRowElement>, open: () => void) {
+  if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey) return;
+  const { key, currentTarget } = event;
+  if (key === "Enter" || key === " ") {
+    event.preventDefault();
+    open();
+    return;
+  }
+
+  let sibling: Element | null;
+  if (key === "ArrowDown" || key.toLowerCase() === "j") sibling = currentTarget.nextElementSibling;
+  else if (key === "ArrowUp" || key.toLowerCase() === "k") sibling = currentTarget.previousElementSibling;
+  else return;
+  if (sibling instanceof HTMLElement && sibling.tabIndex === 0) {
+    event.preventDefault();
+    sibling.focus();
+  }
+}
+
 function TableRows<T>({
   rows,
   columns,
@@ -302,89 +324,90 @@ function TableRows<T>({
       }
     }
   }, [activeRowId]);
-  const visibleColumns = useMemo(
-    () =>
-      hiddenColumnIds
-        ? columns.filter((col) => !hiddenColumnIds.has(col.id))
-        : columns,
-    [columns, hiddenColumnIds],
-  );
 
   const selectable = Boolean(selectedIds && onSelectionChange);
-  const selectableRowIds = useMemo(() => {
-    if (!selectable) return [];
-    return rows
-      .filter((row) => (isRowSelectable ? isRowSelectable(row) : true))
-      .map(getRowId);
-  }, [rows, selectable, isRowSelectable, getRowId]);
+  const visibleColumns = useMemo(() => {
+    const visible = hiddenColumnIds ? columns.filter(col => !hiddenColumnIds.has(col.id)) : columns;
+    return visible.map((col, index) => {
+      const padding = [index === 0 && !selectable && "pl-4", index === visible.length - 1 && "pr-4"];
+      const align = col.align === "right" ? "text-right" : col.align === "center" ? "text-center" : "text-left";
+      return {
+        col,
+        header: cn("h-10 px-3 text-xs font-medium text-muted-foreground", padding, align, col.className, col.headerClassName),
+        cell: loading
+          ? cn("h-12 px-3 py-0", padding, col.className)
+          : cn(
+              "h-12 px-3 py-0 align-middle whitespace-nowrap",
+              padding,
+              col.align === "right" && "text-right tabular-nums",
+              col.align === "center" && "text-center",
+              cellClassName,
+              col.className,
+            ),
+      };
+    });
+  }, [columns, hiddenColumnIds, selectable, loading, cellClassName]);
+
+  // Row selection reuses cell contents. Relative dates must still change at Beijing midnight.
+  const today = beijingDate();
+  const cells = useMemo(() => {
+    if (loading) return [];
+    return rows.map(row => visibleColumns.map(({ col, cell }) => (
+      <TableCell key={col.id} className={cell}>
+        {col.cell(row)}
+      </TableCell>
+    )));
+  }, [loading, rows, visibleColumns, today]);
+
+  const selectableRowIds: string[] = [];
+  function setSelected(ids: readonly string[], checked: boolean) {
+    if (!onSelectionChange || !selectedIds) return;
+    const next = new Set(selectedIds);
+    for (const id of ids) {
+      if (checked) next.add(id);
+      else next.delete(id);
+    }
+    onSelectionChange(next);
+  }
+
+  function toggleOne(id: string) {
+    const anchor = lastSelectedIdRef.current;
+    const start = shiftHeldRef.current && anchor ? selectableRowIds.indexOf(anchor) : -1;
+    const end = start < 0 ? -1 : selectableRowIds.indexOf(id);
+    shiftHeldRef.current = false;
+    lastSelectedIdRef.current = id;
+    const ids = end < 0 ? [id] : selectableRowIds.slice(Math.min(start, end), Math.max(start, end) + 1);
+    setSelected(ids, !selectedIds?.has(id));
+  }
+
+  // Both layouts stay mounted. Derive a row's identity, eligibility and actions once.
+  const items = rows.map((row, index) => {
+    const id = getRowId(row);
+    const active = id === activeRowId;
+    const checked = selectable && selectedIds!.has(id);
+    const canSelect = selectable && (!isRowSelectable || isRowSelectable(row));
+    if (canSelect) selectableRowIds.push(id);
+    const label = canSelect && !loading ? rowSelectionLabel?.(row) : undefined;
+    const checkbox = (fallback: string) => canSelect && (
+      <Checkbox checked={checked} onCheckedChange={() => toggleOne(id)} aria-label={label ?? fallback} />
+    );
+
+    const open = !loading && onRowClick && (!isRowClickable || isRowClickable(row))
+      ? () => onRowClick(row, index)
+      : undefined;
+    const click = open && (() => {
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed || !selection.toString()) open();
+    });
+    return { row, index, id, active, selected: active || checked, checkbox, open, click };
+  });
 
   const selectAllLabel = isRowSelectable
     ? `全选本页可处理的 ${selectableRowIds.length} 条`
     : `全选当前页（${selectableRowIds.length}）`;
-  const allSelected =
-    selectable &&
-    selectableRowIds.length > 0 &&
-    selectableRowIds.every((id) => selectedIds!.has(id));
-  const someSelected =
-    selectable &&
-    !allSelected &&
-    selectableRowIds.some((id) => selectedIds!.has(id));
-
-  const toggleAll = () => {
-    if (!onSelectionChange || !selectedIds) return;
-    const next = new Set(selectedIds);
-    if (allSelected) {
-      for (const id of selectableRowIds) next.delete(id);
-    } else {
-      for (const id of selectableRowIds) next.add(id);
-    }
-    onSelectionChange(next);
-  };
-
-  const toggleOne = (id: string) => {
-    if (!onSelectionChange || !selectedIds) return;
-    const next = new Set(selectedIds);
-    const willSelect = !next.has(id);
-    const anchor = lastSelectedIdRef.current;
-    if (shiftHeldRef.current && anchor && anchor !== id) {
-      const start = selectableRowIds.indexOf(anchor);
-      const end = selectableRowIds.indexOf(id);
-      if (start !== -1 && end !== -1) {
-        const [lo, hi] = start < end ? [start, end] : [end, start];
-        for (let i = lo; i <= hi; i += 1) {
-          const itemId = selectableRowIds[i]!;
-          if (willSelect) next.add(itemId);
-          else next.delete(itemId);
-        }
-        shiftHeldRef.current = false;
-        lastSelectedIdRef.current = id;
-        onSelectionChange(next);
-        return;
-      }
-    }
-    shiftHeldRef.current = false;
-    lastSelectedIdRef.current = id;
-    if (willSelect) next.add(id);
-    else next.delete(id);
-    onSelectionChange(next);
-  };
-
-  const renderSortIcon = (key: string) => {
-    if (sortBy !== key) {
-      return (
-        <ArrowUpDownIcon
-          data-icon="inline-end"
-          className="size-3 text-muted-foreground/60"
-          aria-hidden="true"
-        />
-      );
-    }
-    return sortOrder === "asc" ? (
-      <ArrowUpIcon data-icon="inline-end" className="size-3 text-foreground" aria-hidden="true" />
-    ) : (
-      <ArrowDownIcon data-icon="inline-end" className="size-3 text-foreground" aria-hidden="true" />
-    );
-  };
+  const allSelected = selectableRowIds.length > 0 && selectableRowIds.every(id => selectedIds!.has(id));
+  const someSelected = !allSelected && selectableRowIds.some(id => selectedIds!.has(id));
+  const toggleAll = () => setSelected(selectableRowIds, !allSelected);
 
   const renderPagination = () => {
     const hasNav = Boolean(pagination && (pagination.hasPrev || pagination.hasNext));
@@ -410,19 +433,16 @@ function TableRows<T>({
     );
   };
 
-  const isFetching = Boolean(fetching ?? pagination?.loading);
+  const progress = !loading && (fetching ?? pagination?.loading) && (
+    <div aria-hidden="true" className="admin-progress-line pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]" />
+  );
 
   if (!loading && rows.length === 0) {
     const pagedEmpty = Boolean(pagination?.hasPrev);
     return (
       <div className={cn("flex flex-col gap-3", className)}>
         <div className="relative overflow-hidden rounded-lg border bg-card">
-          {isFetching && (
-            <div
-              aria-hidden="true"
-              className="admin-progress-line pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]"
-            />
-          )}
+          {progress}
           <Empty className="min-h-56 border-0 py-12">
             <EmptyHeader>
               <EmptyMedia variant="icon">
@@ -467,12 +487,7 @@ function TableRows<T>({
           renderMobileCard && "hidden lg:block",
         )}
       >
-        {isFetching && !loading && (
-          <div
-            aria-hidden="true"
-            className="admin-progress-line pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]"
-          />
-        )}
+        {progress}
         <Table containerLabel={tableLabel}>
           <TableHeader className="bg-muted">
             <TableRow className="hover:bg-transparent">
@@ -488,33 +503,16 @@ function TableRows<T>({
                   />
                 </TableHead>
               )}
-              {visibleColumns.map((col, idx) => {
-                const isFirst = idx === 0 && !selectable;
-                const isLast = idx === visibleColumns.length - 1;
-                const alignCls =
-                  col.align === "right"
-                    ? "text-right"
-                    : col.align === "center"
-                      ? "text-center"
-                      : "text-left";
-                const sorted =
-                  col.sortKey && sortBy === col.sortKey
-                    ? sortOrder === "asc"
-                      ? "ascending"
-                      : "descending"
-                    : undefined;
+              {visibleColumns.map(({ col, header }) => {
+                const sorted = col.sortKey && col.sortKey === sortBy
+                  ? sortOrder === "asc" ? "ascending" : "descending"
+                  : undefined;
+                const Icon = !sorted ? ArrowUpDownIcon : sorted === "ascending" ? ArrowUpIcon : ArrowDownIcon;
                 return (
                   <TableHead
                     key={col.id}
                     aria-sort={sorted}
-                    className={cn(
-                      "h-10 px-3 text-xs font-medium text-muted-foreground",
-                      isFirst && "pl-4",
-                      isLast && "pr-4",
-                      alignCls,
-                      col.className,
-                      col.headerClassName,
-                    )}
+                    className={header}
                   >
                     {col.sortKey && onSortChange ? (
                       <Button
@@ -528,7 +526,11 @@ function TableRows<T>({
                         )}
                       >
                         {col.header}
-                        {renderSortIcon(col.sortKey)}
+                        <Icon
+                          data-icon="inline-end"
+                          className={sorted ? "size-3 text-foreground" : "size-3 text-muted-foreground/60"}
+                          aria-hidden="true"
+                        />
                       </Button>
                     ) : (
                       col.header
@@ -547,16 +549,8 @@ function TableRows<T>({
                         <Skeleton className="size-4 rounded" />
                       </TableCell>
                     )}
-                    {visibleColumns.map((col, cIdx) => (
-                      <TableCell
-                        key={col.id}
-                        className={cn(
-                          "h-12 px-3 py-0",
-                          cIdx === 0 && !selectable && "pl-4",
-                          cIdx === visibleColumns.length - 1 && "pr-4",
-                          col.className,
-                        )}
-                      >
+                    {visibleColumns.map(({ col, cell }, cIdx) => (
+                      <TableCell key={col.id} className={cell}>
                         <Skeleton
                           className={cn(
                             "h-4",
@@ -567,119 +561,44 @@ function TableRows<T>({
                     ))}
                   </TableRow>
                 ))
-              : rows.map((row, rowIdx) => {
-                  const id = getRowId(row);
-                  const isActive = activeRowId === id;
-                  const isChecked = selectable && selectedIds!.has(id);
-                  const rowCanSelect = !isRowSelectable || isRowSelectable(row);
-                  const rowClickable = Boolean(onRowClick && (!isRowClickable || isRowClickable(row)));
-
-                  return (
-                    <TableRow
-                      key={id}
-                      data-row-id={id}
-                      data-state={isActive || isChecked ? "selected" : undefined}
-                      tabIndex={rowClickable ? 0 : undefined}
-                      onClick={
-                        rowClickable
-                          ? (event) => {
-                              const sel = window.getSelection();
-                              if (sel && !sel.isCollapsed && sel.toString().length > 0) return;
-                              const target = event.target as HTMLElement;
-                              if (
-                                target.closest(
-                                  "button, a, [role='checkbox'], [role='menuitem'], [data-row-ignore]",
-                                )
-                              ) {
-                                return;
-                              }
-                              onRowClick!(row, rowIdx);
-                            }
-                          : undefined
-                      }
-                      onKeyDown={
-                        rowClickable
-                          ? (event) => {
-                              if (event.target !== event.currentTarget) return;
-                              if (event.metaKey || event.ctrlKey || event.altKey) return;
-                              if (event.key === "Enter" || event.key === " ") {
-                                event.preventDefault();
-                                onRowClick!(row, rowIdx);
-                              } else if (event.key === "ArrowDown" || event.key.toLowerCase() === "j") {
-                                const next = event.currentTarget.nextElementSibling as HTMLElement | null;
-                                if (next?.tabIndex === 0) {
-                                  event.preventDefault();
-                                  next.focus();
-                                }
-                              } else if (event.key === "ArrowUp" || event.key.toLowerCase() === "k") {
-                                const prev = event.currentTarget.previousElementSibling as HTMLElement | null;
-                                if (prev?.tabIndex === 0) {
-                                  event.preventDefault();
-                                  prev.focus();
-                                }
-                              }
-                            }
-                          : undefined
-                      }
-                      className={cn(
-                        "h-12 transition-colors",
-                        rowClickable &&
-                          "cursor-pointer focus-visible:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                        isActive && "bg-muted/60",
-                        rowClassName,
-                      )}
-                    >
-                      {selectable && (
-                        <TableCell
-                          className="w-10 py-0 pl-4 pr-2"
-                          onPointerDownCapture={(e) => {
-                            shiftHeldRef.current = e.shiftKey;
-                          }}
-                        >
-                          {rowCanSelect && (
-                            <Checkbox
-                              checked={Boolean(isChecked)}
-                              onCheckedChange={() => toggleOne(id)}
-                              aria-label={rowSelectionLabel?.(row) ?? "选择此行"}
-                            />
-                          )}
-                        </TableCell>
-                      )}
-                      {visibleColumns.map((col, cIdx) => {
-                        const isFirst = cIdx === 0 && !selectable;
-                        const isLast = cIdx === visibleColumns.length - 1;
-                        return (
-                          <TableCell
-                            key={col.id}
-                            className={cn(
-                              "h-12 px-3 py-0 align-middle whitespace-nowrap",
-                              isFirst && "pl-4",
-                              isLast && "pr-4",
-                              col.align === "right" && "text-right tabular-nums",
-                              col.align === "center" && "text-center",
-                              cellClassName,
-                              col.className,
-                            )}
-                          >
-                            {col.cell(row)}
-                          </TableCell>
-                        );
-                      })}
-                    </TableRow>
-                  );
-                })}
+              : items.map(({ index, id, active, selected, checkbox, open, click }) => (
+                  <TableRow
+                    key={id}
+                    data-row-id={id}
+                    data-state={selected ? "selected" : undefined}
+                    tabIndex={open ? 0 : undefined}
+                    onClick={click && (event => {
+                      if (!(event.target as Element).closest(ROW_CONTROLS)) click();
+                    })}
+                    onKeyDown={open && (event => handleRowKey(event, open))}
+                    className={cn(
+                      "h-12 transition-colors",
+                      open &&
+                        "cursor-pointer focus-visible:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      active && "bg-muted/60",
+                      rowClassName,
+                    )}
+                  >
+                    {selectable && (
+                      <TableCell
+                        className="w-10 py-0 pl-4 pr-2"
+                        onPointerDownCapture={(e) => {
+                          shiftHeldRef.current = e.shiftKey;
+                        }}
+                      >
+                        {checkbox("选择此行")}
+                      </TableCell>
+                    )}
+                    {cells[index]}
+                  </TableRow>
+                ))}
           </TableBody>
         </Table>
       </div>
 
       {renderMobileCard && (
         <div className="relative flex flex-col divide-y overflow-hidden rounded-lg border bg-card lg:hidden">
-          {isFetching && !loading && (
-            <div
-              aria-hidden="true"
-              className="admin-progress-line pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]"
-            />
-          )}
+          {progress}
           {!loading && selectable && selectableRowIds.length > 0 && (
             <div className="flex items-center justify-between gap-2 bg-muted/30 px-2.5 text-xs text-muted-foreground">
               <label className="inline-flex cursor-pointer items-center gap-2 py-2 select-none">
@@ -714,50 +633,36 @@ function TableRows<T>({
                   </div>
                 </div>
               ))
-            : rows.map((row, idx) => {
-                const id = getRowId(row);
-                const isActive = activeRowId === id;
-                const isChecked = selectable && selectedIds!.has(id);
-                const rowCanSelect = !isRowSelectable || isRowSelectable(row);
-                const rowClickable = Boolean(onRowClick && (!isRowClickable || isRowClickable(row)));
-                const mobileActions = renderMobileActions?.(row, idx);
+            : items.map(({ row, index, id, selected, checkbox, click }) => {
+                const mobileActions = renderMobileActions?.(row, index);
+                const card = renderMobileCard(row, index);
 
                 return (
                   <div
                     key={id}
-                    data-state={isActive || isChecked ? "selected" : undefined}
+                    data-state={selected ? "selected" : undefined}
                     className={cn(
                       "relative flex flex-col transition-colors",
-                      (isActive || isChecked) && "bg-muted/50",
+                      selected && "bg-muted/50",
                     )}
                   >
                     <div className="flex items-stretch">
                       {selectable && (
                         <div className="flex w-9 shrink-0 items-start justify-center pt-3.5">
-                          {rowCanSelect && (
-                            <Checkbox
-                              checked={Boolean(isChecked)}
-                              onCheckedChange={() => toggleOne(id)}
-                              aria-label={rowSelectionLabel?.(row) ?? "选择此记录"}
-                            />
-                          )}
+                          {checkbox("选择此记录")}
                         </div>
                       )}
-                      {rowClickable ? (
+                      {click ? (
                         <Button
                           type="button"
                           variant="ghost"
-                          onClick={() => {
-                            const sel = window.getSelection();
-                            if (sel && !sel.isCollapsed && sel.toString().length > 0) return;
-                            onRowClick!(row, idx);
-                          }}
+                          onClick={click}
                           className={cn(
                             "flex h-auto min-w-0 flex-1 flex-col items-stretch justify-start rounded-none border-0 py-3 pr-3 text-left font-normal whitespace-normal hover:bg-muted/30 active:bg-muted/55 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                             selectable ? "pl-0" : "pl-3",
                           )}
                         >
-                          {renderMobileCard(row, idx)}
+                          {card}
                         </Button>
                       ) : (
                         <div
@@ -766,7 +671,7 @@ function TableRows<T>({
                             selectable ? "pl-0" : "pl-3",
                           )}
                         >
-                          {renderMobileCard(row, idx)}
+                          {card}
                         </div>
                       )}
                     </div>
