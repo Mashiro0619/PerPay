@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router";
 import {
   ArrowLeftIcon,
@@ -11,7 +11,16 @@ import {
   UploadIcon,
 } from "lucide-react";
 import { cn } from "cn";
-import { api, ApiError, confirmRevision, queryClient, refreshOperationalData, result, type AlipayAccount, type AlipayAccountEnvelope } from "@/api/client";
+import {
+  api,
+  ApiError,
+  confirmRevision,
+  queryClient,
+  refreshOperationalData,
+  result,
+  type AlipayAccount,
+  type AlipayAccountEnvelope,
+} from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyText } from "@/components/copy-text";
 import { DetailPageHeader, MobileBackLink, SettingsSectionRow } from "@/components/detail-layout";
@@ -46,6 +55,7 @@ import { useWorkspace } from "@/context/workspace";
 import { alipayApplicationUrl } from "@/lib/application-key";
 import { compactDateTime, preciseDateTime, shortId } from "@/lib/format";
 import { accountCollectionStatus, MANUAL_SCAN_UNAVAILABLE_LABEL } from "@/lib/labels";
+import { useRevisionDraft } from "@/hooks/use-revision-draft";
 import { siteBasePath } from "@/lib/scope";
 import {
   AccountAppIdField,
@@ -58,13 +68,13 @@ import {
 import { decodeQrImage, qrImageAccept } from "@/qr-image";
 import { collectionCodeError } from "../../../src/shared/collection-code";
 
-function accountForm(account: AlipayAccount | null) {
+function accountForm(account: AlipayAccount) {
   return {
-    name: account?.name ?? "",
-    enabled: account?.enabled ?? true,
-    app_id: account?.app_id ?? "",
-    code_payload: account?.code_payload ?? "",
-    platform_public_key: account?.platform_public_key ?? "",
+    name: account.name,
+    enabled: account.enabled,
+    app_id: account.app_id ?? "",
+    code_payload: account.code_payload ?? "",
+    platform_public_key: account.platform_public_key ?? "",
     private_key: "",
   };
 }
@@ -80,17 +90,13 @@ type AccountModal =
   | { kind: "publicKey" }
   | { kind: "qrZoom" }
   | { kind: "rotateKey"; revision: number; fingerprint: string }
-  | { kind: "activateKey"; revision: number; changeId: string }
+  | { kind: "activateKey"; revision: number; changeId: string; publicKey: string }
   | { kind: "delete"; revision: number };
 
 function historyIndex(): number {
   if (typeof window === "undefined") return 0;
   const state = window.history.state as { idx?: unknown } | null;
   return typeof state?.idx === "number" ? state.idx : 0;
-}
-
-function toastActionError(title: string, err: unknown) {
-  toast.add({ title, description: err instanceof Error ? err.message : undefined, type: "error" });
 }
 
 function WithDisabledTooltip({ reason, children }: { reason: string | null; children: ReactNode }) {
@@ -103,40 +109,34 @@ function WithDisabledTooltip({ reason, children }: { reason: string | null; chil
   );
 }
 
-export function AccountDetailPage() {
-  const { accountId = "" } = useParams();
-  return <AccountEditor key={accountId} accountId={accountId} />;
-}
-
-function AccountEditor({ accountId }: { accountId: string }) {
+function AccountBack({ className }: { className?: string }) {
   const navigate = useNavigate();
-  const { demoReadOnly } = useAuth();
-  const { status } = useWorkspace();
-  const qrFileRef = useRef<HTMLInputElement>(null);
   const [entryIdx] = useState(historyIndex);
   const canGoBack = entryIdx > 0;
   const handleBack = () => {
     const delta = entryIdx - historyIndex() - 1;
     void navigate(delta < 0 ? delta : -1);
   };
-  const renderMobileBack = (className?: string) =>
-    canGoBack ? (
-      <div className={cn("sm:hidden", className)}>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          className="-ml-2 text-muted-foreground hover:text-foreground"
-          onClick={handleBack}
-        >
-          <ArrowLeftIcon data-icon="inline-start" aria-hidden="true" />
-          返回上一页
-        </Button>
-      </div>
-    ) : (
-      <MobileBackLink to="/accounts" label="返回收款账号" className={className} />
-    );
+  return canGoBack ? (
+    <div className={cn("sm:hidden", className)}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        className="-ml-2 text-muted-foreground hover:text-foreground"
+        onClick={handleBack}
+      >
+        <ArrowLeftIcon data-icon="inline-start" aria-hidden="true" />
+        返回上一页
+      </Button>
+    </div>
+  ) : (
+    <MobileBackLink to="/accounts" label="返回收款账号" className={className} />
+  );
+}
 
+export function AccountDetailPage() {
+  const { accountId = "" } = useParams();
   const query = useQuery({
     queryKey: ["alipay-account", accountId],
     enabled: Boolean(accountId),
@@ -144,8 +144,48 @@ function AccountEditor({ accountId }: { accountId: string }) {
   });
 
   const account = query.data?.data?.id === accountId ? query.data.data : null;
-  const [base, setBase] = useState(account);
-  const [form, setForm] = useState(() => accountForm(account));
+  if (query.isPending) {
+    return (
+      <PageShell width="md">
+        <Skeleton className="h-12 w-56 rounded-lg" />
+        <Skeleton className="h-52 w-full rounded-lg" />
+        <Skeleton className="h-52 w-full rounded-lg" />
+      </PageShell>
+    );
+  }
+
+  const status = query.error instanceof ApiError ? query.error.status : 0;
+  if (!account || (status >= 400 && status < 500 && status !== 429)) {
+    return (
+      <PageShell width="md">
+        <AccountBack />
+        <ErrorState error={query.error} onRetry={() => void query.refetch()} />
+      </PageShell>
+    );
+  }
+
+  return <AccountEditor key={account.id} account={account} query={query} />;
+}
+
+function AccountEditor({ account, query }: {
+  account: AlipayAccount;
+  query: UseQueryResult<AlipayAccountEnvelope>;
+}) {
+  const navigate = useNavigate();
+  const { demoReadOnly } = useAuth();
+  const { status } = useWorkspace();
+  const surface = useRef<HTMLDivElement>(null);
+  const qrFileRef = useRef<HTMLInputElement>(null);
+  const editor = useRevisionDraft(account, accountForm, (draft, base) =>
+    draft.name !== base.name ||
+    draft.enabled !== base.enabled ||
+    draft.app_id.trim() !== base.app_id ||
+    draft.code_payload.trim() !== base.code_payload ||
+    draft.platform_public_key.trim() !== base.platform_public_key ||
+    (!account.application_public_key && !!draft.private_key.trim()),
+  );
+  const { draft: form, revision } = editor.state!;
+  if (account.application_public_key && form.private_key) editor.patch({ private_key: "" });
   const [fieldErrors, setFieldErrors] = useState<AccountFieldErrors>({});
   const [editingPlatformKey, setEditingPlatformKey] = useState(false);
   const [decodingQr, setDecodingQr] = useState(false);
@@ -157,67 +197,34 @@ function AccountEditor({ accountId }: { accountId: string }) {
   const [keyAction, setKeyAction] = useState<KeyAction | null>(null);
   const keyBusy = keyAction !== null;
   const [modal, setModal] = useState<AccountModal | null>(null);
-  const [activatePubKey, setActivatePubKey] = useState("");
+  const activation = modal?.kind === "activateKey" ? modal : null;
 
   const closeModal = (kind: AccountModal["kind"]) =>
     setModal((prev) => (prev?.kind === kind ? null : prev));
 
-  const closeActivateModal = () => {
-    closeModal("activateKey");
-    setActivatePubKey("");
-  };
-
-  const clearPrivateKey = () =>
-    setForm((prev) => (prev.private_key ? { ...prev, private_key: "" } : prev));
-
   const qrDecodeAbortRef = useRef<AbortController | null>(null);
   const { allowNextNavigation } = useDraftNavigation();
-  useEffect(() => () => qrDecodeAbortRef.current?.abort(), []);
+  useLayoutEffect(() => () => qrDecodeAbortRef.current?.abort(), []);
 
-  const syncFromAccount = (source: AlipayAccount) => {
-    setBase(source);
-    setForm(accountForm(source));
+  function toastActionError(title: string, err: unknown) {
+    if (surface.current) {
+      toast.add({ title, description: err instanceof Error ? err.message : undefined, type: "error" });
+    }
+  }
+
+  function resetForm() {
+    qrDecodeAbortRef.current?.abort();
+    editor.reset();
     setFieldErrors({});
     setEditingPlatformKey(false);
-  };
-  if (account && !base) syncFromAccount(account);
+  }
 
-  const isDirty = Boolean(base && (
-    form.name !== base.name ||
-    form.enabled !== base.enabled ||
-    form.app_id.trim() !== (base.app_id ?? "") ||
-    form.code_payload.trim() !== (base.code_payload ?? "") ||
-    form.platform_public_key.trim() !== (base.platform_public_key ?? "") ||
-    (!base.application_public_key && form.private_key.trim())
-  ));
-  const isDirtyRef = useRef(isDirty);
-  isDirtyRef.current = isDirty;
-
-  // An imported private key no longer applies once the server has an application key.
-  // Only our own key operation may advance the revision of a dirty draft.
-  const syncKeys = (source: AlipayAccount, previousRevision?: number) => {
-    if (source.application_public_key) clearPrivateKey();
-    setBase((prev) => prev && ({
-      ...prev,
-      revision: prev.revision === previousRevision ? source.revision : prev.revision,
-      application_public_key: source.application_public_key || prev.application_public_key,
-    }));
-  };
-
-  useEffect(() => {
-    if (!account) return;
-    if (!isDirty) syncFromAccount(account);
-    else if (account.application_public_key) syncKeys(account);
-  }, [account?.revision]);
-
-  const applyAccount = (updated: AlipayAccount, previousRevision?: number) => {
-    const current = confirmRevision(["alipay-account", updated.id], { data: updated });
-    if (current && updated.id === accountId) {
-      if (previousRevision !== undefined && isDirtyRef.current) syncKeys(updated, previousRevision);
-      else syncFromAccount(current.data);
-    }
+  function publishAccount(updated: AlipayAccount) {
+    if (updated.id !== account.id) throw new Error("未收到对应收款账号的保存结果。");
+    const saved = confirmRevision(["alipay-account", account.id], { data: updated });
     void invalidateAccountQueries();
-  };
+    return surface.current && saved?.data;
+  }
 
   const trimmedCodePayload = form.code_payload.trim();
   const qrValidationError = trimmedCodePayload ? collectionCodeError(trimmedCodePayload) : null;
@@ -225,20 +232,13 @@ function AccountEditor({ accountId }: { accountId: string }) {
   const effectiveAppIdError = appIdFormatError ?? fieldErrors.app_id ?? null;
   const effectiveQrError = qrValidationError ?? fieldErrors.code_payload ?? null;
 
-  const updateField = <K extends keyof AccountForm>(
-    field: K,
-    value: AccountForm[K],
-    clearError = true,
-  ) => {
-    setForm((prev) => ({ ...prev, [field]: value }));
-    const key: keyof AccountForm = field;
-    if (clearError && key !== "enabled") {
-      setFieldErrors((prev) => prev[key] ? { ...prev, [key]: undefined } : prev);
-    }
-  };
+  function updateField<K extends keyof AccountForm>(key: K, value: AccountForm[K]) {
+    if (key === "code_payload") qrDecodeAbortRef.current?.abort();
+    editor.patch({ [key]: value });
+    if (Object.hasOwn(fieldErrors, key)) setFieldErrors((prev) => ({ ...prev, [key]: undefined }));
+  }
 
   const handleSave = async () => {
-    if (!account) return;
     const trimmedName = form.name.trim();
     const nextErrors: AccountFieldErrors = {};
     if (!trimmedName) nextErrors.name = "请输入账号备注名称。";
@@ -262,7 +262,7 @@ function AccountEditor({ accountId }: { accountId: string }) {
         api.updateAlipayAccount({
           path: { accountId: account.id },
           body: {
-            revision: base?.revision ?? account.revision,
+            revision,
             name: trimmedName,
             enabled: form.enabled,
             environment: "PRODUCTION",
@@ -275,7 +275,10 @@ function AccountEditor({ accountId }: { accountId: string }) {
           },
         }),
       );
-      applyAccount(res.data);
+      const saved = publishAccount(res.data);
+      if (!saved) return;
+      editor.sync(saved, (current, next) => current === form ? next : current);
+      setEditingPlatformKey(false);
       toast.add({ title: "收款账号配置已保存", type: "success" });
     } catch (err) {
       if (err instanceof ApiError) {
@@ -307,7 +310,7 @@ function AccountEditor({ accountId }: { accountId: string }) {
     try {
       const decoded = await decodeQrImage(file, controller.signal);
       if (controller.signal.aborted) return;
-      updateField("code_payload", decoded, false);
+      updateField("code_payload", decoded);
       toast.add({ title: "已识别收款码，请保存更改", type: "success" });
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -321,10 +324,13 @@ function AccountEditor({ accountId }: { accountId: string }) {
   };
 
   const handleCheck = async () => {
-    if (!account) return;
     setChecking(true);
     try {
       const res = await result(api.checkAlipayAccount({ path: { accountId: account.id }, body: {} }));
+      if (!surface.current) {
+        void invalidateAccountQueries();
+        return;
+      }
       toast.add({
         title: res.data.ok ? "连接验证通过" : "连接验证失败",
         description: res.data.message,
@@ -339,11 +345,10 @@ function AccountEditor({ accountId }: { accountId: string }) {
   };
 
   const handleScan = async () => {
-    if (!account) return;
     setScanning(true);
     try {
       await result(api.requestLedgerScan({ body: { alipay_account_id: account.id } }));
-      toast.add({ title: "已提交即时查账", type: "success" });
+      if (surface.current) toast.add({ title: "已提交即时查账", type: "success" });
       await refreshOperationalData();
     } catch (err) {
       toastActionError("查账失败", err);
@@ -361,8 +366,19 @@ function AccountEditor({ accountId }: { accountId: string }) {
     setKeyAction(action);
     try {
       const res = await request();
-      applyAccount(res.data, previousRevision);
-      return res.data;
+      const saved = publishAccount(res.data);
+      if (!saved) return null;
+      // A key action owns only its key fields. Keep unrelated edits at their original revision.
+      if (action === "activate" && previousRevision === revision) {
+        editor.sync(res.data, (current, next) => ({
+          ...current, platform_public_key: next.platform_public_key, private_key: "",
+        }));
+        setFieldErrors((prev) => ({ ...prev, platform_public_key: undefined, private_key: undefined }));
+        setEditingPlatformKey(false);
+      } else {
+        editor.advanceRevision(previousRevision, res.data.revision);
+      }
+      return saved;
     } catch (err) {
       toastActionError(errorTitle, err);
       return null;
@@ -372,25 +388,20 @@ function AccountEditor({ accountId }: { accountId: string }) {
   };
 
   const handleGenerateKey = async () => {
-    if (!account) return;
-    const rev = base?.revision ?? account.revision;
-    const updated = await runKeyAction("generate", rev, "生成密钥失败", () =>
-      result(api.generateAlipayAccountApplicationKey({ path: { accountId: account.id }, body: { revision: rev } })),
+    const updated = await runKeyAction("generate", revision, "生成密钥失败", () =>
+      result(api.generateAlipayAccountApplicationKey({ path: { accountId: account.id }, body: { revision } })),
     );
     if (!updated) return;
-    if (accountId === updated.id) clearPrivateKey();
     toast.add({ title: "已生成新的应用密钥对", type: "success" });
   };
 
   const handleStartRotateKey = async () => {
-    const target = modal?.kind === "rotateKey" ? modal : null;
-    const fingerprint = target?.fingerprint ?? account?.application_key_fingerprint;
-    if (!account || !fingerprint) return;
+    if (modal?.kind !== "rotateKey") return;
+    const { fingerprint, revision: rev } = modal;
     const changeId =
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
         : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    const rev = target?.revision ?? base?.revision ?? account.revision;
     const updated = await runKeyAction("rotate", rev, "更换密钥失败", () =>
       result(api.regenerateAlipayAccountApplicationKey({
         path: { accountId: account.id },
@@ -398,7 +409,7 @@ function AccountEditor({ accountId }: { accountId: string }) {
       })),
     );
     if (!updated) return;
-    if (accountId === updated.id) closeModal("rotateKey");
+    closeModal("rotateKey");
     toast.add({
       title: updated.pending_application_key ? "已生成待启用新密钥" : "已更换应用密钥对",
       description: updated.pending_application_key
@@ -409,76 +420,48 @@ function AccountEditor({ accountId }: { accountId: string }) {
   };
 
   const handleDiscardPending = async () => {
-    if (!account?.pending_application_key) return;
-    const rev = base?.revision ?? account.revision;
+    if (!account.pending_application_key) return;
     const changeId = account.pending_application_key.change_id;
-    const updated = await runKeyAction("discard", rev, "放弃失败", () =>
+    const updated = await runKeyAction("discard", revision, "放弃失败", () =>
       result(api.discardAlipayAccountApplicationKey({
         path: { accountId: account.id },
-        body: { revision: rev, change_id: changeId },
+        body: { revision, change_id: changeId },
       })),
     );
     if (updated) toast.add({ title: "已放弃待启用密钥变更", type: "success" });
   };
 
   const handleActivatePending = async () => {
-    const target = modal?.kind === "activateKey" ? modal : null;
-    const changeId = target?.changeId ?? account?.pending_application_key?.change_id;
-    if (!account || !changeId || !activatePubKey.trim()) return;
-    const rev = target?.revision ?? base?.revision ?? account.revision;
+    if (!activation?.publicKey.trim()) return;
+    const { changeId, revision: rev, publicKey } = activation;
     const updated = await runKeyAction("activate", rev, "验证启用失败", () =>
       result(api.activateAlipayAccountApplicationKey({
         path: { accountId: account.id },
-        body: { revision: rev, change_id: changeId, platform_public_key: activatePubKey.trim() },
+        body: { revision: rev, change_id: changeId, platform_public_key: publicKey.trim() },
       })),
     );
     if (!updated) return;
-    if (accountId === updated.id) {
-      const platform_public_key = updated.platform_public_key ?? "";
-      setForm((prev) => ({ ...prev, platform_public_key, private_key: "" }));
-      setBase((prev) => prev && { ...prev, platform_public_key, application_public_key: updated.application_public_key });
-      closeActivateModal();
-    }
+    closeModal("activateKey");
     toast.add({ title: "新应用密钥验证通过并已启用", type: "success" });
   };
 
   const handleDelete = async () => {
-    if (!account) return;
-    const revision = modal?.kind === "delete" ? modal.revision : base?.revision ?? account.revision;
+    if (modal?.kind !== "delete") return;
     setDeleting(true);
     try {
-      await result(api.deleteAlipayAccount({ path: { accountId: account.id }, body: { revision } }));
-      const deletedId = account.id;
-      toast.add({ title: `已删除账号「${account.name}」`, type: "success" });
-      allowNextNavigation();
-      void navigate("/accounts", { replace: true });
-      queryClient.removeQueries({ queryKey: ["alipay-account", deletedId] });
+      await result(api.deleteAlipayAccount({ path: { accountId: account.id }, body: { revision: modal.revision } }));
+      if (surface.current) {
+        toast.add({ title: `已删除账号「${account.name}」`, type: "success" });
+        allowNextNavigation();
+        void navigate("/accounts", { replace: true });
+      }
+      queryClient.removeQueries({ queryKey: ["alipay-account", account.id] });
       void invalidateAccountQueries();
     } catch (err) {
       toastActionError("删除失败", err);
-    } finally {
       setDeleting(false);
     }
   };
-
-  if (query.isPending) {
-    return (
-      <PageShell width="md">
-        <Skeleton className="h-12 w-56 rounded-lg" />
-        <Skeleton className="h-52 w-full rounded-lg" />
-        <Skeleton className="h-52 w-full rounded-lg" />
-      </PageShell>
-    );
-  }
-
-  if (query.error || !account) {
-    return (
-      <PageShell width="md">
-        {renderMobileBack()}
-        <ErrorState error={query.error} onRetry={() => void query.refetch()} />
-      </PageShell>
-    );
-  }
 
   const pendingKey = account.pending_application_key;
   const isLegacySandbox = account.environment === "SANDBOX";
@@ -533,7 +516,8 @@ function AccountEditor({ accountId }: { accountId: string }) {
 
   return (
     <PageShell width="md">
-      <div data-private-surface="" className="flex flex-col gap-6">
+      <div ref={surface} data-private-surface="" className="flex flex-col gap-6">
+        {query.error && <ErrorState title="刷新失败" error={query.error} onRetry={() => void query.refetch()} />}
         <DetailPageHeader
           backTo="/accounts"
           backLabel="返回收款账号"
@@ -723,7 +707,7 @@ function AccountEditor({ accountId }: { accountId: string }) {
                         size="xs"
                         className="text-muted-foreground hover:text-foreground"
                         disabled={inputDisabled}
-                        onClick={() => updateField("code_payload", "", false)}
+                        onClick={() => updateField("code_payload", "")}
                       >
                         清空
                       </Button>
@@ -811,7 +795,7 @@ function AccountEditor({ accountId }: { accountId: string }) {
                         if (account.application_public_key && account.application_key_fingerprint) {
                           setModal({
                             kind: "rotateKey",
-                            revision: base?.revision ?? account.revision,
+                            revision,
                             fingerprint: account.application_key_fingerprint,
                           });
                         } else {
@@ -854,11 +838,11 @@ function AccountEditor({ accountId }: { accountId: string }) {
                         size="sm"
                         disabled={mutationBusy}
                         onClick={() => {
-                          setActivatePubKey("");
                           setModal({
                             kind: "activateKey",
-                            revision: base?.revision ?? account.revision,
+                            revision,
                             changeId: pendingKey.change_id,
+                            publicKey: "",
                           });
                         }}
                       >
@@ -996,7 +980,7 @@ function AccountEditor({ accountId }: { accountId: string }) {
                   variant="destructive"
                   size="sm"
                   disabled={!account.deletable || mutationBusy}
-                  onClick={() => setModal({ kind: "delete", revision: base?.revision ?? account.revision })}
+                  onClick={() => setModal({ kind: "delete", revision })}
                 >
                   <Trash2Icon data-icon="inline-start" aria-hidden="true" />
                   删除收款账号
@@ -1006,15 +990,15 @@ function AccountEditor({ accountId }: { accountId: string }) {
           )}
         </div>
 
-        {renderMobileBack("border-t border-border/75 pt-4")}
+        <AccountBack className="border-t border-border/75 pt-4" />
 
         <DirtyBar
-          dirty={isDirty && !demoReadOnly}
+          dirty={editor.dirty && !demoReadOnly}
           saving={saving}
           disabled={Boolean(qrValidationError) || keyBusy || deleting}
           message="账号配置有未保存的更改"
           onSave={() => void handleSave()}
-          onReset={() => syncFromAccount(account)}
+          onReset={resetForm}
         />
 
         <Dialog
@@ -1036,8 +1020,8 @@ function AccountEditor({ accountId }: { accountId: string }) {
         </Dialog>
 
         <Dialog
-          open={modal?.kind === "activateKey"}
-          onOpenChange={(open) => !keyBusy && !open && closeActivateModal()}
+          open={!!activation}
+          onOpenChange={(open) => !keyBusy && !open && closeModal("activateKey")}
         >
           <DialogContent data-private-surface="" className="sm:max-w-lg">
             <DialogHeader className="min-w-0 pr-8">
@@ -1051,20 +1035,20 @@ function AccountEditor({ accountId }: { accountId: string }) {
               <Textarea
                 id="act-pub"
                 rows={4}
-                value={activatePubKey}
+                value={activation?.publicKey ?? ""}
                 disabled={keyBusy}
-                onChange={(e) => setActivatePubKey(e.target.value)}
+                onChange={(e) => activation && setModal({ ...activation, publicKey: e.target.value })}
                 placeholder="粘贴支付宝返回的新支付宝公钥…"
                 className="font-mono text-xs"
               />
             </Field>
             <DialogFooter>
-              <Button type="button" variant="outline" disabled={keyBusy} onClick={closeActivateModal}>
+              <Button type="button" variant="outline" disabled={keyBusy} onClick={() => closeModal("activateKey")}>
                 取消
               </Button>
               <Button
                 type="button"
-                disabled={keyBusy || !activatePubKey.trim()}
+                disabled={keyBusy || !activation?.publicKey.trim()}
                 onClick={() => void handleActivatePending()}
               >
                 <ButtonBusyContent pending={keyAction === "activate"}>验证并启用</ButtonBusyContent>

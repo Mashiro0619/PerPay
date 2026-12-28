@@ -1000,6 +1000,21 @@ describe("pre-release audit UI regressions", () => {
     const body = update.mock.calls[0]![0].body;
     expect(body).toMatchObject({ name: "新账号名-draft", revision: 2 });
     expect(body).not.toHaveProperty("private_key");
+
+    const name = screen.getByLabelText("备注名称");
+    await user.clear(name);
+    await user.type(name, "新账号名");
+    expect(await screen.findByDisplayValue("又一次修改")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /保存更改/ })).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(keyLabel), "second-draft");
+    vi.mocked(api.getAlipayAccount).mockRejectedValueOnce(new ApiError(new Response(null, { status: 403 }), {}));
+    const queryKey = ["alipay-account", "acc_sync_1"];
+    await act(async () => { await appQueryClient.refetchQueries({ queryKey }); });
+    await waitFor(() => expect(screen.queryByLabelText(keyLabel)).not.toBeInTheDocument());
+    act(() => { appQueryClient.setQueryData(queryKey, { data: makeAccount(5, "恢复访问") }); });
+    expect(await screen.findByLabelText(keyLabel)).toHaveValue("");
+    expect(screen.getByLabelText("备注名称")).toHaveValue("恢复访问");
   });
 
   it("updates selected target site in TestPaymentForm when defaultSiteId prop changes while mounted", async () => {
