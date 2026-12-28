@@ -7,10 +7,16 @@ import type { PublicCheckoutDisplay } from "../../src/shared/checkout-display";
 
 const epoch = Date.UTC(2026, 10, 23, 10, 0, 0);
 
-function makeOrder(
-  overrides: Partial<CheckoutViewOrder> = {},
-  displayOverrides: Partial<PublicCheckoutDisplay> = {},
-): CheckoutViewOrder {
+const apiUrl = "/api/public/v1/checkouts/pct1_custom";
+
+type DisplayOrder =
+  | { state?: "open"; requested?: number; payable?: number }
+  | { state: "confirmed" | "disputed" | "closed" | "expired" };
+
+const iso = (offset: number) => new Date(epoch + offset).toISOString();
+
+function makeOrder(display: Partial<PublicCheckoutDisplay> = {}, order: DisplayOrder = {}): CheckoutViewOrder {
+  const open = order.state === undefined || order.state === "open";
   return {
     display: {
       name: "星河商城",
@@ -29,40 +35,50 @@ function makeOrder(
       expired_detail: null,
       disputed_detail: null,
       closed_detail: null,
-      ...displayOverrides,
+      ...display,
     },
     merchant_order_no: "ORD_CUSTOM_1001",
     product_name: "专业版会员年卡",
     currency: "CNY",
-    requested_amount_cents: 1900,
+    requested_amount_cents: open ? order.requested ?? 1900 : 1900,
     return_url: "https://shop.example.com/return",
-    payment_instructions: {
-      payable_amount_cents: 1901,
+    payment_instructions: open ? {
+      payable_amount_cents: order.payable ?? 1901,
       currency: "CNY",
       collection_code_payload: "https://qr.alipay.com/fkx123456",
-    },
-    checkout: {
-      status: "OPEN",
-      expires_at: new Date(epoch + 600_000).toISOString(),
-      closed_at: null,
-    },
-    payment: { status: "UNPAID", basis: "NONE", received_amount_cents: null },
+    } : null,
+    checkout: open
+      ? { status: "OPEN", expires_at: iso(600_000), closed_at: null }
+      : order.state === "expired"
+        ? { status: "EXPIRED", expires_at: iso(-1000), closed_at: iso(-1000) }
+        : { status: "CLOSED", expires_at: iso(1000), closed_at: iso(0) },
+    payment: order.state === "confirmed"
+      ? { status: "CONFIRMED", basis: "INFERRED", received_amount_cents: 1901 }
+      : order.state === "disputed"
+        ? { status: "DISPUTED", basis: "MANUAL", received_amount_cents: 1901 }
+        : { status: "UNPAID", basis: "NONE", received_amount_cents: null },
     refund: { status: "NONE" },
-    ...overrides,
   };
 }
 
-function makeInitial(order: CheckoutViewOrder | null, extra: Partial<CheckoutInitial> = {}): CheckoutInitial {
-  return {
+function checkout(
+  display: Partial<PublicCheckoutDisplay> | null = {},
+  options: DisplayOrder & { initial?: Partial<CheckoutInitial> } = {},
+) {
+  const order = display && makeOrder(display, options);
+  const initial: CheckoutInitial = {
     serverTime: epoch,
-    apiUrl: order ? "/api/public/v1/checkouts/pct1_custom" : "",
-    qrUrl: order ? "/api/public/v1/checkouts/pct1_custom/qr.svg" : "",
+    apiUrl: order ? apiUrl : "",
+    qrUrl: order ? apiUrl + "/qr.svg" : "",
     qrAvailable: Boolean(order?.payment_instructions),
     alipayLaunchAvailable: Boolean(order?.payment_instructions),
     initialError: order ? null : { status: 404, code: "checkout_not_found", message: "not found", retryAfterSeconds: null },
     checkout: order,
-    ...extra,
+    ...(display?.banner_version ? { assetBaseUrl: apiUrl + "/assets" } : {}),
+    ...(display?.logo_version ? { logoBaseUrl: apiUrl + "/logo.png" } : {}),
+    ...options.initial,
   };
+  return <CheckoutApp initial={initial} />;
 }
 
 beforeEach(() => {
@@ -84,8 +100,7 @@ describe("admin-customizable checkout display and copy", () => {
   it.each([[true, true], [true, false], [false, true], [false, false]])(
     "keeps exactly one cashier timer with brand=%s and order number=%s",
     (show_brand, show_merchant_order_no) => {
-      const order = makeOrder({}, { desktop_layout: "cashier", show_brand, show_merchant_order_no });
-      const { container } = render(<CheckoutApp initial={makeInitial(order)} />);
+      const { container } = render(checkout({ desktop_layout: "cashier", show_brand, show_merchant_order_no }));
       const timers = container.querySelectorAll("[data-countdown]");
       expect(timers).toHaveLength(1);
       expect(timers[0]!.closest(show_brand ? ".checkout-cashier-ribbon" : ".checkout-pay-header")).not.toBeNull();
@@ -94,19 +109,15 @@ describe("admin-customizable checkout display and copy", () => {
   );
 
   it("keeps required payment facts even if legacy settings turn them off", () => {
-    const order = makeOrder(
-      {},
-      {
-        show_brand: false,
-        show_product_name: false,
-        show_merchant_order_no: false,
-        show_countdown: false,
-        show_amount_adjustment: false,
-        show_alipay_launch: false,
-        show_theme_toggle: false,
-      },
-    );
-    const { container, unmount } = render(<CheckoutApp initial={makeInitial(order)} />);
+    const { container, unmount } = render(checkout({
+      show_brand: false,
+      show_product_name: false,
+      show_merchant_order_no: false,
+      show_countdown: false,
+      show_amount_adjustment: false,
+      show_alipay_launch: false,
+      show_theme_toggle: false,
+    }));
     expect(container.querySelector("header")).toBeNull();
     expect(container.querySelector(".checkout-brand")).toBeNull();
     expect(document.title).toContain("星河商城");
@@ -128,13 +139,11 @@ describe("admin-customizable checkout display and copy", () => {
     unmount();
 
     // Hiding only the brand keeps the right header controls right-aligned with ml-auto and places status in payment header.
-    const brandHiddenOnly = render(
-      <CheckoutApp
-        initial={makeInitial(
-          makeOrder({}, { show_brand: false, show_countdown: true, show_theme_toggle: true }),
-        )}
-      />,
-    );
+    const brandHiddenOnly = render(checkout({
+      show_brand: false,
+      show_countdown: true,
+      show_theme_toggle: true,
+    }));
     expect(brandHiddenOnly.container.querySelector(".checkout-brand")).toBeNull();
     expect(
       brandHiddenOnly.container.querySelector(".checkout-theme-control")?.parentElement,
@@ -146,7 +155,7 @@ describe("admin-customizable checkout display and copy", () => {
   });
 
   it("keeps amount breakdown without the redundant inline badge and places anti-error instructions inside the payment column", () => {
-    const { container } = render(<CheckoutApp initial={makeInitial(makeOrder())} />);
+    const { container } = render(checkout());
     expect(container.querySelector("[data-checkout-amount-hint]")).toBeNull();
     expect(container.querySelector("[data-checkout-breakdown]")).toHaveTextContent("金额调整");
     const payment = container.querySelector("[data-checkout-payment]")!;
@@ -157,18 +166,17 @@ describe("admin-customizable checkout display and copy", () => {
   });
 
   it("shows a reduced payable price, signed breakdown and correct custom placeholders", () => {
-    const order = makeOrder({
-      requested_amount_cents: 8000,
-      payment_instructions: { ...makeOrder().payment_instructions!, payable_amount_cents: 7999 },
-    }, { adjustment_hint: "调价 +{offset}，请付 {amount}" });
-    const { container } = render(<CheckoutApp initial={makeInitial(order)} />);
+    const { container } = render(checkout(
+      { adjustment_hint: "调价 +{offset}，请付 {amount}" },
+      { requested: 8000, payable: 7999 },
+    ));
     expect(container.querySelector("[data-checkout-amount]")).toHaveTextContent("¥79.99");
     expect(container.querySelector("[data-checkout-breakdown]")).toHaveTextContent("金额调整-¥0.01");
     expect(container.querySelector("[data-checkout-amount-hint]")).toHaveTextContent("调价 -¥0.01，请付 ¥79.99");
   });
 
   it("supports split, card, and compact desktop checkout layouts", () => {
-    const splitRender = render(<CheckoutApp initial={makeInitial(makeOrder())} />);
+    const splitRender = render(checkout());
     const splitPage = splitRender.container.querySelector("[data-checkout-page]")!;
     expect(splitPage).toHaveAttribute("data-desktop-layout", "split");
     expect(splitPage).toHaveAttribute("data-split-active", "true");
@@ -177,9 +185,7 @@ describe("admin-customizable checkout display and copy", () => {
     expect(splitRender.container.querySelector("[data-checkout-payment]")).toHaveClass("md:col-start-3");
     splitRender.unmount();
 
-    const cardRender = render(
-      <CheckoutApp initial={makeInitial(makeOrder({}, { desktop_layout: "card" }))} />,
-    );
+    const cardRender = render(checkout({ desktop_layout: "card" }));
     const cardPage = cardRender.container.querySelector("[data-checkout-page]")!;
     expect(cardPage).toHaveAttribute("data-desktop-layout", "card");
     expect(cardPage).not.toHaveAttribute("data-split-active");
@@ -188,9 +194,7 @@ describe("admin-customizable checkout display and copy", () => {
     expect(cardRender.container.querySelector("[data-checkout-payment]")).toHaveClass("md:col-start-3");
     cardRender.unmount();
 
-    const compactRender = render(
-      <CheckoutApp initial={makeInitial(makeOrder({}, { desktop_layout: "compact" }))} />,
-    );
+    const compactRender = render(checkout({ desktop_layout: "compact" }));
     const compactPage = compactRender.container.querySelector("[data-checkout-page]")!;
     expect(compactPage).toHaveAttribute("data-desktop-layout", "compact");
     expect(compactPage).not.toHaveAttribute("data-split-active");
@@ -208,16 +212,12 @@ describe("admin-customizable checkout display and copy", () => {
   });
 
   it("renders custom payment instructions, adjustment hint, notice, help label and template tokens", () => {
-    const order = makeOrder(
-      {},
-      {
-        help_label: "联系售后客服",
-        payment_instructions: "请用支付宝严格支付 {amount}，支付后自动发货。",
-        adjustment_hint: "已自动微调 +{offset} 用于区分订单",
-        notice: "如 3 分钟未到账请联系客服微信：demo_support",
-      },
-    );
-    const { container } = render(<CheckoutApp initial={makeInitial(order)} />);
+    const { container } = render(checkout({
+      help_label: "联系售后客服",
+      payment_instructions: "请用支付宝严格支付 {amount}，支付后自动发货。",
+      adjustment_hint: "已自动微调 +{offset} 用于区分订单",
+      notice: "如 3 分钟未到账请联系客服微信：demo_support",
+    }));
     expect(container.querySelector("[data-checkout-payment-instructions]")).toHaveTextContent(
       "请用支付宝严格支付 ¥19.01，支付后自动发货。",
     );
@@ -234,60 +234,39 @@ describe("admin-customizable checkout display and copy", () => {
   });
 
   it("uses custom terminal copy when configured and falls back to built-in copy when null", () => {
-    const expiredCustom = makeOrder(
-      {
-        payment_instructions: null,
-        checkout: { status: "EXPIRED", expires_at: new Date(epoch - 1000).toISOString(), closed_at: new Date(epoch - 1000).toISOString() },
-      },
+    const htmlCustom = renderToString(checkout(
       { expired_detail: "订单已超时，请联系店铺人工核实。" },
-    );
-    const htmlCustom = renderToString(<CheckoutApp initial={makeInitial(expiredCustom)} />);
+      { state: "expired" },
+    ));
     expect(htmlCustom).toContain("订单已超时，请联系店铺人工核实。");
     expect(htmlCustom).not.toContain("如已完成付款，请点击“刷新付款状态”");
 
-    const expiredDefault = makeOrder(
-      {
-        payment_instructions: null,
-        checkout: { status: "EXPIRED", expires_at: new Date(epoch - 1000).toISOString(), closed_at: new Date(epoch - 1000).toISOString() },
-      },
+    const htmlDefault = renderToString(checkout(
       { expired_detail: null },
-    );
-    const htmlDefault = renderToString(<CheckoutApp initial={makeInitial(expiredDefault)} />);
+      { state: "expired" },
+    ));
     expect(htmlDefault).toContain("如已完成付款，请点击“刷新付款状态”；若仍未确认，请联系商家，勿重复付款。");
 
-    const confirmedCustom = makeOrder(
-      {
-        payment_instructions: null,
-        checkout: { status: "CLOSED", expires_at: new Date(epoch + 1000).toISOString(), closed_at: new Date(epoch).toISOString() },
-        payment: { status: "CONFIRMED", basis: "INFERRED", received_amount_cents: 1901 },
-      },
+    const htmlConfirmed = renderToString(checkout(
       { confirmed_detail: "卡密已发送至您的邮箱，请注意查收。" },
-    );
-    const htmlConfirmed = renderToString(<CheckoutApp initial={makeInitial(confirmedCustom)} />);
+      { state: "confirmed" },
+    ));
     expect(htmlConfirmed).toContain("卡密已发送至您的邮箱，请注意查收。");
   });
 
   it("renders global custom 404 detail and escapes hostile markup", () => {
-    const html = renderToString(
-      <CheckoutApp
-        initial={makeInitial(null, {
-          notFoundDetail: "订单已失效 <script>alert(1)</script>，请返回官网重新下单。",
-        })}
-      />,
-    );
+    const html = renderToString(checkout(null, {
+      initial: { notFoundDetail: "订单已失效 <script>alert(1)</script>，请返回官网重新下单。" },
+    }));
     expect(html).toContain("订单已失效 &lt;script&gt;alert(1)&lt;/script&gt;，请返回官网重新下单。");
     expect(html).not.toContain("<script>alert(1)</script>");
   });
 
   it("keeps the default scan instructions while hiding disabled custom copy and terminal details", () => {
-    const unpaidHidden = makeOrder(
-      {},
-      {
-        show_payment_instructions: false,
-        payment_instructions: "不应显示的自定义指引",
-      },
-    );
-    const { container } = render(<CheckoutApp initial={makeInitial(unpaidHidden)} />);
+    const { container } = render(checkout({
+      show_payment_instructions: false,
+      payment_instructions: "不应显示的自定义指引",
+    }));
     expect(container.querySelector("[data-checkout-payment-instructions]")).toHaveTextContent("¥19.01");
     expect(container).not.toHaveTextContent("不应显示的自定义指引");
     expect(container.querySelector("[data-checkout-layout]")).toHaveClass(
@@ -320,68 +299,42 @@ describe("admin-customizable checkout display and copy", () => {
       "md:rounded-none",
     );
 
-    const expiredHidden = makeOrder(
-      {
-        payment_instructions: null,
-        checkout: { status: "EXPIRED", expires_at: new Date(epoch - 1000).toISOString(), closed_at: new Date(epoch - 1000).toISOString() },
-      },
+    const htmlExpired = renderToString(checkout(
       { show_expired_detail: false, expired_detail: "不应显示的过期说明" },
-    );
-    const htmlExpired = renderToString(<CheckoutApp initial={makeInitial(expiredHidden)} />);
+      { state: "expired" },
+    ));
     expect(htmlExpired).not.toContain("data-checkout-terminal-note");
     expect(htmlExpired).not.toContain("如已完成付款，请点击");
 
-    const disputedHidden = makeOrder(
-      {
-        payment_instructions: null,
-        checkout: { status: "CLOSED", expires_at: new Date(epoch + 1000).toISOString(), closed_at: new Date(epoch).toISOString() },
-        payment: { status: "DISPUTED", basis: "MANUAL", received_amount_cents: 1901 },
-      },
+    const htmlDisputed = renderToString(checkout(
       { show_disputed_detail: false, disputed_detail: "不应显示的核实说明" },
-    );
-    const htmlDisputed = renderToString(<CheckoutApp initial={makeInitial(disputedHidden)} />);
+      { state: "disputed" },
+    ));
     expect(htmlDisputed).not.toContain("data-checkout-terminal-note");
     expect(htmlDisputed).not.toContain("请勿重复付款");
 
-    const closedHidden = makeOrder(
-      {
-        payment_instructions: null,
-        checkout: { status: "CLOSED", expires_at: new Date(epoch + 1000).toISOString(), closed_at: new Date(epoch).toISOString() },
-      },
+    const htmlClosed = renderToString(checkout(
       { show_closed_detail: false, closed_detail: "不应显示的关闭说明" },
-    );
-    const htmlClosed = renderToString(<CheckoutApp initial={makeInitial(closedHidden)} />);
+      { state: "closed" },
+    ));
     expect(htmlClosed).not.toContain("data-checkout-terminal-note");
     expect(htmlClosed).not.toContain("该订单已关闭");
   });
 
   it("supports banner, receipt, and split_reverse layouts with surface/card/corner/font/button/QR frame attributes", () => {
-    const bannerRender = render(
-      <CheckoutApp
-        initial={makeInitial(
-          makeOrder(
-            {},
-            {
-              desktop_layout: "banner",
-              surface_style: "gradient",
-              card_style: "glass",
-              corner_style: "soft",
-              font_style: "serif",
-              button_style: "gradient",
-              button_pill: true,
-              qr_frame_style: "standee",
-              qr_center_badge: "logo",
-              logo_version: "abc123def456",
-              banner_version: "ba0123456789",
-            },
-          ),
-          {
-            assetBaseUrl: "/api/public/v1/checkouts/pct1_custom/assets",
-            logoBaseUrl: "/api/public/v1/checkouts/pct1_custom/logo.png",
-          },
-        )}
-      />,
-    );
+    const bannerRender = render(checkout({
+      desktop_layout: "banner",
+      surface_style: "gradient",
+      card_style: "glass",
+      corner_style: "soft",
+      font_style: "serif",
+      button_style: "gradient",
+      button_pill: true,
+      qr_frame_style: "standee",
+      qr_center_badge: "logo",
+      logo_version: "abc123def456",
+      banner_version: "ba0123456789",
+    }));
     const page = bannerRender.container.querySelector("[data-checkout-page]")!;
     expect(page).toHaveAttribute("data-desktop-layout", "banner");
     expect(page).toHaveAttribute("data-surface-style", "gradient");
@@ -400,9 +353,7 @@ describe("admin-customizable checkout display and copy", () => {
     expect(bannerRender.container.querySelector("header .checkout-brand")).toBeNull();
     bannerRender.unmount();
 
-    const receiptRender = render(
-      <CheckoutApp initial={makeInitial(makeOrder({}, { desktop_layout: "receipt" }))} />,
-    );
+    const receiptRender = render(checkout({ desktop_layout: "receipt" }));
     expect(receiptRender.container.querySelector("[data-checkout-page]")).toHaveAttribute(
       "data-desktop-layout",
       "receipt",
@@ -412,11 +363,7 @@ describe("admin-customizable checkout display and copy", () => {
     );
     receiptRender.unmount();
 
-    const reversedRender = render(
-      <CheckoutApp
-        initial={makeInitial(makeOrder({}, { desktop_layout: "split", split_reverse: true }))}
-      />,
-    );
+    const reversedRender = render(checkout({ desktop_layout: "split", split_reverse: true }));
     const reversedPage = reversedRender.container.querySelector("[data-checkout-page]")!;
     expect(reversedPage).toHaveAttribute("data-split-active", "true");
     expect(reversedPage).toHaveAttribute("data-split-reverse", "true");
@@ -424,22 +371,18 @@ describe("admin-customizable checkout display and copy", () => {
   });
 
   it("renders rich blocks (trust badges, highlights, native FAQ, custom headings, footer, confirmed guide, block reordering) and distinct mobile CTA hierarchy", () => {
-    const order = makeOrder(
-      {},
-      {
-        subtitle: "7×24 小时自动发货",
-        pay_heading: "支付宝安全收银",
-        query_button_label: "立即核验到账",
-        footer_text: "由星河商城提供售后服务",
-        notice: "请勿修改转账金额",
-        notice_tone: "warning",
-        trust_badges: ["官方直连", "秒级到账"],
-        highlights: ["全自动发货", "支持 7 天售后"],
-        faq: [{ q: "多久到账？", a: "支付后 5 秒内自动确认。" }],
-        summary_blocks: ["faq", "notice", "highlights", "order_meta", "breakdown", "trust_badges"],
-      },
-    );
-    const { container, unmount } = render(<CheckoutApp initial={makeInitial(order)} />);
+    const { container, unmount } = render(checkout({
+      subtitle: "7×24 小时自动发货",
+      pay_heading: "支付宝安全收银",
+      query_button_label: "立即核验到账",
+      footer_text: "由星河商城提供售后服务",
+      notice: "请勿修改转账金额",
+      notice_tone: "warning",
+      trust_badges: ["官方直连", "秒级到账"],
+      highlights: ["全自动发货", "支持 7 天售后"],
+      faq: [{ q: "多久到账？", a: "支付后 5 秒内自动确认。" }],
+      summary_blocks: ["faq", "notice", "highlights", "order_meta", "breakdown", "trust_badges"],
+    }));
 
     expect(container).toHaveTextContent("7×24 小时自动发货");
     expect(container).toHaveTextContent("支付宝安全收银");
@@ -468,26 +411,14 @@ describe("admin-customizable checkout display and copy", () => {
     unmount();
 
     // Confirmed guide card renders on CONFIRMED orders.
-    const confirmedOrder = makeOrder(
-      {
-        payment_instructions: null,
-        checkout: {
-          status: "CLOSED",
-          expires_at: new Date(epoch + 1000).toISOString(),
-          closed_at: new Date(epoch).toISOString(),
-        },
-        payment: { status: "CONFIRMED", basis: "INFERRED", received_amount_cents: 1901 },
+    const confirmedRender = render(checkout({
+      confirmed_guide: {
+        title: "激活码已发放",
+        body: "请前往会员中心领取卡密。",
+        cta_label: "前往领取",
+        cta_url: "https://shop.example.com/redeem",
       },
-      {
-        confirmed_guide: {
-          title: "激活码已发放",
-          body: "请前往会员中心领取卡密。",
-          cta_label: "前往领取",
-          cta_url: "https://shop.example.com/redeem",
-        },
-      },
-    );
-    const confirmedRender = render(<CheckoutApp initial={makeInitial(confirmedOrder)} />);
+    }, { state: "confirmed" }));
     expect(confirmedRender.container).toHaveTextContent("激活码已发放");
     expect(confirmedRender.container).toHaveTextContent("请前往会员中心领取卡密。");
     expect(screen.getByRole("link", { name: /前往领取/ })).toHaveAttribute(
@@ -499,21 +430,11 @@ describe("admin-customizable checkout display and copy", () => {
 
   it("handles showcase cover, empty-summary brand preservation, inline actions reordering, logo QR overlay with hidden brand, and blob QR recovery", () => {
     // 1. Showcase with banner cover + show_brand=false keeps cover intact without rendering brand header.
-    const showcaseCover = render(
-      <CheckoutApp
-        initial={makeInitial(
-          makeOrder(
-            {},
-            {
-              desktop_layout: "showcase",
-              show_brand: false,
-              banner_version: "c0a123456789",
-            },
-          ),
-          { assetBaseUrl: "/api/public/v1/checkouts/pct1_custom/assets" },
-        )}
-      />,
-    );
+    const showcaseCover = render(checkout({
+      desktop_layout: "showcase",
+      show_brand: false,
+      banner_version: "c0a123456789",
+    }));
     expect(showcaseCover.container.querySelector("[data-checkout-page]")).toHaveAttribute(
       "data-has-showcase-cover",
       "true",
@@ -523,83 +444,45 @@ describe("admin-customizable checkout display and copy", () => {
     showcaseCover.unmount();
 
     // 2. Showcase with all summary panels hidden still preserves topbar brand!
-    const showcaseNoSummary = render(
-      <CheckoutApp
-        initial={makeInitial(
-          makeOrder(
-            { requested_amount_cents: 1901 },
-            {
-              desktop_layout: "showcase",
-              show_brand: true,
-              show_product_name: false,
-              show_merchant_order_no: false,
-              show_amount_adjustment: false,
-            },
-          ),
-        )}
-      />,
-    );
+    const showcaseNoSummary = render(checkout({
+      desktop_layout: "showcase",
+      show_brand: true,
+      show_product_name: false,
+      show_merchant_order_no: false,
+      show_amount_adjustment: false,
+    }, { requested: 1901 }));
     expect(showcaseNoSummary.container.querySelector("[data-checkout-summary]")).toBeNull();
     expect(showcaseNoSummary.container.querySelector("header .checkout-brand")).not.toBeNull();
     showcaseNoSummary.unmount();
 
     // 3. Reordering "actions" above "qr" uses data-checkout-inline-actions instead of CardFooter data-checkout-actions.
-    const inlineActions = render(
-      <CheckoutApp
-        initial={makeInitial(
-          makeOrder(
-            {},
-            {
-              desktop_layout: "showcase",
-              payment_blocks: ["header", "amount", "actions", "qr", "instructions"],
-            },
-          ),
-        )}
-      />,
-    );
+    const inlineActions = render(checkout({
+      desktop_layout: "showcase",
+      payment_blocks: ["header", "amount", "actions", "qr", "instructions"],
+    }));
     const payment = inlineActions.container.querySelector("[data-checkout-payment]")!;
     expect(payment.querySelector('[data-checkout-inline-actions="true"]')).not.toBeNull();
     expect(inlineActions.container.querySelector("[data-checkout-layout] > [data-checkout-actions]")).toBeNull();
     inlineActions.unmount();
 
     // 4. qr_center_badge="logo" with show_brand=false still renders QR center logo overlay.
-    const hiddenBrandLogoQr = render(
-      <CheckoutApp
-        initial={makeInitial(
-          makeOrder(
-            {},
-            {
-              show_brand: false,
-              qr_center_badge: "logo",
-              logo_version: "a0b123456789",
-            },
-          ),
-          { logoBaseUrl: "/api/public/v1/checkouts/pct1_custom/logo.png" },
-        )}
-      />,
-    );
+    const hiddenBrandLogoQr = render(checkout({
+      show_brand: false,
+      qr_center_badge: "logo",
+      logo_version: "a0b123456789",
+    }));
     expect(hiddenBrandLogoQr.container.querySelector(".checkout-qr-logo-badge")).not.toBeNull();
     hiddenBrandLogoQr.unmount();
 
     // 5. Blob QR URL recovers automatically when initial.qrUrl changes without appending ?retry=.
-    const initialBlob = makeInitial(makeOrder(), {
-      previewMode: true,
-      qrUrl: "blob:http://127.0.0.1:6193/first-qr",
-    });
-    const { container, rerender, unmount } = render(<CheckoutApp initial={initialBlob} />);
+    const preview = (qrUrl: string) => checkout({}, { initial: { previewMode: true, qrUrl } });
+    const { container, rerender, unmount } = render(preview("blob:http://127.0.0.1:6193/first-qr"));
     const qrImg = container.querySelector("[data-qr-image]") as HTMLImageElement;
     expect(qrImg).not.toBeNull();
     fireEvent.error(qrImg);
     expect(container.querySelector("[data-qr-image]")).toBeNull();
 
-    rerender(
-      <CheckoutApp
-        initial={makeInitial(makeOrder(), {
-          previewMode: true,
-          qrUrl: "blob:http://127.0.0.1:6193/second-qr",
-        })}
-      />,
-    );
+    rerender(preview("blob:http://127.0.0.1:6193/second-qr"));
     const recoveredImg = container.querySelector("[data-qr-image]") as HTMLImageElement;
     expect(recoveredImg).not.toBeNull();
     expect(recoveredImg.getAttribute("src")).toBe("blob:http://127.0.0.1:6193/second-qr");
