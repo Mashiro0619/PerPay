@@ -86,7 +86,6 @@ import {
 } from "@/lib/site-api";
 import { apiSiteBodyScope, serializeMultiSiteParam } from "@/lib/site-filter";
 
-type WorkItemVisibility = "ACTIVE" | "IGNORED";
 type WorkItemSortKey = "priority" | "actionable_at" | "created_at";
 
 const TONE_DOT_CLS: Record<"danger" | "warning" | "muted", string> = {
@@ -107,25 +106,6 @@ const SORT_ITEMS: ReadonlyArray<{ value: WorkItemSortKey; label: string }> = [
   { value: "actionable_at", label: "按触发时间" },
   { value: "created_at", label: "按创建时间" },
 ];
-
-function parseTypeFilter(raw: string | null): AdminWorkItemTypeFilter {
-  if (
-    raw === "FINANCIAL_EXCEPTION" ||
-    raw === "LEDGER_CONFLICT" ||
-    raw === "NOTIFICATION_FAILURE"
-  ) {
-    return raw;
-  }
-  return "ALL";
-}
-
-function parseVisibility(raw: string | null): WorkItemVisibility {
-  return raw === "IGNORED" ? "IGNORED" : "ACTIVE";
-}
-
-function parseSort(raw: string | null): WorkItemSortKey {
-  return raw === "actionable_at" || raw === "created_at" ? raw : "priority";
-}
 
 function itemKey(item: Pick<AdminWorkItem, "type" | "resource_id">): string {
   return `${item.type}:${item.resource_id}`;
@@ -236,13 +216,12 @@ export function WorkItemsPage() {
   const { demoReadOnly } = useAuth();
   const { siteId, siteName, workItemsSummary, status } = useWorkspace();
   const getOpKey = useOperationKey();
-  const restoreKeys = useRef(new Map<string, { ignoredAt: string | null; id: string }>());
 
-  const visibility = parseVisibility(searchParams.get("visibility"));
-  const typeFilter = parseTypeFilter(searchParams.get("type"));
+  const visibility = searchParams.get("visibility") === "IGNORED" ? "IGNORED" : "ACTIVE";
+  const typeFilter = TYPE_TABS.find(tab => tab.value === searchParams.get("type"))?.value ?? "ALL";
   const { values: siteFilters, queryParam: siteFilterParam, options: siteOptions } = useSiteFilter(searchParams);
   const q = searchParams.get("q") ?? "";
-  const sortBy = parseSort(searchParams.get("sort"));
+  const sortBy = SORT_ITEMS.find(item => item.value === searchParams.get("sort"))?.value ?? "priority";
 
   const isSiteScoped = Boolean(siteId) || siteFilters.length > 0;
   const effectiveTypeFilter: AdminWorkItemTypeFilter =
@@ -391,19 +370,18 @@ export function WorkItemsPage() {
     }
   }, [ready, relatedOpen, isDesktopSplit, mobileSheetKey, currentKey, resolvedKey, activeIndex]);
 
-  function stepSplit(index: number) {
+  function selectAt(index: number, source: "row" | "step" = "step") {
     const entry = queue[index];
     if (isPlaceholder || !entry) return;
-    shouldScrollActiveRef.current = true;
-    lastSplitIndexRef.current = index;
-    setSplitKey(entry.key);
-  }
-
-  function stepMobile(index: number) {
-    const entry = queue[index];
-    if (isPlaceholder || !entry) return;
-    lastMobileIndexRef.current = index;
-    setMobileSheetKey(entry.key);
+    if (source === "row") cancelPendingSearch();
+    if (isDesktopSplit && (!mobileSheetKey || source === "row")) {
+      if (source === "step") shouldScrollActiveRef.current = true;
+      lastSplitIndexRef.current = index;
+      setSplitKey(entry.key);
+    } else {
+      lastMobileIndexRef.current = index;
+      setMobileSheetKey(entry.key);
+    }
   }
 
   // Reset right inspector scroll & scroll active row into view on keyboard step or auto-advance.
@@ -470,69 +448,52 @@ export function WorkItemsPage() {
     }
   };
 
-  const handleIgnore = (item?: AdminWorkItem) => {
-    const targets = item ? [item] : selectedRows;
-    if (targets.length === 0) return;
-    const key = item ? itemKey(item) : "batch-selected";
-    return runAction(key, item ? "忽略失败" : "批量忽略失败", async () => {
-      const items = targets.map(({ type, resource_id }) => ({ type, resource_id }))
-        .sort((a, b) => itemKey(a).localeCompare(itemKey(b)));
-      const opId = getOpKey({
-        kind: item ? "ignore-single" : "ignore-selected",
-        siteId: siteId ?? null,
-        siteFilter: !siteId ? (siteFilterParam ?? null) : null,
-        ...(item ? { type: item.type, id: item.resource_id } : { items }),
-      });
-      const { data } = await ignoreSelectedWorkItems(siteId, {
-        operation_id: opId,
-        ...(!siteId ? apiSiteBodyScope(siteFilters) : {}),
-        items,
-      });
+  function handleIgnore(target: AdminWorkItem | "selected" | "all") {
+    const item = typeof target === "string" ? null : target;
+    const all = target === "all";
+    if (target === "selected" && !selectedRows.length) return;
+    const key = item ? itemKey(item) : all ? "batch-all" : "batch-selected";
+    return runAction(key, target === "selected" ? "批量忽略失败" : "忽略失败", async () => {
+      const scope = siteId ? {} : apiSiteBodyScope(siteFilters);
+      const request = all
+        ? { type: effectiveTypeFilter, ...scope, ...(q.trim() ? { q: q.trim() } : {}) }
+        : {
+            ...scope,
+            items: (item ? [item] : selectedRows)
+              .map(({ type, resource_id }) => ({ type, resource_id }))
+              .sort((a, b) => itemKey(a).localeCompare(itemKey(b))),
+          };
+      const operation_id = getOpKey({ kind: "ignore", siteId, key, request });
+      const { data } = "items" in request
+        ? await ignoreSelectedWorkItems(siteId, { operation_id, ...request })
+        : await ignoreAllWorkItems(siteId, { operation_id, ...request });
       toast.add({
-        title: item ? "已忽略并切到下一条" : `已忽略 ${data.ignored_count} 条事项`,
+        title: item ? "已忽略并切到下一条" : `已忽略 ${data.ignored_count} 条${all ? "提醒" : "事项"}`,
         type: "success",
       });
       getOpKey.reset();
+      if (all) setIgnoreAllOpen(false);
       if (!item) setSelected(new Set());
       await refreshOperationalData();
     });
-  };
+  }
 
-  const handleIgnoreAll = () =>
-    runAction("batch-all", "忽略失败", async () => {
-      const opId = getOpKey({
-        kind: "ignore-all",
-        siteId: siteId ?? null,
-        typeFilter: effectiveTypeFilter,
-        siteFilter: !siteId ? (siteFilterParam ?? null) : null,
-        q: q.trim(),
-      });
-      const res = await ignoreAllWorkItems(siteId, {
-        operation_id: opId,
-        type: effectiveTypeFilter,
-        ...(!siteId ? apiSiteBodyScope(siteFilters) : {}),
-        ...(q.trim() ? { q: q.trim() } : {}),
-      });
-      toast.add({ title: `已忽略 ${res.data.ignored_count} 条提醒`, type: "success" });
-      getOpKey.reset();
-      setIgnoreAllOpen(false);
-      setSelected(new Set());
-      await refreshOperationalData();
-    });
+  // Keep each failed batch member retryable independently until its reminder changes.
+  async function restore(item: AdminWorkItem, batch: boolean) {
+    const key = itemKey(item);
+    const operationId = batch
+      ? getOpKey(item.ignored_at, key)
+      : getOpKey({ kind: "restore", siteId, key });
+    const { data } = await restoreWorkItem(siteId, item.type, item.resource_id, operationId);
+    getOpKey.reset(key);
+    return data.restored;
+  }
 
   const handleRestoreSelected = () => {
     const targets = selectedRows.filter((r) => !r.ended);
     if (!targets.length) return;
     return runAction("batch-restore", "批量恢复失败", async () => {
-      const settled = await settleBatch(targets, async (item) => {
-        const key = itemKey(item);
-        const previous = restoreKeys.current.get(key);
-        const opId = previous && previous.ignoredAt === item.ignored_at ? previous.id : crypto.randomUUID();
-        restoreKeys.current.set(key, { ignoredAt: item.ignored_at, id: opId });
-        const { data } = await restoreWorkItem(siteId, item.type, item.resource_id, opId);
-        restoreKeys.current.delete(key);
-        return data.restored;
-      });
+      const settled = await settleBatch(targets, (item) => restore(item, true));
       if (!settled) return;
       const completed = new Set<string>();
       let restored = 0;
@@ -561,15 +522,8 @@ export function WorkItemsPage() {
 
   const handleRestore = (item: AdminWorkItem) =>
     runAction(itemKey(item), "恢复失败", async () => {
-      const opId = getOpKey({
-        kind: "restore",
-        siteId: siteId ?? null,
-        type: item.type,
-        id: item.resource_id,
-      });
-      const { data } = await restoreWorkItem(siteId, item.type, item.resource_id, opId);
-      restoreKeys.current.delete(itemKey(item));
-      toast.add(data.restored ? { title: "已恢复提醒", type: "success" } : { title: "提醒已在待处理中", type: "info" });
+      const restored = await restore(item, false);
+      toast.add(restored ? { title: "已恢复提醒", type: "success" } : { title: "提醒已在待处理中", type: "info" });
       getOpKey.reset();
       await refreshOperationalData();
     });
@@ -584,11 +538,11 @@ export function WorkItemsPage() {
     if (key === "j" || (event.key === "ArrowDown" && !inInspector)) {
       if (activeIndex >= rows.length - 1) return;
       event.preventDefault();
-      stepSplit(activeIndex + 1);
+      selectAt(activeIndex + 1);
     } else if (key === "k" || (event.key === "ArrowUp" && !inInspector)) {
       if (activeIndex <= 0) return;
       event.preventDefault();
-      stepSplit(activeIndex - 1);
+      selectAt(activeIndex - 1);
     } else if (key === "x" && split.enabled) {
       event.preventDefault();
       toggleOne(split.key);
@@ -606,38 +560,16 @@ export function WorkItemsPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const renderDetailContent = (item: AdminWorkItem) => {
-    if (item.type === "FINANCIAL_EXCEPTION") {
-      return (
-        <ExceptionDetailView
-          key={item.resource_id}
-          exceptionId={item.resource_id}
-          siteId={siteId}
-          mode="sheet"
-          hideReminderAction
-        />
-      );
+  function renderDetailContent({ type, resource_id: id }: AdminWorkItem) {
+    const props = { mode: "sheet" as const, hideReminderAction: true };
+    if (type === "FINANCIAL_EXCEPTION") {
+      return <ExceptionDetailView key={id} exceptionId={id} siteId={siteId} {...props} />;
     }
-    if (item.type === "LEDGER_CONFLICT") {
-      return (
-        <ConflictDetailView
-          key={item.resource_id}
-          conflictId={item.resource_id}
-          mode="sheet"
-          hideReminderAction
-        />
-      );
+    if (type === "LEDGER_CONFLICT") {
+      return <ConflictDetailView key={id} conflictId={id} {...props} />;
     }
-    return (
-      <NotificationDetailView
-        key={item.resource_id}
-        deliveryId={item.resource_id}
-        siteId={siteId}
-        mode="sheet"
-        hideReminderAction
-      />
-    );
-  };
+    return <NotificationDetailView key={id} deliveryId={id} siteId={siteId} {...props} />;
+  }
 
   const ignoreAllScopeParts = [
     siteId
@@ -769,14 +701,7 @@ export function WorkItemsPage() {
             variant="ghost"
             disabled={isPlaceholder}
             aria-current={current ? "true" : undefined}
-            onClick={() => {
-              if (isPlaceholder) return;
-              cancelPendingSearch();
-              if (isDesktopSplit) {
-                lastSplitIndexRef.current = index;
-                setSplitKey(key);
-              } else stepMobile(index);
-            }}
+            onClick={() => selectAt(index, "row")}
             className={cn(
               isDesktopSplit
                 ? "flex h-auto min-w-0 flex-1 flex-col items-stretch justify-start gap-0.5 rounded-none border-0 py-2.5 pr-3 text-left font-normal whitespace-normal hover:bg-transparent focus-visible:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -1226,7 +1151,7 @@ export function WorkItemsPage() {
                                   size="icon-xs"
                                   aria-label={label}
                                   disabled={isPlaceholder || !rows[index]}
-                                  onClick={() => stepSplit(index)}
+                                  onClick={() => selectAt(index)}
                                 />
                               }
                             >
@@ -1348,7 +1273,7 @@ export function WorkItemsPage() {
           type="button"
           size="sm"
           disabled={busy || isPlaceholder || selectedRows.length === 0}
-          onClick={() => void (ignoring ? handleIgnore() : handleRestoreSelected())}
+          onClick={() => void (ignoring ? handleIgnore("selected") : handleRestoreSelected())}
         >
           <ActionIcon data-icon="inline-start" aria-hidden="true" />
           {ignoring ? "忽略已选" : "恢复已选"}
@@ -1363,7 +1288,7 @@ export function WorkItemsPage() {
         confirmLabel="确认全部忽略"
         destructive
         pending={busyKey === "batch-all"}
-        onConfirm={handleIgnoreAll}
+        onConfirm={() => handleIgnore("all")}
       />
 
       {/* Mobile item or a related record opened from the desktop inspector */}
@@ -1380,8 +1305,8 @@ export function WorkItemsPage() {
         fullPageState={{ from: "work-items" }}
         hasPrev={!!mobile && !isPlaceholder && activeIndex > 0}
         hasNext={!!mobile && !isPlaceholder && activeIndex < rows.length - 1}
-        onPrev={() => stepMobile(activeIndex - 1)}
-        onNext={() => mobile && stepMobile(activeIndex + 1)}
+        onPrev={() => selectAt(activeIndex - 1)}
+        onNext={() => mobile && selectAt(activeIndex + 1)}
         footer={
           !demoReadOnly && mobile && !mobile.row.ended ? (
             <Button
