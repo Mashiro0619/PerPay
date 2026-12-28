@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { createPortal } from "react-dom";
 import { RotateCcwIcon, SaveIcon } from "lucide-react";
 import { cn } from "cn";
@@ -39,74 +39,52 @@ export function DirtyBar({
   onBlockedSave?: () => void;
   onReset: () => void;
 }) {
-  const onSaveRef = useRef(onSave);
-  onSaveRef.current = onSave;
-  const onBlockedSaveRef = useRef(onBlockedSave);
-  onBlockedSaveRef.current = onBlockedSave;
-  useRegisterDraft(dirty, { message, allowPathname, customLeavePrompt });
-
-  const [rendered, setRendered] = useState(dirty);
-  if (dirty && !rendered) {
+  useRegisterDraft(dirty, { message, allowPathname, customLeavePrompt, saving });
+  const visible = dirty && !headless;
+  const [rendered, setRendered] = useState(visible);
+  if (visible && !rendered) {
     setRendered(true);
   }
   useEffect(() => {
-    if (dirty || !rendered) return;
+    if (visible || !rendered) return;
     const timer = window.setTimeout(() => setRendered(false), 160);
     return () => window.clearTimeout(timer);
-  }, [dirty, rendered]);
+  }, [visible, rendered]);
 
   useEffect(() => {
-    if (!dirty || headless) return;
+    if (!visible) return;
     const root = document.documentElement;
     activeDirtyBarCount += 1;
     root.dataset.dirtyBar = "true";
     return () => {
-      activeDirtyBarCount = Math.max(0, activeDirtyBarCount - 1);
+      activeDirtyBarCount -= 1;
       if (activeDirtyBarCount === 0) {
         delete root.dataset.dirtyBar;
       }
     };
-  }, [dirty, headless]);
+  }, [visible]);
 
-  useEffect(() => {
-    if (!dirty) return;
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [dirty]);
+  const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (
+      event.defaultPrevented || event.isComposing || event.shiftKey || event.altKey ||
+      !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s"
+    ) return;
+    if (document.querySelector(
+      '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]',
+    )) return;
 
+    event.preventDefault();
+    if (saving || event.repeat) return;
+    if (disabled) onBlockedSave?.();
+    else onSave();
+  });
+
+  const active = dirty || saving;
   useEffect(() => {
-    if (!dirty || saving) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        !event.isComposing &&
-        event.key.toLowerCase() === "s"
-      ) {
-        // Skip if a modal dialog or slide-over sheet is currently capturing focus.
-        if (
-          document.querySelector(
-            '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]',
-          )
-        ) {
-          return;
-        }
-        event.preventDefault();
-        if (disabled) {
-          onBlockedSaveRef.current?.();
-          return;
-        }
-        onSaveRef.current();
-      }
-    };
+    if (!active) return;
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dirty, saving, disabled]);
+  }, [active]);
 
   if (headless || !rendered || typeof document === "undefined") return null;
 

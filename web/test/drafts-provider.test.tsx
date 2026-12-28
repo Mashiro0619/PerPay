@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { createMemoryRouter, Link, Outlet, RouterProvider, useNavigate } from "react-router";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { DirtyBar } from "../src/components/dirty-bar";
 import { DraftProvider, useDraftNavigation, useRegisterDraft } from "../src/context/drafts";
 
 function DirtyForm({
@@ -17,6 +18,28 @@ function DirtyForm({
 }
 
 describe("DraftProvider", () => {
+  it("protects drafts without a save bar on reload and releases them when clean", () => {
+    const { rerender } = render(<DirtyForm dirty />);
+    expect(fireEvent(window, new Event("beforeunload", { cancelable: true }))).toBe(false);
+    rerender(<DirtyForm dirty={false} />);
+    expect(fireEvent(window, new Event("beforeunload", { cancelable: true }))).toBe(true);
+  });
+
+  it("consumes repeated save shortcuts and keeps reload protection until saving completes", () => {
+    const onSave = vi.fn();
+    const props = { headless: true, dirty: true, onSave, onReset: vi.fn() };
+    const { rerender, unmount } = render(<DirtyBar {...props} />);
+    const key = { key: "s", ctrlKey: true };
+    expect(fireEvent.keyDown(window, key)).toBe(false);
+    expect(fireEvent.keyDown(window, { ...key, repeat: true })).toBe(false);
+    rerender(<DirtyBar {...props} saving dirty={false} />);
+    expect(fireEvent.keyDown(window, key)).toBe(false);
+    expect(onSave).toHaveBeenCalledOnce();
+    expect(fireEvent(window, new Event("beforeunload", { cancelable: true }))).toBe(false);
+    unmount();
+    expect(fireEvent.keyDown(window, key)).toBe(true);
+  });
+
   it("keeps dirty protection active across proceed when the dirty component stays mounted", async () => {
     const user = userEvent.setup();
 

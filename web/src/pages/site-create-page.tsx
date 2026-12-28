@@ -107,6 +107,7 @@ export function SiteCreatePage() {
     changed(policy?.notification_delivery, basePolicy?.notification_delivery);
   useRegisterDraft(!accessLost && !submitting && dirty, {
     message: "网站尚未保存，确定离开？",
+    saving: submitting,
   });
 
   const { name, clientId, notificationOrigin, returnOrigin } = fields;

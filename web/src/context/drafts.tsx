@@ -3,10 +3,11 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { useBlocker } from "react-router";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -19,12 +20,11 @@ interface DraftEntry {
 
 interface DraftContextValue {
   blockedNavigation?: { pathname: string; proceed: () => void; reset: () => void };
-  setDraft: (id: string, entry: DraftEntry | null) => void;
+  drafts?: Set<RefObject<DraftEntry>>;
   allowNextNavigation: () => void;
 }
 
 const NOOP_CONTEXT: DraftContextValue = {
-  setDraft: () => undefined,
   allowNextNavigation: () => undefined,
 };
 
@@ -35,17 +35,9 @@ const DraftContext = createContext<DraftContextValue>(NOOP_CONTEXT);
  * has registered unsaved changes (automatically wired through `<DirtyBar />`).
  */
 export function DraftProvider({ children }: { children: ReactNode }) {
-  const draftsRef = useRef<Map<string, DraftEntry>>(new Map());
+  const drafts = useMemo(() => new Set<RefObject<DraftEntry>>(), []);
   const bypassRef = useRef(false);
   const pending = useRef<{ draft: DraftEntry; pathname: string } | null>(null);
-
-  const setDraft = useCallback((id: string, entry: DraftEntry | null) => {
-    if (entry) {
-      draftsRef.current.set(id, entry);
-    } else {
-      draftsRef.current.delete(id);
-    }
-  }, []);
 
   const allowNextNavigation = useCallback(() => {
     bypassRef.current = true;
@@ -59,13 +51,8 @@ export function DraftProvider({ children }: { children: ReactNode }) {
       bypassRef.current = false;
       return false;
     }
-    if (currentLocation.pathname === nextLocation.pathname) {
-      return false;
-    }
-    if (draftsRef.current.size === 0) {
-      return false;
-    }
-    for (const entry of draftsRef.current.values()) {
+    if (currentLocation.pathname === nextLocation.pathname) return false;
+    for (const { current: entry } of drafts) {
       if (!entry.allowPathname?.(nextLocation.pathname)) {
         pending.current = { draft: entry, pathname: nextLocation.pathname };
         return true;
@@ -83,8 +70,8 @@ export function DraftProvider({ children }: { children: ReactNode }) {
   }, [blocker, blocked]);
 
   const value = useMemo<DraftContextValue>(
-    () => ({ setDraft, allowNextNavigation, blockedNavigation }),
-    [setDraft, allowNextNavigation, blockedNavigation],
+    () => ({ drafts, allowNextNavigation, blockedNavigation }),
+    [drafts, allowNextNavigation, blockedNavigation],
   );
 
   return (
@@ -116,33 +103,28 @@ export function DraftProvider({ children }: { children: ReactNode }) {
   );
 }
 
-/**
- * Registers dirty form state with `<DraftProvider />` so SPA route transitions
- * prompt before discarding unsaved edits. Safe no-op outside a DraftProvider.
- */
-export function useRegisterDraft(
-  dirty: boolean,
-  options?: DraftEntry,
-) {
-  const id = useId();
-  const { setDraft } = useContext(DraftContext);
-  const allowRef = useRef(options?.allowPathname);
-  allowRef.current = options?.allowPathname;
-  const message = options?.message;
-  const customLeavePrompt = options?.customLeavePrompt;
+/** Only active forms need to block reloads. SPA navigation uses each form's own rules. */
+export function useRegisterDraft(dirty: boolean, options: DraftEntry & { saving?: boolean } = {}) {
+  const { drafts } = useContext(DraftContext);
+  const entry = useRef(options);
+  useLayoutEffect(() => {
+    entry.current = options;
+  });
 
+  const active = dirty || Boolean(options.saving);
   useEffect(() => {
-    if (!dirty) {
-      setDraft(id, null);
-      return;
-    }
-    setDraft(id, {
-      message,
-      customLeavePrompt,
-      allowPathname: (nextPathname) => allowRef.current?.(nextPathname) ?? false,
-    });
-    return () => setDraft(id, null);
-  }, [dirty, id, message, customLeavePrompt, setDraft]);
+    if (!active) return;
+    if (dirty) drafts?.add(entry);
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      drafts?.delete(entry);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }, [active, dirty, drafts]);
 }
 
 /** Allows programmatic post-delete or confirmed tab-switch navigations to bypass the blocker once. */
