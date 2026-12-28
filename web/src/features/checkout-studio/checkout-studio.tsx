@@ -72,25 +72,18 @@ import {
   sanitizeCheckoutCustomCss,
 } from "../../../../src/shared/checkout-custom-css";
 import {
-  CHECKOUT_AMOUNT_EMPHASES,
   CHECKOUT_AMOUNT_EMPHASIS_LABELS,
   CHECKOUT_AUTO_RETURN_MAX_SECONDS,
   CHECKOUT_AUTO_RETURN_MIN_SECONDS,
   CHECKOUT_AUTO_RETURN_PRESETS,
   CHECKOUT_BANNER_ALIGN_LABELS,
-  CHECKOUT_BANNER_ALIGNS,
   CHECKOUT_BRAND_ACCENT_LABELS,
   CHECKOUT_BRAND_ACCENTS,
-  CHECKOUT_BUTTON_STYLES,
   CHECKOUT_CARD_STYLE_LABELS,
-  CHECKOUT_CARD_STYLES,
   CHECKOUT_CARD_WIDTH_LABELS,
-  CHECKOUT_CARD_WIDTHS,
   CHECKOUT_CONFIRMED_GUIDE_BODY_MAX_LENGTH,
   CHECKOUT_CONFIRMED_GUIDE_CTA_MAX_LENGTH,
   CHECKOUT_CONFIRMED_GUIDE_TITLE_MAX_LENGTH,
-  CHECKOUT_CORNER_STYLES,
-  CHECKOUT_DENSITIES,
   CHECKOUT_DENSITY_LABELS,
   CHECKOUT_DESKTOP_LAYOUT_DESCRIPTIONS,
   CHECKOUT_DESKTOP_LAYOUT_LABELS,
@@ -98,26 +91,15 @@ import {
   CHECKOUT_FAQ_ANSWER_MAX_LENGTH,
   CHECKOUT_FAQ_MAX_COUNT,
   CHECKOUT_FAQ_QUESTION_MAX_LENGTH,
-  CHECKOUT_FONT_STYLES,
-  CHECKOUT_FOOTER_TEXT_MAX_LENGTH,
-  CHECKOUT_HELP_LABEL_MAX_LENGTH,
   CHECKOUT_HIGHLIGHT_MAX_LENGTH,
   CHECKOUT_HIGHLIGHTS_MAX_COUNT,
   CHECKOUT_LOGO_SHAPE_LABELS,
-  CHECKOUT_LOGO_SHAPES,
   CHECKOUT_NOTICE_TONE_LABELS,
-  CHECKOUT_NOTICE_TONES,
-  CHECKOUT_PAY_HEADING_MAX_LENGTH,
   CHECKOUT_PAYMENT_BLOCK_LABELS,
-  CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH,
   CHECKOUT_STYLE_PRESETS,
-  CHECKOUT_SUBTITLE_MAX_LENGTH,
   CHECKOUT_SUMMARY_BLOCK_LABELS,
   CHECKOUT_SURFACE_STYLE_LABELS,
-  CHECKOUT_SURFACE_STYLES,
-  CHECKOUT_TEXT_MAX_LENGTH,
   CHECKOUT_THEME_MODE_LABELS,
-  CHECKOUT_THEME_MODES,
   CHECKOUT_TRUST_BADGE_MAX_LENGTH,
   CHECKOUT_TRUST_BADGES_MAX_COUNT,
   DEFAULT_CHECKOUT_PAYMENT_BLOCKS,
@@ -163,7 +145,14 @@ import {
 import { normalizeSiteDisplay } from "./normalize-display";
 import { StudioBlockComposer } from "./studio-block-composer";
 import { StudioCanvasDock } from "./studio-canvas-dock";
-import { BUTTON_STYLE_SHORT_LABELS, qrChoices, studioTargets, type StudioRailTab } from "./studio-targets";
+import {
+  BUTTON_STYLE_SHORT_LABELS,
+  qrChoices,
+  studioControls,
+  studioTargets,
+  type StudioRailTab,
+  type StudioTextField,
+} from "./studio-targets";
 import { LayoutWireframe, PresetThumbnail } from "./studio-templates";
 
 const RAIL_TABS: ReadonlyArray<{
@@ -238,15 +227,6 @@ function ColorSwatchDot({ hex }: { hex: string }) {
     </svg>
   );
 }
-
-type OptionalTextFieldKey =
-  | "checkout_subtitle"
-  | "checkout_help_url"
-  | "checkout_help_label"
-  | "checkout_footer_text"
-  | "checkout_pay_heading"
-  | "checkout_query_button_label"
-  | "checkout_confirmed_detail";
 
 const COLOR_FIELDS = {
   checkout_brand_color: {
@@ -412,84 +392,60 @@ function HexColorField(props: {
   );
 }
 
-function ChoiceButtonGroup<T extends string>(props: {
-  label?: string;
-  options: readonly T[];
-  labels: Readonly<Record<T, string>>;
-  value: T;
+type ChoiceLayout =
+  | { inline: true; label: string; className?: string }
+  | { inline?: false; label?: string; gridClassName: string; buttonClassName?: string; highlightOnHover?: boolean };
+
+function ChoiceButtons(props: ChoiceLayout & {
+  options: readonly string[];
+  labels: Readonly<Record<string, string>>;
+  value: string;
   disabled: boolean;
-  gridClassName: string;
-  highlightOnHover?: boolean;
-  buttonClassName?: string;
-  onChange: (next: T) => void;
+  onChange: (next: string) => void;
 }) {
-  const buttons = (
-    <div className={props.gridClassName}>
-      {props.options.map((option) => (
-        <Button
-          key={option}
-          type="button"
-          variant="ghost"
-          size="xs"
-          disabled={props.disabled}
-          aria-pressed={props.value === option}
-          onClick={() => props.onChange(option)}
-          className={cn(
-            "h-auto rounded-md border font-medium",
-            props.buttonClassName ?? "w-full px-1 py-1 text-[11px]",
-            props.value === option
-              ? "border-foreground bg-accent text-foreground"
-              : "border-border bg-card text-muted-foreground hover:bg-muted/40",
-            props.highlightOnHover && (props.value === option ? "hover:bg-accent" : "hover:text-foreground"),
-          )}
-        >
-          {props.labels[option]}
-        </Button>
-      ))}
-    </div>
-  );
-  if (!props.label) return buttons;
+  const buttons = props.options.map((option) => {
+    const active = props.value === option;
+    return (
+      <Button
+        key={option}
+        type="button"
+        variant="ghost"
+        size="xs"
+        disabled={props.disabled}
+        aria-pressed={active}
+        onClick={() => props.onChange(option)}
+        className={props.inline ? cn(
+          "h-auto rounded px-2 py-0.5 text-[11px] font-medium",
+          active ? "bg-background text-foreground shadow-xs" : "text-muted-foreground",
+        ) : cn(
+          "h-auto rounded-md border font-medium",
+          props.buttonClassName ?? "w-full px-1 py-1 text-[11px]",
+          active
+            ? "border-foreground bg-accent text-foreground"
+            : "border-border bg-card text-muted-foreground hover:bg-muted/40",
+          props.highlightOnHover && (active ? "hover:bg-accent" : "hover:text-foreground"),
+        )}
+      >
+        {props.labels[option]}
+      </Button>
+    );
+  });
+  if (props.inline) {
+    return (
+      <div className={cn("flex flex-wrap items-center justify-between gap-2", props.className)}>
+        <span className="text-xs text-muted-foreground">{props.label}</span>
+        <div className="inline-flex max-w-full flex-wrap rounded-md border border-border bg-muted/40 p-0.5">
+          {buttons}
+        </div>
+      </div>
+    );
+  }
+  const grid = <div className={props.gridClassName}>{buttons}</div>;
+  if (!props.label) return grid;
   return (
     <div className="flex flex-col gap-1">
       <span className="text-[11px] text-muted-foreground">{props.label}</span>
-      {buttons}
-    </div>
-  );
-}
-
-function InlineChoiceRow<T extends string>(props: {
-  label: string;
-  options: readonly T[];
-  labels: Readonly<Record<T, string>>;
-  value: T;
-  disabled: boolean;
-  className?: string;
-  onChange: (next: T) => void;
-}) {
-  return (
-    <div className={cn("flex flex-wrap items-center justify-between gap-2", props.className)}>
-      <span className="text-xs text-muted-foreground">{props.label}</span>
-      <div className="inline-flex max-w-full flex-wrap rounded-md border border-border bg-muted/40 p-0.5">
-        {props.options.map((option) => (
-          <Button
-            key={option}
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={props.disabled}
-            aria-pressed={props.value === option}
-            onClick={() => props.onChange(option)}
-            className={cn(
-              "h-auto rounded px-2 py-0.5 text-[11px] font-medium",
-              props.value === option
-                ? "bg-background text-foreground shadow-xs"
-                : "text-muted-foreground",
-            )}
-          >
-            {props.labels[option]}
-          </Button>
-        ))}
-      </div>
+      {grid}
     </div>
   );
 }
@@ -512,36 +468,9 @@ function SwitchRow(props: {
         id={props.id}
         checked={props.checked}
         disabled={props.disabled}
-        onCheckedChange={(c) => props.onCheckedChange(Boolean(c))}
+        onCheckedChange={props.onCheckedChange}
       />
     </div>
-  );
-}
-
-function ShortTextField(props: {
-  id: string;
-  label: string;
-  value: string;
-  disabled: boolean;
-  maxLength?: number;
-  placeholder?: string;
-  onChange: (next: string) => void;
-}) {
-  return (
-    <Field>
-      <FieldLabel htmlFor={props.id} className="text-xs">
-        {props.label}
-      </FieldLabel>
-      <Input
-        id={props.id}
-        value={props.value}
-        disabled={props.disabled}
-        maxLength={props.maxLength}
-        placeholder={props.placeholder}
-        className="h-8 text-xs"
-        onChange={(e) => props.onChange(e.target.value)}
-      />
-    </Field>
   );
 }
 
@@ -1056,25 +985,22 @@ export function CheckoutStudio({
     onCommit: (color: string | null) => patch({ [field]: color }),
   });
 
-  const optionalTextProps = (
-    field: OptionalTextFieldKey,
+  const controls = studioControls(display, disabled, patch);
+
+  function shortText(
+    field: StudioTextField,
     idSuffix: string,
     label: string,
-    extra?: { readonly placeholder?: string; readonly maxLength?: number },
-  ) => ({
-    id: `${idPrefix}-${idSuffix}`,
-    label,
-    value: display[field] ?? "",
-    disabled,
-    placeholder: extra?.placeholder,
-    maxLength: extra?.maxLength,
-    onChange: (raw: string) => {
-      const update: Partial<Record<OptionalTextFieldKey, string | null>> = {
-        [field]: raw || null,
-      };
-      patch(update);
-    },
-  });
+    placeholder?: string,
+  ) {
+    const id = `${idPrefix}-${idSuffix}`;
+    return (
+      <Field>
+        <FieldLabel htmlFor={id} className="text-xs">{label}</FieldLabel>
+        <Input id={id} {...controls.text(field)} placeholder={placeholder} className="h-8 text-xs" />
+      </Field>
+    );
+  }
 
   const updateCssDraft = (next: string) => {
     setCssDraft(next);
@@ -1595,29 +1521,18 @@ export function CheckoutStudio({
 
                     <section className={cn("@container/theme-mode", sectionCls("theme_mode"))} data-inspector-section="theme_mode">
                       <h3 className="text-xs font-semibold text-foreground">默认明暗模式</h3>
-                      <ChoiceButtonGroup
+                      <ChoiceButtons
                         highlightOnHover
-                        options={CHECKOUT_THEME_MODES}
-                        labels={CHECKOUT_THEME_MODE_LABELS}
-                        value={display.checkout_theme_mode}
-                        disabled={disabled}
+                        {...controls.choice("checkout_theme_mode", CHECKOUT_THEME_MODE_LABELS, () => setPreviewTheme(null))}
                         gridClassName="flex flex-wrap gap-1.5 @min-[15rem]/theme-mode:grid @min-[15rem]/theme-mode:grid-cols-[1.3fr_1fr_1fr]"
                         buttonClassName="min-w-0 max-w-full flex-auto px-2 py-1.5 text-xs whitespace-normal transition-colors"
-                        onChange={(mode) => {
-                          patch({ checkout_theme_mode: mode });
-                          setPreviewTheme(null);
-                        }}
                       />
                       <SwitchRow
                         id={`${idPrefix}-show-theme-toggle`}
                         label="允许买家切换明暗模式"
-                        checked={display.checkout_show_theme_toggle}
-                        disabled={disabled}
+                        {...controls.flag("checkout_show_theme_toggle")}
                         className="pt-1"
                         labelClassName="text-muted-foreground"
-                        onCheckedChange={(checkout_show_theme_toggle) =>
-                          patch({ checkout_show_theme_toggle })
-                        }
                       />
                     </section>
                   </>
@@ -1666,13 +1581,9 @@ export function CheckoutStudio({
                         <SwitchRow
                           id={`${idPrefix}-split-reverse`}
                           label="付款区在左，订单在右"
-                          checked={display.checkout_split_reverse}
-                          disabled={disabled}
+                          {...controls.flag("checkout_split_reverse")}
                           className="border-t border-border/60 pt-2.5"
                           labelClassName="text-muted-foreground"
-                          onCheckedChange={(checkout_split_reverse) =>
-                            patch({ checkout_split_reverse })
-                          }
                         />
                       )}
                     </section>
@@ -1680,23 +1591,15 @@ export function CheckoutStudio({
                     <section className={sectionCls("spacing")} data-inspector-section="spacing">
                       <h3 className="text-xs font-semibold text-foreground">宽度与间距</h3>
                       <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2.5">
-                        <ChoiceButtonGroup
+                        <ChoiceButtons
                           label="页面宽度"
-                          options={CHECKOUT_CARD_WIDTHS}
-                          labels={CHECKOUT_CARD_WIDTH_LABELS}
-                          value={display.checkout_card_width}
-                          disabled={disabled}
+                          {...controls.choice("checkout_card_width", CHECKOUT_CARD_WIDTH_LABELS)}
                           gridClassName="grid grid-cols-3 gap-1"
-                          onChange={(checkout_card_width) => patch({ checkout_card_width })}
                         />
-                        <ChoiceButtonGroup
+                        <ChoiceButtons
                           label="内容密度"
-                          options={CHECKOUT_DENSITIES}
-                          labels={CHECKOUT_DENSITY_LABELS}
-                          value={display.checkout_density}
-                          disabled={disabled}
+                          {...controls.choice("checkout_density", CHECKOUT_DENSITY_LABELS)}
                           gridClassName="grid grid-cols-3 gap-1"
-                          onChange={(checkout_density) => patch({ checkout_density })}
                         />
                       </div>
                     </section>
@@ -1870,15 +1773,11 @@ export function CheckoutStudio({
 
                     <section className={sectionCls("surface")} data-inspector-section="surface">
                       <h3 className="text-xs font-semibold text-foreground">页面背景</h3>
-                      <ChoiceButtonGroup
+                      <ChoiceButtons
                         highlightOnHover
-                        options={CHECKOUT_SURFACE_STYLES}
-                        labels={CHECKOUT_SURFACE_STYLE_LABELS}
-                        value={display.checkout_surface_style}
-                        disabled={disabled}
+                        {...controls.choice("checkout_surface_style", CHECKOUT_SURFACE_STYLE_LABELS)}
                         gridClassName="grid grid-cols-3 gap-1.5"
                         buttonClassName="w-full px-2 py-1.5 text-[11px] transition-colors"
-                        onChange={(checkout_surface_style) => patch({ checkout_surface_style })}
                       />
                       <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2 pt-1">
                         <HexColorField {...colorFieldProps("checkout_bg_color_light")} />
@@ -1895,72 +1794,46 @@ export function CheckoutStudio({
                     <section className={sectionCls("style_tokens")} data-inspector-section="style_tokens">
                       <h3 className="text-xs font-semibold text-foreground">卡片、字体和按钮</h3>
                       <div className="flex flex-col gap-2.5">
-                        <ChoiceButtonGroup
+                        <ChoiceButtons
                           label="卡片材质"
-                          options={CHECKOUT_CARD_STYLES}
-                          labels={CHECKOUT_CARD_STYLE_LABELS}
-                          value={display.checkout_card_style}
-                          disabled={disabled}
+                          {...controls.choice("checkout_card_style", CHECKOUT_CARD_STYLE_LABELS)}
                           gridClassName="grid grid-cols-2 @min-[16rem]/inspector:grid-cols-4 gap-1"
                           buttonClassName="w-full px-1.5 py-1 text-[11px]"
-                          onChange={(checkout_card_style) => patch({ checkout_card_style })}
                         />
 
                         <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2">
-                          <ChoiceButtonGroup
+                          <ChoiceButtons
                             label="圆角大小"
-                            options={CHECKOUT_CORNER_STYLES}
-                            labels={CORNER_STYLE_SHORT_LABELS}
-                            value={display.checkout_corner_style}
-                            disabled={disabled}
+                            {...controls.choice("checkout_corner_style", CORNER_STYLE_SHORT_LABELS)}
                             gridClassName="grid grid-cols-3 gap-1"
-                            onChange={(checkout_corner_style) => patch({ checkout_corner_style })}
                           />
-                          <ChoiceButtonGroup
+                          <ChoiceButtons
                             label="字体风格"
-                            options={CHECKOUT_FONT_STYLES}
-                            labels={FONT_STYLE_SHORT_LABELS}
-                            value={display.checkout_font_style}
-                            disabled={disabled}
+                            {...controls.choice("checkout_font_style", FONT_STYLE_SHORT_LABELS)}
                             gridClassName="grid grid-cols-3 gap-1"
-                            onChange={(checkout_font_style) => patch({ checkout_font_style })}
                           />
                         </div>
 
-                        <ChoiceButtonGroup
+                        <ChoiceButtons
                           label="应付金额强调"
-                          options={CHECKOUT_AMOUNT_EMPHASES}
-                          labels={CHECKOUT_AMOUNT_EMPHASIS_LABELS}
-                          value={display.checkout_amount_emphasis}
-                          disabled={disabled}
+                          {...controls.choice("checkout_amount_emphasis", CHECKOUT_AMOUNT_EMPHASIS_LABELS)}
                           gridClassName="grid grid-cols-2 gap-1.5"
                           buttonClassName="w-full px-2 py-1 text-[11px]"
-                          onChange={(checkout_amount_emphasis) =>
-                            patch({ checkout_amount_emphasis })
-                          }
                         />
 
-                        <ChoiceButtonGroup
+                        <ChoiceButtons
                           label="主按钮风格"
-                          options={CHECKOUT_BUTTON_STYLES}
-                          labels={BUTTON_STYLE_SHORT_LABELS}
-                          value={display.checkout_button_style}
-                          disabled={disabled}
+                          {...controls.choice("checkout_button_style", BUTTON_STYLE_SHORT_LABELS)}
                           gridClassName="grid grid-cols-2 @min-[16rem]/inspector:grid-cols-4 gap-1"
                           buttonClassName="w-full px-1.5 py-1 text-[11px]"
-                          onChange={(checkout_button_style) => patch({ checkout_button_style })}
                         />
 
                         <SwitchRow
                           id={`${idPrefix}-pill`}
                           label="胶囊按钮"
-                          checked={display.checkout_button_pill}
-                          disabled={disabled}
+                          {...controls.flag("checkout_button_pill")}
                           className="pt-0.5"
                           labelClassName="text-muted-foreground"
-                          onCheckedChange={(checkout_button_pill) =>
-                            patch({ checkout_button_pill })
-                          }
                         />
                       </div>
                     </section>
@@ -1968,15 +1841,12 @@ export function CheckoutStudio({
                     <section className={sectionCls("qr")} data-inspector-section="qr">
                       <h3 className="text-xs font-semibold text-foreground">付款二维码</h3>
                       <div className="flex flex-col gap-2">
-                        {qrChoices.map(({ field, inspectorLabel, options, labels }) => (
-                          <InlineChoiceRow
+                        {qrChoices.map(({ field, inspectorLabel, labels }) => (
+                          <ChoiceButtons
                             key={field}
                             label={inspectorLabel}
-                            options={options}
-                            labels={labels}
-                            value={display[field]}
-                            disabled={disabled}
-                            onChange={(value) => patch({ [field]: value })}
+                            inline
+                            {...controls.choice(field, labels)}
                           />
                         ))}
                         {/* QR Foreground Color */}
@@ -2061,26 +1931,20 @@ export function CheckoutStudio({
                           )}
                         </div>
                       </div>
-                      <InlineChoiceRow
+                      <ChoiceButtons
                         label="Logo 形状"
-                        options={CHECKOUT_LOGO_SHAPES}
-                        labels={CHECKOUT_LOGO_SHAPE_LABELS}
-                        value={display.checkout_logo_shape}
-                        disabled={disabled}
+                        inline
+                        {...controls.choice("checkout_logo_shape", CHECKOUT_LOGO_SHAPE_LABELS)}
                         className="border-t border-border/60 pt-2"
-                        onChange={(checkout_logo_shape) => patch({ checkout_logo_shape })}
                       />
                     </section>
 
                     <section className={sectionCls("assets")} data-inspector-section="assets">
                       <h3 className="text-xs font-semibold text-foreground">横幅、背景和客服码</h3>
-                      <InlineChoiceRow
+                      <ChoiceButtons
                         label="横幅标题对齐"
-                        options={CHECKOUT_BANNER_ALIGNS}
-                        labels={CHECKOUT_BANNER_ALIGN_LABELS}
-                        value={display.checkout_banner_align}
-                        disabled={disabled}
-                        onChange={(checkout_banner_align) => patch({ checkout_banner_align })}
+                        inline
+                        {...controls.choice("checkout_banner_align", CHECKOUT_BANNER_ALIGN_LABELS)}
                       />
                       <p className="text-xs leading-relaxed text-muted-foreground">
                         {effectiveAssetOwner.ownerType === "defaults"
@@ -2124,69 +1988,34 @@ export function CheckoutStudio({
                         <h3 className="text-xs font-semibold text-foreground">品牌标识与页脚</h3>
                         <Switch
                           aria-label="显示收银台品牌栏"
-                          checked={display.checkout_show_brand}
-                          disabled={disabled}
-                          onCheckedChange={(c) => patch({ checkout_show_brand: Boolean(c) })}
+                          {...controls.flag("checkout_show_brand")}
                         />
                       </div>
                       <div className="flex flex-col gap-2">
-                        <ShortTextField
-                          id={`${idPrefix}-name`}
-                          label="收银台品牌名"
-                          value={display.checkout_name}
-                          disabled={disabled}
-                          maxLength={40}
-                          onChange={(checkout_name) => patch({ checkout_name })}
-                        />
-                        <ShortTextField
-                          {...optionalTextProps("checkout_subtitle", "subtitle", "品牌副标题（可选）", {
-                            placeholder: "例如：会员订阅",
-                            maxLength: CHECKOUT_SUBTITLE_MAX_LENGTH,
-                          })}
-                        />
+                        {shortText("checkout_name", "name", "收银台品牌名")}
+                        {shortText("checkout_subtitle", "subtitle", "品牌副标题（可选）", "例如：会员订阅")}
                         <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2">
-                          <ShortTextField
-                            {...optionalTextProps("checkout_help_url", "help-url", "帮助 / 客服链接", {
-                              placeholder: "https://...",
-                            })}
-                          />
-                          <ShortTextField
-                            {...optionalTextProps("checkout_help_label", "help-label", "链接文案", {
-                              placeholder: "商家帮助",
-                              maxLength: CHECKOUT_HELP_LABEL_MAX_LENGTH,
-                            })}
-                          />
+                          {shortText("checkout_help_url", "help-url", "帮助 / 客服链接", "https://...")}
+                          {shortText("checkout_help_label", "help-label", "链接文案", "商家帮助")}
                         </div>
-                        <ShortTextField
-                          {...optionalTextProps("checkout_footer_text", "footer-text", "自定义页脚文字（可选）", {
-                            placeholder: "例如：客服时间 9:00 至 18:00",
-                            maxLength: CHECKOUT_FOOTER_TEXT_MAX_LENGTH,
-                          })}
-                        />
+                        {shortText("checkout_footer_text", "footer-text", "自定义页脚文字（可选）", "例如：客服时间 9:00 至 18:00")}
                       </div>
                     </section>
 
                     {/* Notice */}
                     <section className={sectionCls("notice")} data-inspector-section="notice">
                       <h3 className="text-xs font-semibold text-foreground">顶部公告提醒</h3>
-                      <ChoiceButtonGroup
-                        options={CHECKOUT_NOTICE_TONES}
-                        labels={CHECKOUT_NOTICE_TONE_LABELS}
-                        value={display.checkout_notice_tone}
-                        disabled={disabled}
+                      <ChoiceButtons
+                        {...controls.choice("checkout_notice_tone", CHECKOUT_NOTICE_TONE_LABELS)}
                         gridClassName="grid grid-cols-2 @min-[16rem]/inspector:grid-cols-4 gap-1"
                         buttonClassName="w-full px-1 py-1 text-[10.5px]"
-                        onChange={(checkout_notice_tone) => patch({ checkout_notice_tone })}
                       />
                       <Textarea
                         rows={2}
                         aria-label="顶部公告提醒文案"
-                        value={display.checkout_notice ?? ""}
-                        disabled={disabled}
-                        maxLength={CHECKOUT_TEXT_MAX_LENGTH}
+                        {...controls.text("checkout_notice")}
                         placeholder="例如：本周末暂停发货"
                         className="text-xs"
-                        onChange={(e) => patch({ checkout_notice: e.target.value || null })}
                       />
                     </section>
 
@@ -2208,9 +2037,7 @@ export function CheckoutStudio({
                             key={key}
                             id={`${idPrefix}-${key}`}
                             label={label}
-                            checked={display[key]}
-                            disabled={disabled}
-                            onCheckedChange={(checked) => patch({ [key]: checked })}
+                            {...controls.flag(key)}
                           />
                         ))}
                         <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2">
@@ -2218,23 +2045,16 @@ export function CheckoutStudio({
                             <FieldLabel htmlFor={`${idPrefix}-show-adj`}>显示自定义调价说明</FieldLabel>
                             <Switch
                               id={`${idPrefix}-show-adj`}
-                              checked={display.checkout_show_amount_adjustment}
-                              disabled={disabled}
-                              onCheckedChange={(checked) => patch({ checkout_show_amount_adjustment: checked })}
+                              {...controls.flag("checkout_show_amount_adjustment")}
                             />
                           </Field>
                           <Field data-disabled={!display.checkout_show_amount_adjustment || disabled || undefined}>
                             <FieldLabel htmlFor={`${idPrefix}-adj`}>调价说明</FieldLabel>
                             <Input
                               id={`${idPrefix}-adj`}
-                              value={display.checkout_adjustment_hint ?? ""}
-                              disabled={disabled || !display.checkout_show_amount_adjustment}
-                              maxLength={CHECKOUT_TEXT_MAX_LENGTH}
+                              {...controls.text("checkout_adjustment_hint", !display.checkout_show_amount_adjustment)}
                               placeholder="可补充说明，支持 {amount} 与 {offset}"
                               className="h-8 text-xs"
-                              onChange={(e) =>
-                                patch({ checkout_adjustment_hint: e.target.value || null })
-                              }
                             />
                             <FieldDescription>
                               倒计时和扫码指引始终显示。金额调整时会显示原价和差额。
@@ -2248,27 +2068,15 @@ export function CheckoutStudio({
                     <section className={sectionCls("payment_copy")} data-inspector-section="payment_copy">
                       <h3 className="text-xs font-semibold text-foreground">付款区标题与指引</h3>
                       <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2">
-                        <ShortTextField
-                          {...optionalTextProps("checkout_pay_heading", "pay-head", "付款主标题", {
-                            placeholder: "支付宝付款",
-                            maxLength: CHECKOUT_PAY_HEADING_MAX_LENGTH,
-                          })}
-                        />
-                        <ShortTextField
-                          {...optionalTextProps("checkout_query_button_label", "query-btn", "查询按钮文案", {
-                            placeholder: "我已付款，查询状态",
-                            maxLength: CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH,
-                          })}
-                        />
+                        {shortText("checkout_pay_heading", "pay-head", "付款主标题", "支付宝付款")}
+                        {shortText("checkout_query_button_label", "query-btn", "查询按钮文案", "我已付款，查询状态")}
                       </div>
                       <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2">
                         <Field orientation="horizontal">
                           <FieldLabel htmlFor={`${idPrefix}-show-instr`}>显示自定义扫码指引</FieldLabel>
                           <Switch
                             id={`${idPrefix}-show-instr`}
-                            checked={display.checkout_show_payment_instructions}
-                            disabled={disabled}
-                            onCheckedChange={(checked) => patch({ checkout_show_payment_instructions: checked })}
+                            {...controls.flag("checkout_show_payment_instructions")}
                           />
                         </Field>
                         <Field data-disabled={!display.checkout_show_payment_instructions || disabled || undefined}>
@@ -2276,14 +2084,9 @@ export function CheckoutStudio({
                           <Textarea
                             id={`${idPrefix}-instr`}
                             rows={2}
-                            value={display.checkout_payment_instructions ?? ""}
-                            disabled={disabled || !display.checkout_show_payment_instructions}
-                            maxLength={CHECKOUT_TEXT_MAX_LENGTH}
+                            {...controls.text("checkout_payment_instructions", !display.checkout_show_payment_instructions)}
                             placeholder="用 {amount} 显示应付金额"
                             className="text-xs"
-                            onChange={(e) =>
-                              patch({ checkout_payment_instructions: e.target.value || null })
-                            }
                           />
                         </Field>
                       </div>
@@ -2466,12 +2269,7 @@ export function CheckoutStudio({
 
                       <Disclosure variant="bordered" label="已付款、过期、核实中和关闭提示">
                         <div className="flex flex-col gap-2">
-                          <ShortTextField
-                            {...optionalTextProps("checkout_confirmed_detail", "confirmed-detail", "付款成功说明", {
-                              placeholder: "留空不显示额外说明",
-                              maxLength: CHECKOUT_TEXT_MAX_LENGTH,
-                            })}
-                          />
+                          {shortText("checkout_confirmed_detail", "confirmed-detail", "付款成功说明", "留空不显示额外说明")}
                           {(
                             [
                               ["checkout_show_expired_detail", "checkout_expired_detail", "已过期提示"],
@@ -2483,20 +2281,15 @@ export function CheckoutStudio({
                               <SwitchRow
                                 id={`${idPrefix}-${showKey}`}
                                 label={label}
-                                checked={display[showKey]}
-                                disabled={disabled}
+                                {...controls.flag(showKey)}
                                 labelClassName="text-muted-foreground"
-                                onCheckedChange={(checked) => patch({ [showKey]: checked })}
                               />
                               {display[showKey] && (
                                 <Input
                                   aria-label={`${label}文案`}
-                                  value={display[textKey] ?? ""}
-                                  disabled={disabled}
-                                  maxLength={CHECKOUT_TEXT_MAX_LENGTH}
+                                  {...controls.text(textKey)}
                                   placeholder="留空使用系统默认说明"
                                   className="h-8 text-xs"
-                                  onChange={(e) => patch({ [textKey]: e.target.value || null })}
                                 />
                               )}
                             </div>
@@ -2543,12 +2336,8 @@ export function CheckoutStudio({
                         <SwitchRow
                           id={`${idPrefix}-locale-toggle`}
                           label="允许买家切换语言"
-                          checked={display.checkout_show_locale_toggle}
-                          disabled={disabled}
+                          {...controls.flag("checkout_show_locale_toggle")}
                           className="rounded-md border border-border bg-card px-2.5 py-1.5"
-                          onCheckedChange={(checkout_show_locale_toggle) =>
-                            patch({ checkout_show_locale_toggle })
-                          }
                         />
                       </div>
                       <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2">

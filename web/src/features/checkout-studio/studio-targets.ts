@@ -1,23 +1,11 @@
+import type { ChangeEvent } from "react";
 import {
-  CHECKOUT_AMOUNT_EMPHASES,
   CHECKOUT_BANNER_ALIGN_LABELS,
-  CHECKOUT_BANNER_ALIGNS,
-  CHECKOUT_BANNER_HEIGHTS,
-  CHECKOUT_BUTTON_STYLES,
-  CHECKOUT_FOOTER_TEXT_MAX_LENGTH,
-  CHECKOUT_NOTICE_TONES,
-  CHECKOUT_PAY_HEADING_MAX_LENGTH,
-  CHECKOUT_QR_CENTER_BADGES,
+  CHECKOUT_FIELDS,
   CHECKOUT_QR_CENTER_BADGE_LABELS,
-  CHECKOUT_QR_DOT_STYLES,
   CHECKOUT_QR_DOT_STYLE_LABELS,
-  CHECKOUT_QR_FRAME_STYLES,
   CHECKOUT_QR_FRAME_STYLE_LABELS,
-  CHECKOUT_QR_SIZES,
   CHECKOUT_QR_SIZE_LABELS,
-  CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH,
-  CHECKOUT_SUBTITLE_MAX_LENGTH,
-  CHECKOUT_TEXT_MAX_LENGTH,
   type CheckoutButtonStyle,
   type SiteCheckoutDisplay,
 } from "../../../../src/shared/checkout-display";
@@ -32,57 +20,88 @@ export const BUTTON_STYLE_SHORT_LABELS: Readonly<Record<CheckoutButtonStyle, str
   outline: "描边",
 };
 
-type DockTextField =
-  | "checkout_name"
-  | "checkout_subtitle"
-  | "checkout_pay_heading"
-  | "checkout_notice"
-  | "checkout_payment_instructions"
-  | "checkout_query_button_label"
-  | "checkout_footer_text";
+type Fields = typeof CHECKOUT_FIELDS;
+type FieldsOfKind<Kind> = keyof {
+  [K in keyof Fields as Fields[K]["kind"] extends Kind ? K : never]: unknown;
+};
+export type StudioTextField = FieldsOfKind<"text"> | "checkout_name" | "checkout_help_url";
+type ChoiceField = FieldsOfKind<"choice">;
+type FlagField = FieldsOfKind<"flag"> | "checkout_show_product_name";
 
-type DockChoiceField =
-  | "checkout_notice_tone"
-  | "checkout_button_style"
-  | "checkout_amount_emphasis"
-  | "checkout_banner_height"
-  | "checkout_banner_align"
-  | "checkout_qr_dot_style"
-  | "checkout_qr_center_badge"
-  | "checkout_qr_frame_style"
-  | "checkout_qr_size";
+export function studioControls(
+  display: SiteCheckoutDisplay,
+  disabled: boolean,
+  patch: (updates: Partial<SiteCheckoutDisplay>) => void,
+) {
+  return {
+    text(field: StudioTextField, locked = false) {
+      const maxLength = field === "checkout_name" ? 40
+        : field === "checkout_help_url" ? undefined : CHECKOUT_FIELDS[field].limit;
+      return {
+        value: display[field] ?? "",
+        maxLength,
+        disabled: disabled || locked,
+        onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+          const text = event.target.value;
+          patch({ [field]: field === "checkout_name" ? text : text || null });
+        },
+      };
+    },
+    flag(field: FlagField) {
+      return {
+        checked: display[field],
+        disabled,
+        onCheckedChange: (checked: boolean) => patch({ [field]: checked }),
+      };
+    },
+    choice<K extends ChoiceField>(
+      field: K,
+      labels: Readonly<Record<SiteCheckoutDisplay[K], string>>,
+      afterChange?: () => void,
+    ) {
+      return {
+        value: display[field],
+        options: CHECKOUT_FIELDS[field].values,
+        labels,
+        disabled,
+        onChange: (next: string) => {
+          patch({ [field]: next });
+          afterChange?.();
+        },
+      };
+    },
+  };
+}
 
 type DockInputSpec = {
-  readonly field: DockTextField;
+  readonly field: StudioTextField;
   readonly label: string;
   readonly placeholder: string;
-  readonly maxLength: number;
   readonly width: string;
 };
 
 interface DockChoice {
-  field: DockChoiceField;
+  field: ChoiceField;
   label: string;
   options: readonly string[];
   labels: Readonly<Record<string, string>>;
   inspectorLabel: string;
 }
 
-function choice<K extends DockChoiceField>(
+function choice<K extends ChoiceField>(
   field: K,
   label: string,
-  options: readonly SiteCheckoutDisplay[K][],
   labels: Readonly<Record<SiteCheckoutDisplay[K], string>>,
   inspectorLabel = label,
 ): DockChoice {
-  return { field, label, options, labels, inspectorLabel };
+  return { field, label, options: CHECKOUT_FIELDS[field].values, labels, inspectorLabel };
 }
 
 export const qrChoices = [
-  choice("checkout_qr_dot_style", "码点", CHECKOUT_QR_DOT_STYLES, CHECKOUT_QR_DOT_STYLE_LABELS, "码点样式"),
-  choice("checkout_qr_center_badge", "中心图标", CHECKOUT_QR_CENTER_BADGES, CHECKOUT_QR_CENTER_BADGE_LABELS),
-  choice("checkout_qr_frame_style", "边框", CHECKOUT_QR_FRAME_STYLES, CHECKOUT_QR_FRAME_STYLE_LABELS, "外框"),
-  choice("checkout_qr_size", "二维码尺寸", CHECKOUT_QR_SIZES, CHECKOUT_QR_SIZE_LABELS, "尺寸"),
+  choice("checkout_qr_dot_style", "码点", CHECKOUT_QR_DOT_STYLE_LABELS, "码点样式"),
+  choice("checkout_qr_center_badge", "中心图标", CHECKOUT_QR_CENTER_BADGE_LABELS),
+  choice("checkout_qr_frame_style", "边框", CHECKOUT_QR_FRAME_STYLE_LABELS, "外框"),
+  choice("checkout_qr_size", "二维码尺寸", CHECKOUT_QR_SIZE_LABELS, "尺寸"),
 ];
 
 interface StudioTarget {
@@ -106,14 +125,12 @@ export const studioTargets: Readonly<Record<CheckoutStudioTarget, StudioTarget>>
         field: "checkout_name",
         label: "快捷修改收银台品牌名",
         placeholder: "收银台品牌名",
-        maxLength: 40,
         width: "w-36",
       },
       {
         field: "checkout_subtitle",
         label: "快捷修改品牌副标题",
         placeholder: "副标题（可选）",
-        maxLength: CHECKOUT_SUBTITLE_MAX_LENGTH,
         width: "w-40",
       },
     ],
@@ -123,10 +140,10 @@ export const studioTargets: Readonly<Record<CheckoutStudioTarget, StudioTarget>>
     tab: "assets",
     section: "assets",
     choices: [
-      choice("checkout_banner_height", "横幅高度", CHECKOUT_BANNER_HEIGHTS, {
+      choice("checkout_banner_height", "横幅高度", {
         sm: "紧凑", md: "标准", lg: "加高",
       }),
-      choice("checkout_banner_align", "横幅对齐", CHECKOUT_BANNER_ALIGNS, CHECKOUT_BANNER_ALIGN_LABELS),
+      choice("checkout_banner_align", "横幅对齐", CHECKOUT_BANNER_ALIGN_LABELS),
     ],
   },
   notice: {
@@ -137,11 +154,10 @@ export const studioTargets: Readonly<Record<CheckoutStudioTarget, StudioTarget>>
       field: "checkout_notice",
       label: "快捷修改公告文案",
       placeholder: "填写公告",
-      maxLength: CHECKOUT_TEXT_MAX_LENGTH,
       width: "w-48",
     }],
     choices: [
-      choice("checkout_notice_tone", "公告类型", CHECKOUT_NOTICE_TONES, {
+      choice("checkout_notice_tone", "公告类型", {
         info: "提示", warning: "提醒", danger: "警告", success: "优惠",
       }),
     ],
@@ -159,7 +175,6 @@ export const studioTargets: Readonly<Record<CheckoutStudioTarget, StudioTarget>>
       field: "checkout_pay_heading",
       label: "快捷修改付款主标题",
       placeholder: "支付宝付款",
-      maxLength: CHECKOUT_PAY_HEADING_MAX_LENGTH,
       width: "w-44",
     }],
   },
@@ -168,7 +183,7 @@ export const studioTargets: Readonly<Record<CheckoutStudioTarget, StudioTarget>>
     tab: "style",
     section: "style_tokens",
     choices: [
-      choice("checkout_amount_emphasis", "金额字号", CHECKOUT_AMOUNT_EMPHASES, {
+      choice("checkout_amount_emphasis", "金额字号", {
         standard: "常规字号", hero: "大号字体",
       }),
     ],
@@ -183,7 +198,6 @@ export const studioTargets: Readonly<Record<CheckoutStudioTarget, StudioTarget>>
       field: "checkout_payment_instructions",
       label: "快捷修改扫码指引",
       placeholder: "可使用 {amount} 插入金额",
-      maxLength: CHECKOUT_TEXT_MAX_LENGTH,
       width: "w-56",
     }],
   },
@@ -196,10 +210,9 @@ export const studioTargets: Readonly<Record<CheckoutStudioTarget, StudioTarget>>
       field: "checkout_query_button_label",
       label: "快捷修改查询按钮文案",
       placeholder: "我已付款，查询状态",
-      maxLength: CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH,
       width: "w-40",
     }],
-    choices: [choice("checkout_button_style", "按钮样式", CHECKOUT_BUTTON_STYLES, BUTTON_STYLE_SHORT_LABELS)],
+    choices: [choice("checkout_button_style", "按钮样式", BUTTON_STYLE_SHORT_LABELS)],
   },
   confirmed_guide: { title: "付款成功引导卡", tab: "content", section: "terminal" },
   footer: {
@@ -211,7 +224,6 @@ export const studioTargets: Readonly<Record<CheckoutStudioTarget, StudioTarget>>
       field: "checkout_footer_text",
       label: "快捷修改页脚文字",
       placeholder: "填写页脚文字",
-      maxLength: CHECKOUT_FOOTER_TEXT_MAX_LENGTH,
       width: "w-52",
     }],
   },

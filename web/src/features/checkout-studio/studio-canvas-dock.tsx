@@ -14,7 +14,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { SiteCheckoutDisplay } from "../../../../src/shared/checkout-display";
 import type { CheckoutStudioTarget } from "../../checkout/studio-preview-protocol";
 import { moveBlock } from "./studio-block-composer";
-import { studioTargets } from "./studio-targets";
+import { studioControls, studioTargets } from "./studio-targets";
 import { cn } from "cn";
 
 type Point = { x: number; y: number };
@@ -215,6 +215,7 @@ export function StudioCanvasDock({
 
   if (!target) return null;
 
+  const controls = studioControls(display, disabled, onPatch);
   const { title, inputs, choices } = studioTargets[target];
   const summary = display.checkout_summary_blocks;
   const payment = display.checkout_payment_blocks;
@@ -301,21 +302,15 @@ export function StudioCanvasDock({
       )}>
         {target === "instructions" && !display.checkout_show_payment_instructions ? (
           <Badge variant="secondary">自定义指引已隐藏，可在「内容」中开启</Badge>
-        ) : inputs?.map(({ field, label, maxLength, placeholder, width }, i) => (
+        ) : inputs?.map(({ field, label, placeholder, width }, i) => (
           <Input
             key={field}
             ref={i === 0 ? inlineInputRef : undefined}
             aria-label={label}
-            value={display[field] ?? ""}
-            disabled={disabled}
-            maxLength={maxLength}
+            {...controls.text(field)}
             placeholder={placeholder}
             className={cn("h-8 grow text-xs", width)}
             onKeyDown={handleInlineKeyDown}
-            onChange={(event) => {
-              const text = event.target.value;
-              onPatch({ [field]: field === "checkout_name" ? text : text || null });
-            }}
           />
         ))}
         {choices?.map(({ field, label, options, labels }) => (
