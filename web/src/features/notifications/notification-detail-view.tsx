@@ -10,9 +10,9 @@ import type { WebhookAttempt, WebhookDeliveryDetail } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
 import {
   MetaRow,
-  MobileBackLink,
   SectionBlock,
 } from "@/components/detail-layout";
+import { RecordDot, RecordFallback, RecordLayout } from "@/components/record-layout";
 import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { RawJsonAction } from "@/components/raw-json-menu";
@@ -67,41 +67,9 @@ export function NotificationDetailView({
     mode === "sheet",
   );
 
-  if (detailQuery.isPending) {
-    if (mode === "page") {
-      return (
-        <div className="flex flex-col gap-6">
-          {backTo && <MobileBackLink to={backTo} label={backLabel} />}
-          <div className="flex flex-col gap-2">
-            <Skeleton className="h-4 w-24" />
-            <Skeleton className="h-8 w-52" />
-            <Skeleton className="h-4 w-72" />
-          </div>
-          <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_336px]">
-            <Skeleton className="h-48 w-full rounded-xl" />
-            <Skeleton className="h-64 w-full rounded-xl" />
-          </div>
-        </div>
-      );
-    }
-    return (
-      <div className="flex flex-col gap-4">
-        <Skeleton className="h-24 w-full rounded-xl" />
-        <Skeleton className="h-40 w-full rounded-xl" />
-      </div>
-    );
-  }
-
-  if (detailQuery.error || !detailQuery.data?.data) {
-    return (
-      <div className="flex flex-col gap-4">
-        {mode === "page" && backTo && <MobileBackLink to={backTo} label={backLabel} />}
-        <ErrorState
-          error={detailQuery.error ?? new Error("找不到该通知记录。")}
-          onRetry={() => void detailQuery.refetch()}
-        />
-      </div>
-    );
+  const view = { kind: "notification", mode, backTo, backLabel } as const;
+  if (detailQuery.isPending || detailQuery.error || !detailQuery.data?.data) {
+    return <RecordFallback view={view} query={detailQuery} />;
   }
 
   const detail = detailQuery.data.data;
@@ -406,96 +374,55 @@ export function NotificationDetailView({
     </div>
   );
 
-  return mode === "page" ? (
-    <div className="flex flex-col gap-6">
-      <header className="flex flex-col gap-3 border-b border-border/75 pb-5">
-        {backTo && <MobileBackLink to={backTo} label={backLabel} />}
-        <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-              <span>回调通知</span>
-              <span
-                aria-hidden="true"
-                className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
-              />
-              <span>{resolvedSite}</span>
-              <span
-                aria-hidden="true"
-                className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
-              />
-              <span>{formatLabel}</span>
-            </p>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="min-w-0 text-[22px] leading-tight font-semibold tracking-[-0.025em] text-foreground md:text-2xl">
-                {webhookEventLabel(event.event_type)}
-              </h1>
-              <StatusPill
-                spec={statusMeta}
-                pulse={inFlight}
-              />
-              {isDeadLetter && <Badge variant="outline">已停止重试</Badge>}
-              {!detail.is_latest && <Badge variant="secondary">历史批次</Badge>}
-              {reminderIgnored && <Badge variant="secondary">已忽略提醒</Badge>}
-            </div>
-            <CopyText label={payloadOrderNo ? "复制商户单号" : "复制订单编号"}
-              value={orderNo} wrap className="w-fit font-mono text-sm" />
-            <p className="break-all font-mono text-xs text-muted-foreground">
-              {target.target_url}
-            </p>
-          </div>
-          {actionControls}
-        </div>
-      </header>
-
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_336px] xl:gap-8">
-        <div className="flex min-w-0 flex-col gap-6">
-          {alerts}
-          {attemptsSection}
-          {payloadDisclosure}
-        </div>
-        <aside className="order-first min-w-0 self-start xl:sticky xl:top-[calc(var(--header-height)+1rem)] xl:order-none">
-          {metaCard}
-        </aside>
-      </div>
-    </div>
-  ) : (
-    <div className="flex flex-col gap-5">
-      <div className="flex flex-col gap-3 border-b border-border/75 pb-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <StatusPill
-            spec={statusMeta}
-            size="xs"
-            pulse={inFlight}
+  const compact = mode === "sheet";
+  const badgeClass = compact ? "h-5 text-xs" : undefined;
+  const badgeVariant = compact ? "outline" : "secondary";
+  const heading = {
+    title: webhookEventLabel(event.event_type),
+    context: (
+      <>
+        <span>回调通知</span>
+        <RecordDot />
+        <span>{resolvedSite}</span>
+        <RecordDot />
+        <span>{formatLabel}</span>
+      </>
+    ),
+    status: (
+      <>
+        <StatusPill spec={statusMeta} size={compact ? "xs" : "sm"} pulse={inFlight} />
+        {isDeadLetter && <Badge variant="outline" className={badgeClass}>已停止重试</Badge>}
+        {compact && <span className="text-xs text-muted-foreground">{formatLabel} · {resolvedSite}</span>}
+        {!detail.is_latest && <Badge variant={badgeVariant} className={badgeClass}>历史批次</Badge>}
+        {reminderIgnored && <Badge variant={badgeVariant} className={badgeClass}>已忽略提醒</Badge>}
+      </>
+    ),
+    description: (
+      <>
+        {!compact && (
+          <CopyText
+            label={payloadOrderNo ? "复制商户单号" : "复制订单编号"}
+            value={orderNo}
+            wrap
+            className="w-fit font-mono text-sm"
           />
-          {isDeadLetter && (
-            <Badge variant="outline" className="h-5 text-xs">
-              已停止重试
-            </Badge>
-          )}
-          <span className="text-xs text-muted-foreground">
-            {formatLabel} · {resolvedSite}
-          </span>
-          {!detail.is_latest && (
-            <Badge variant="outline" className="h-5 text-xs">
-              历史批次
-            </Badge>
-          )}
-          {reminderIgnored && (
-            <Badge variant="secondary" className="h-5 text-xs">
-              已忽略提醒
-            </Badge>
-          )}
-        </div>
-        <p className="break-all font-mono text-xs text-muted-foreground">
-          {target.target_url}
-        </p>
-        {actionControls}
-      </div>
-      {alerts}
-      {metaCard}
+        )}
+        <p className="break-all font-mono text-xs text-muted-foreground">{target.target_url}</p>
+      </>
+    ),
+  };
+
+  return (
+    <RecordLayout
+      view={view}
+      heading={heading}
+      actions={actionControls}
+      alerts={alerts}
+      summary={metaCard}
+    >
       {attemptsSection}
       {payloadDisclosure}
-    </div>
+    </RecordLayout>
   );
 }
 

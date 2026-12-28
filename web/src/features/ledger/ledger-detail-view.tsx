@@ -6,9 +6,9 @@ import { cn } from "cn";
 import { api, result, type AdminLedgerDetail } from "@/api/client";
 import { MAX_RECEIVED_AMOUNT_CENTS } from "../../../../src/shared/order-amount";
 import { CopyText } from "@/components/copy-text";
-import { MetaRow, MobileBackLink, SectionBlock } from "@/components/detail-layout";
+import { MetaRow, SectionBlock } from "@/components/detail-layout";
+import { RecordDot, RecordFallback, RecordLayout, type RecordView } from "@/components/record-layout";
 import { Disclosure } from "@/components/disclosure";
-import { ErrorState } from "@/components/error-state";
 import { JsonDialog } from "@/components/json-dialog";
 import { ManualSettlementDialog } from "@/components/manual-settlement-dialog";
 import { RawJsonMenu } from "@/components/raw-json-menu";
@@ -17,7 +17,6 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
-import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
   TableBody,
@@ -44,8 +43,7 @@ type LedgerDetailProps = {
   backTo?: string;
 };
 
-export function LedgerDetailView(props: LedgerDetailProps) {
-  const { ledgerEntryId, mode = "page", backTo } = props;
+export function LedgerDetailView({ ledgerEntryId, mode = "page", backTo }: LedgerDetailProps) {
   const detailQuery = useQuery({
     queryKey: ["ledger-detail", ledgerEntryId],
     placeholderData: mode === "sheet" ? keepPreviousData : undefined,
@@ -53,37 +51,9 @@ export function LedgerDetailView(props: LedgerDetailProps) {
       result(api.getAdministratorLedgerEntry({ path: { ledgerEntryId }, signal })),
   });
 
-  if (detailQuery.isPending) {
-    if (mode === "page") {
-      return (
-        <div className="flex flex-col gap-6">
-          {backTo && <MobileBackLink to={backTo} label="返回流水对账" />}
-          <Skeleton className="h-24 w-full rounded-xl" />
-          <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_336px]">
-            <Skeleton className="h-44 w-full rounded-xl" />
-            <Skeleton className="h-60 w-full rounded-xl" />
-          </div>
-        </div>
-      );
-    }
-    return (
-      <div className="flex flex-col gap-4">
-        <Skeleton className="h-24 w-full rounded-xl" />
-        <Skeleton className="h-40 w-full rounded-xl" />
-      </div>
-    );
-  }
-
-  if (detailQuery.error || !detailQuery.data?.data) {
-    return (
-      <div className="flex flex-col gap-4">
-        {mode === "page" && backTo && <MobileBackLink to={backTo} label="返回流水对账" />}
-        <ErrorState
-          error={detailQuery.error ?? new Error("找不到该流水记录。")}
-          onRetry={() => void detailQuery.refetch()}
-        />
-      </div>
-    );
+  const view = { kind: "ledger", mode, backTo, backLabel: "返回流水对账" } as const;
+  if (detailQuery.isPending || detailQuery.error || !detailQuery.data?.data) {
+    return <RecordFallback view={view} query={detailQuery} />;
   }
 
   // A placeholder can be inspected, but its dialogs must not follow the new record.
@@ -91,7 +61,8 @@ export function LedgerDetailView(props: LedgerDetailProps) {
   return (
     <LedgerRecord
       key={`${ledgerEntryId}:${placeholder}`}
-      {...props}
+      ledgerEntryId={ledgerEntryId}
+      view={view}
       entry={detailQuery.data.data}
       placeholder={placeholder}
     />
@@ -112,8 +83,14 @@ function LinkOrder({ ledger }: { ledger: AdminLedgerDetail["sources"][number] })
 }
 
 function LedgerRecord({
-  ledgerEntryId, mode = "page", backTo, entry, placeholder,
-}: LedgerDetailProps & { entry: AdminLedgerDetail; placeholder: boolean }) {
+  ledgerEntryId, view, entry, placeholder,
+}: {
+  ledgerEntryId: string;
+  view: RecordView;
+  entry: AdminLedgerDetail;
+  placeholder: boolean;
+}) {
+  const { mode } = view;
   const { demoReadOnly } = useAuth();
   const [jsonTarget, setJsonTarget] = useState<{ title: string; value: unknown } | null>(null);
   const source = entry.sources.find((item) => item.ledger_entry_id === ledgerEntryId);
@@ -269,10 +246,7 @@ function LedgerRecord({
                   <span className="shrink-0 whitespace-nowrap">
                     {m.site_name ?? m.api_client_id}
                   </span>
-                  <span
-                    aria-hidden="true"
-                    className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
-                  />
+                  <RecordDot />
                   <span className="min-w-0 truncate" title={m.product_name}>
                     {m.product_name}
                   </span>
@@ -424,95 +398,62 @@ function LedgerRecord({
     </SectionBlock>
   );
 
+  const heading = {
+    title: amountDisplay,
+    context: (
+      <>
+        <span>支付宝流水</span>
+        {entry.environment === "SANDBOX" && (
+          <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
+            沙箱
+          </Badge>
+        )}
+        {facts.direction && (
+          <>
+            <RecordDot />
+            <span>{LEDGER_DIRECTION_LABEL[facts.direction] ?? facts.direction}</span>
+          </>
+        )}
+        {facts.occurred_at && (
+          <>
+            <RecordDot />
+            <span>{preciseDateTime(facts.occurred_at)}</span>
+          </>
+        )}
+      </>
+    ),
+    status: (
+      <>
+        {entry.states.map((st) => (
+          <StatusPill key={st} spec={ledgerStateSpec(st)} size={mode === "sheet" ? "xs" : "sm"} />
+        ))}
+        {mode === "page" && entry.source_record_count > 1 && (
+          <Badge variant="secondary" className="tabular-nums">
+            {entry.source_record_count} 份副本
+          </Badge>
+        )}
+      </>
+    ),
+    description: (facts.other_account || facts.memo) && (
+      <p className="text-sm text-muted-foreground wrap-anywhere">
+        {facts.other_account ?? facts.memo}
+      </p>
+    ),
+  };
+
   return (
     <>
-      {mode === "page" ? (
-        <div className="flex flex-col gap-6">
-          <header className="flex flex-col gap-3 border-b border-border/75 pb-5">
-            {backTo && <MobileBackLink to={backTo} label="返回流水对账" />}
-            <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-              <div className="flex min-w-0 flex-col gap-1.5">
-                <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-                  <span>支付宝流水</span>
-                  {entry.environment === "SANDBOX" && (
-                    <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
-                      沙箱
-                    </Badge>
-                  )}
-                  {facts.direction && (
-                    <>
-                      <span
-                        aria-hidden="true"
-                        className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
-                      />
-                      <span>{LEDGER_DIRECTION_LABEL[facts.direction] ?? facts.direction}</span>
-                    </>
-                  )}
-                  {facts.occurred_at && (
-                    <>
-                      <span
-                        aria-hidden="true"
-                        className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
-                      />
-                      <span>{preciseDateTime(facts.occurred_at)}</span>
-                    </>
-                  )}
-                </p>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h1 className="text-3xl leading-none font-semibold tracking-[-0.03em] text-foreground tabular-nums md:text-[34px]">
-                    {amountDisplay}
-                  </h1>
-                  {entry.states.map((st) => (
-                    <StatusPill key={st} spec={ledgerStateSpec(st)} />
-                  ))}
-                  {entry.source_record_count > 1 && (
-                    <Badge variant="secondary" className="tabular-nums">
-                      {entry.source_record_count} 份副本
-                    </Badge>
-                  )}
-                </div>
-                {(facts.other_account || facts.memo) && (
-                  <p className="text-sm text-muted-foreground wrap-anywhere">
-                    {facts.other_account ?? facts.memo}
-                  </p>
-                )}
-              </div>
-              {actionControls}
-            </div>
-          </header>
-
-          <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_336px] xl:gap-8">
-            <div className="flex min-w-0 flex-col gap-6">
-              {inconsistencyAlert}
-              {matchesSection}
-              {conflictsSection}
-              {sourcesSection}
-            </div>
-            <aside className="order-first min-w-0 self-start xl:sticky xl:top-[calc(var(--header-height)+1rem)] xl:order-none">
-              {factsCard}
-            </aside>
-          </div>
-        </div>
-      ) : (
-        <div className="flex flex-col gap-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/75 pb-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-2xl font-semibold tracking-[-0.03em] text-foreground tabular-nums">
-                {amountDisplay}
-              </span>
-              {entry.states.map((st) => (
-                <StatusPill key={st} spec={ledgerStateSpec(st)} size="xs" />
-              ))}
-            </div>
-            {actionControls}
-          </div>
-          {inconsistencyAlert}
-          {factsCard}
-          {matchesSection}
-          {conflictsSection}
-          {sourcesSection}
-        </div>
-      )}
+      <RecordLayout
+        view={view}
+        heading={heading}
+        actions={actionControls}
+        alerts={inconsistencyAlert}
+        summary={factsCard}
+      >
+        {matchesSection}
+        {conflictsSection}
+        {sourcesSection}
+      </RecordLayout>
 
       <JsonDialog
         open={jsonTarget !== null}

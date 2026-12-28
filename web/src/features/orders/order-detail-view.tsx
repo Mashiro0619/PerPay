@@ -26,10 +26,10 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyText } from "@/components/copy-text";
 import {
   MetaRow,
-  MobileBackLink,
   SectionBlock,
   StepProgressBar,
 } from "@/components/detail-layout";
+import { RecordDot, RecordFallback, RecordLayout } from "@/components/record-layout";
 import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { JsonDialog } from "@/components/json-dialog";
@@ -206,36 +206,8 @@ function OrderPane({
     [order],
   );
 
-  if (detailQuery.isPending) {
-    if (mode === "page") {
-      return (
-        <div className="flex flex-col gap-6">
-          {backTo && <MobileBackLink to={backTo} label="返回订单" />}
-          <div className="flex flex-col gap-2">
-            <Skeleton className="h-4 w-24" />
-            <Skeleton className="h-10 w-48" />
-            <Skeleton className="h-4 w-64" />
-          </div>
-          <div className="grid grid-cols-1 gap-6 xl:@min-[52rem]/main:grid-cols-[minmax(0,1fr)_21rem] xl:@min-[52rem]/main:gap-8">
-            <div className="flex flex-col gap-6">
-              <Skeleton className="h-36 w-full rounded-xl" />
-              <Skeleton className="h-36 w-full rounded-xl" />
-            </div>
-            <Skeleton className="h-72 w-full rounded-xl" />
-          </div>
-        </div>
-      );
-    }
-    return (
-      <div className="flex flex-col gap-4">
-        <Skeleton className="h-24 w-full rounded-xl" />
-        <Skeleton className="h-40 w-full rounded-xl" />
-        <Skeleton className="h-32 w-full rounded-xl" />
-      </div>
-    );
-  }
-
-  if (detailQuery.error || !order) {
+  const view = { kind: "order", mode, backTo, backLabel: "返回订单" } as const;
+  if (detailQuery.isPending || detailQuery.error || !order) {
     if (detailQuery.error instanceof ApiError && detailQuery.error.status === 404) {
       return (
         <div className="flex flex-col items-start gap-3">
@@ -246,15 +218,7 @@ function OrderPane({
         </div>
       );
     }
-    return (
-      <div className="flex flex-col gap-4">
-        {mode === "page" && backTo && <MobileBackLink to={backTo} label="返回订单" />}
-        <ErrorState
-          error={detailQuery.error ?? new Error("找不到该订单。")}
-          onRetry={() => void detailQuery.refetch()}
-        />
-      </div>
-    );
+    return <RecordFallback view={view} query={detailQuery} />;
   }
 
   const staleOrder = detailQuery.isPlaceholderData || order.order_id !== orderId;
@@ -1076,90 +1040,56 @@ function OrderPane({
     </div>
   );
 
+  const compact = mode === "sheet";
+  const heading = {
+    title: headline,
+    context: (
+      <>
+        <span>订单</span>
+        <RecordDot />
+        <span className="min-w-0 wrap-anywhere">{resolvedSiteName}</span>
+        <RecordDot />
+        <span>{preciseDateTime(order.created_at)}</span>
+      </>
+    ),
+    status: (
+      <>
+        <StatusPill spec={primaryStatus} size={compact ? "xs" : "sm"} pulse={isLivePending} />
+        {order.refund_mark.marked && (
+          <Badge variant="outline" className={compact ? "h-5 text-xs" : undefined}>已退</Badge>
+        )}
+        {order.refund.status !== "NONE" && (
+          <StatusPill spec={REFUND_STATUS_META[order.refund.status]} size="xs" />
+        )}
+      </>
+    ),
+    description: (
+      <div className="flex min-w-0 flex-col items-start gap-1 pt-0.5 text-sm text-muted-foreground sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
+        <span className="min-w-0 font-medium text-foreground/90 wrap-break-word">
+          {order.product_name}
+        </span>
+        <span
+          aria-hidden="true"
+          className="hidden size-0.5 shrink-0 rounded-full bg-muted-foreground/55 sm:inline-block"
+        />
+        <CopyText subtle wrap value={order.merchant_order_no} label="商户单号" className="[&>span]:text-balance" />
+      </div>
+    ),
+  };
+
   return (
     <>
-      {mode === "page" ? (
-        <div className="flex flex-col gap-6">
-          <header className="flex flex-col gap-3 border-b border-border/75 pb-5">
-            {backTo && <MobileBackLink to={backTo} label="返回订单" />}
-            <div className="flex flex-col gap-4 md:@min-[24rem]/main:flex-row md:@min-[24rem]/main:items-end md:@min-[24rem]/main:justify-between">
-              <div className="flex min-w-0 flex-col gap-1.5">
-                <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-                  <span>订单</span>
-                  <span
-                    aria-hidden="true"
-                    className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
-                  />
-                  <span className="min-w-0 wrap-anywhere">{resolvedSiteName}</span>
-                  <span
-                    aria-hidden="true"
-                    className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
-                  />
-                  <span>{preciseDateTime(order.created_at)}</span>
-                </p>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h1 className="text-3xl leading-none font-semibold tracking-[-0.03em] text-foreground tabular-nums md:text-[34px]">
-                    {headline}
-                  </h1>
-                  <StatusPill spec={primaryStatus} pulse={isLivePending} />
-                  {order.refund_mark.marked && <Badge variant="outline">已退</Badge>}
-                  {order.refund.status !== "NONE" && (
-                    <StatusPill spec={REFUND_STATUS_META[order.refund.status]} size="xs" />
-                  )}
-                </div>
-                <div className="flex min-w-0 flex-col items-start gap-1 pt-0.5 text-sm text-muted-foreground sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
-                  <span className="min-w-0 font-medium text-foreground/90 wrap-break-word">
-                    {order.product_name}
-                  </span>
-                  <span
-                    aria-hidden="true"
-                    className="hidden size-0.5 shrink-0 rounded-full bg-muted-foreground/55 sm:inline-block"
-                  />
-                  <CopyText subtle wrap value={order.merchant_order_no} label="商户单号" className="[&>span]:text-balance" />
-                </div>
-              </div>
-              {actionControls}
-            </div>
-          </header>
-
-          <div className="grid grid-cols-1 gap-6 xl:@min-[52rem]/main:grid-cols-[minmax(0,1fr)_21rem] xl:@min-[52rem]/main:gap-8">
-            <div className="flex min-w-0 flex-col gap-6">
-              {disputeBanner}
-              {matchSection}
-              {notificationsSection}
-              {timelineSection}
-            </div>
-            <aside className="order-first flex min-w-0 flex-col gap-4 self-start xl:@min-[52rem]/main:sticky xl:@min-[52rem]/main:top-[calc(var(--header-height)+1rem)] xl:@min-[52rem]/main:order-none">
-              {inspectorCard}
-            </aside>
-          </div>
-        </div>
-      ) : (
-        <div className="flex flex-col gap-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/75 pb-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-2xl font-semibold tracking-[-0.03em] text-foreground tabular-nums">
-                {headline}
-              </span>
-              <StatusPill spec={primaryStatus} size="xs" pulse={isLivePending} />
-              {order.refund_mark.marked && (
-                <Badge variant="outline" className="h-5 text-xs">
-                  已退
-                </Badge>
-              )}
-              {order.refund.status !== "NONE" && (
-                <StatusPill spec={REFUND_STATUS_META[order.refund.status]} size="xs" />
-              )}
-            </div>
-            {actionControls}
-          </div>
-          {disputeBanner}
-          {inspectorCard}
-          {matchSection}
-          {notificationsSection}
-          {timelineSection}
-        </div>
-      )}
+      <RecordLayout
+        view={view}
+        heading={heading}
+        actions={actionControls}
+        alerts={disputeBanner}
+        summary={inspectorCard}
+      >
+        {matchSection}
+        {notificationsSection}
+        {timelineSection}
+      </RecordLayout>
 
       <ConfirmDialog
         open={dialog?.kind === "close" && !staleOrder}
