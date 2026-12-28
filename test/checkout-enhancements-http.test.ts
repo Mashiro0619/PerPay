@@ -12,7 +12,7 @@ import { checkoutLogoVersion } from "../src/shared/checkout-logo.ts";
 import { siteDisplaySchema } from "../src/sites/model.ts";
 import { DATABASE_COMPATIBILITY } from "../src/version.ts";
 import { seedFixedSite } from "./fixed-site-fixture.ts";
-import { createSitePaymentFixture } from "./site-payment-fixture.ts";
+import { checkoutHttpServices, createSitePaymentFixture } from "./site-payment-fixture.ts";
 import { createV1Database } from "./v1-schema-fixture.ts";
 import { makePng, pngChunk, pngFile, pngHeader } from "./png-fixture.ts";
 
@@ -66,41 +66,7 @@ describe("checkout enhancements HTTP & SSR integration", () => {
         }),
       ).order;
 
-      const healthy = () => ({
-        enabled: true,
-        state: "healthy" as const,
-        inFlight: false,
-        lastAttemptAt: f.now(),
-        lastSuccessAt: f.now(),
-        lastErrorCode: null,
-        consecutiveFailures: 0,
-        paymentRevision: f.settings.instanceSnapshot().paymentRevision,
-      });
-      const app = createApp({
-        ...f,
-        startedAt: new Date(),
-        clock: f.now,
-        runtimeStatus: () => ({
-          configured: true,
-          transitioning: false,
-          paymentRevision: f.settings.instanceSnapshot().paymentRevision,
-          activeProviderAccountKey: f.settings.instanceSnapshot().activeProviderAccountKey,
-          scanIntervalMilliseconds: 60_000,
-          maximumSuccessAgeMilliseconds: 120_000,
-        }),
-        ledgerHealth: healthy,
-        accountHealth: () => ({
-          state: "healthy" as const,
-          lastSuccessAt: f.now(),
-          lastErrorCode: null,
-          collectionReady: true,
-        }),
-        reconciliationHealth: () => ({
-          ...healthy(),
-          pendingOrders: 1,
-          continuationPending: false,
-        }),
-      });
+      const app = createApp(checkoutHttpServices(f));
 
       // Public JSON exposes version & new display fields, never raw base64.
       const apiRes = await app.request(`/api/public/v1/checkouts/${order.checkoutToken}`);

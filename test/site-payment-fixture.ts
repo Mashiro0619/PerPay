@@ -25,3 +25,41 @@ export async function createSitePaymentFixture() {
     },
   };
 }
+
+export function checkoutHttpServices(f: Awaited<ReturnType<typeof createSitePaymentFixture>>) {
+  const healthy = () => ({
+    enabled: true,
+    state: "healthy" as const,
+    inFlight: false,
+    lastAttemptAt: f.now(),
+    lastSuccessAt: f.now(),
+    lastErrorCode: null,
+    consecutiveFailures: 0,
+    paymentRevision: f.settings.instanceSnapshot().paymentRevision,
+  });
+  return {
+    ...f,
+    startedAt: new Date(),
+    clock: f.now,
+    runtimeStatus: () => ({
+      configured: true,
+      transitioning: false,
+      paymentRevision: f.settings.instanceSnapshot().paymentRevision,
+      activeProviderAccountKey: f.settings.instanceSnapshot().activeProviderAccountKey,
+      scanIntervalMilliseconds: 60_000,
+      maximumSuccessAgeMilliseconds: 120_000,
+    }),
+    ledgerHealth: healthy,
+    accountHealth: () => ({
+      state: "healthy" as const,
+      lastSuccessAt: f.now(),
+      lastErrorCode: null,
+      collectionReady: true,
+    }),
+    reconciliationHealth: () => ({
+      ...healthy(),
+      pendingOrders: 1,
+      continuationPending: false,
+    }),
+  };
+}

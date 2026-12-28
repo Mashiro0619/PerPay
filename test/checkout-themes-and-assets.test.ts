@@ -35,7 +35,7 @@ import {
 import { sanitizeCheckoutCustomCss } from "../src/shared/checkout-custom-css.ts";
 import { renderQrCodeSvg } from "../src/shared/qr-svg.ts";
 import { HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
-import { createSitePaymentFixture } from "./site-payment-fixture.ts";
+import { checkoutHttpServices, createSitePaymentFixture } from "./site-payment-fixture.ts";
 import { makePng, pngChunk } from "./png-fixture.ts";
 
 function makeStaticVp8lWebp(width: number, height: number): Uint8Array {
@@ -206,46 +206,9 @@ async function loginAdmin(app: ReturnType<typeof createApp>, origin = "http://lo
 
 function createTestHttpApp(
   f: Awaited<ReturnType<typeof createSitePaymentFixture>>,
-  options?: { readonly demoMode?: boolean; readonly checkoutThemes?: CheckoutThemeStore },
+  options: { readonly demoMode?: boolean; readonly checkoutThemes: CheckoutThemeStore },
 ) {
-  const healthy = () => ({
-    enabled: true,
-    state: "healthy" as const,
-    inFlight: false,
-    lastAttemptAt: f.now(),
-    lastSuccessAt: f.now(),
-    lastErrorCode: null,
-    consecutiveFailures: 0,
-    paymentRevision: f.settings.instanceSnapshot().paymentRevision,
-  });
-  const checkoutThemes = options?.checkoutThemes ?? new CheckoutThemeStore(f.database);
-  return createApp({
-    ...f,
-    checkoutThemes,
-    demoMode: options?.demoMode ?? false,
-    startedAt: new Date(),
-    clock: f.now,
-    runtimeStatus: () => ({
-      configured: true,
-      transitioning: false,
-      paymentRevision: f.settings.instanceSnapshot().paymentRevision,
-      activeProviderAccountKey: f.settings.instanceSnapshot().activeProviderAccountKey,
-      scanIntervalMilliseconds: 60_000,
-      maximumSuccessAgeMilliseconds: 120_000,
-    }),
-    ledgerHealth: healthy,
-    accountHealth: () => ({
-      state: "healthy" as const,
-      lastSuccessAt: f.now(),
-      lastErrorCode: null,
-      collectionReady: true,
-    }),
-    reconciliationHealth: () => ({
-      ...healthy(),
-      pendingOrders: 1,
-      continuationPending: false,
-    }),
-  });
+  return createApp({ ...checkoutHttpServices(f), demoMode: false, ...options });
 }
 
 describe("checkout custom color calibration & theme JSON", () => {
