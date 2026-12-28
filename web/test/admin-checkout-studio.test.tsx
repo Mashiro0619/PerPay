@@ -153,6 +153,35 @@ describe("CheckoutStudio 1:1 workbench", () => {
     expect(screen.getByRole("alertdialog")).toHaveAttribute("data-open");
   });
 
+  it("keeps the library and pending sync open when the disabled submit button loses focus", async () => {
+    const user = userEvent.setup();
+    mockTheme();
+    const data = {
+      revision: 1,
+      preview_token: "sample-preview",
+      sites: [{ client_id: "a", name: "网站", changed_fields: ["checkout_desktop_layout"] }],
+    };
+    vi.spyOn(api, "previewCheckoutThemeSync").mockResolvedValue({
+      data: { data }, response: Response.json({ data }),
+    } as never);
+    const pending = Promise.withResolvers<never>();
+    const sync = vi.spyOn(api, "syncCheckoutTheme").mockReturnValue(pending.promise);
+    render(<StudioHarness />);
+    await user.click(screen.getByRole("button", { name: "主题库" }));
+    await user.click(await screen.findByRole("button", { name: "同步绑定站" }));
+    const submit = await screen.findByRole("button", { name: "确认同步到 1 个网站" });
+    await user.click(submit);
+    expect(submit).toBeDisabled();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "同步主题「测试主题」" })).toBeVisible();
+    expect(sync).toHaveBeenCalledOnce();
+
+    const result = { data: { synced_site_count: 1 } };
+    await act(async () => pending.resolve({ data: result, response: Response.json(result) } as never));
+    await waitFor(() => expect(submit).not.toBeInTheDocument());
+    expect(screen.getByRole("dialog", { name: "收银台主题库" })).toBeVisible();
+  });
+
   it("does not reopen a synchronization prompt after closing the theme library", async () => {
     mockTheme();
     const pending = Promise.withResolvers<never>();

@@ -281,274 +281,272 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
   }
 
   return (
-    <>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl">
-          <DialogHeader className="pr-8">
-            <DialogTitle className="flex items-center gap-2">
-              <LayersIcon className="size-4" aria-hidden="true" />
-              <span>收银台主题库</span>
-            </DialogTitle>
-            <DialogDescription>
-              各网站共用外观，文案、客服和跳转设置各自保留。
-            </DialogDescription>
-          </DialogHeader>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl">
+        <DialogHeader className="pr-8">
+          <DialogTitle className="flex items-center gap-2">
+            <LayersIcon className="size-4" aria-hidden="true" />
+            <span>收银台主题库</span>
+          </DialogTitle>
+          <DialogDescription>
+            各网站共用外观，文案、客服和跳转设置各自保留。
+          </DialogDescription>
+        </DialogHeader>
 
-          {!disabled && (
-            <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3">
-              {!draft ? (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-xs text-muted-foreground">
-                      网站已有的横幅和背景优先于主题图片。
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => setDraft({ name: "", description: "", cloneAssets: false })}
-                  >
-                    <PlusIcon data-icon="inline-start" aria-hidden="true" />
-                    保存为新主题
-                  </Button>
+        {!disabled && (
+          <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3">
+            {!draft ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs text-muted-foreground">
+                    网站已有的横幅和背景优先于主题图片。
+                  </p>
                 </div>
-              ) : (
-                <div className="flex flex-col gap-3">
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    <Field>
-                      <FieldLabel htmlFor={`${idPrefix}-name`} className="text-xs">
-                        主题名称
-                      </FieldLabel>
-                      <Input
-                        id={`${idPrefix}-name`}
-                        value={draft.name}
-                        maxLength={40}
-                        placeholder="例如：主站极简深蓝"
-                        className="h-8 text-xs"
-                        onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                      />
-                    </Field>
-                    <Field>
-                      <FieldLabel htmlFor={`${idPrefix}-desc`} className="text-xs">
-                        备注（可选）
-                      </FieldLabel>
-                      <Input
-                        id={`${idPrefix}-desc`}
-                        value={draft.description}
-                        maxLength={120}
-                        placeholder="适合发卡站 / 会员订阅页"
-                        className="h-8 text-xs"
-                        onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-                      />
-                    </Field>
-                  </div>
-                  <Field orientation="horizontal" className="items-center gap-2">
-                    <Checkbox
-                      id={`${idPrefix}-clone-assets`}
-                      checked={draft.cloneAssets}
-                      onCheckedChange={(c) => setDraft({ ...draft, cloneAssets: Boolean(c) })}
-                    />
-                    <FieldLabel
-                      htmlFor={`${idPrefix}-clone-assets`}
-                      className="cursor-pointer text-xs font-normal text-muted-foreground"
-                    >
-                      复制预览中的横幅和背景，不含 Logo 和客服码
-                    </FieldLabel>
-                  </Field>
-                  <div className="flex items-center justify-end gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={creating}
-                      onClick={() => setDraft(null)}
-                    >
-                      取消
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      disabled={creating || !draft.name.trim()}
-                      onClick={() => void handleCreate()}
-                    >
-                      <SaveIcon data-icon="inline-start" aria-hidden="true" />
-                      <ButtonBusyContent pending={creating}>确认保存</ButtonBusyContent>
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="min-h-40 flex-1 overflow-y-auto pr-1">
-            {themesQuery.isPending ? (
-              <div className="flex flex-col gap-2.5">
-                <Skeleton className="h-20 w-full rounded-lg" />
-                <Skeleton className="h-20 w-full rounded-lg" />
-              </div>
-            ) : themesQuery.error ? (
-              <div className="flex items-center justify-between rounded-lg border border-danger-foreground/25 bg-danger/15 px-3 py-3 text-xs text-danger-foreground">
-                <span>加载收银台主题库失败，请重试。</span>
                 <Button
                   type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => void themesQuery.refetch()}
+                  size="sm"
+                  onClick={() => setDraft({ name: "", description: "", cloneAssets: false })}
                 >
-                  重试
+                  <PlusIcon data-icon="inline-start" aria-hidden="true" />
+                  保存为新主题
                 </Button>
               </div>
-            ) : themes.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed py-10 text-center">
-                <LayersIcon className="size-5 text-muted-foreground" aria-hidden="true" />
-                <p className="text-sm font-medium text-foreground">暂无主题</p>
-              </div>
             ) : (
-              <div className="flex flex-col gap-2.5">
-                {themes.map((theme) => {
-                  const cfg = theme.theme_config;
-                  const layoutLabel =
-                    CHECKOUT_DESKTOP_LAYOUT_LABELS[
-                      (cfg.checkout_desktop_layout ?? "split") as keyof typeof CHECKOUT_DESKTOP_LAYOUT_LABELS
-                    ] ?? "全屏分屏";
-                  const accentKey = cfg.checkout_brand_accent ?? "default";
-                  const accentLabel =
-                    cfg.checkout_brand_color ??
-                    CHECKOUT_BRAND_ACCENT_LABELS[
-                      accentKey as keyof typeof CHECKOUT_BRAND_ACCENT_LABELS
-                    ] ??
-                    "默认黑白";
-                  const isBound = boundThemeId === theme.theme_id;
-                  const assetCount = [
-                    theme.assets.banner_version,
-                    theme.assets.background_version,
-                  ].filter(Boolean).length;
+              <div className="flex flex-col gap-3">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel htmlFor={`${idPrefix}-name`} className="text-xs">
+                      主题名称
+                    </FieldLabel>
+                    <Input
+                      id={`${idPrefix}-name`}
+                      value={draft.name}
+                      maxLength={40}
+                      placeholder="例如：主站极简深蓝"
+                      className="h-8 text-xs"
+                      onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor={`${idPrefix}-desc`} className="text-xs">
+                      备注（可选）
+                    </FieldLabel>
+                    <Input
+                      id={`${idPrefix}-desc`}
+                      value={draft.description}
+                      maxLength={120}
+                      placeholder="适合发卡站 / 会员订阅页"
+                      className="h-8 text-xs"
+                      onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+                    />
+                  </Field>
+                </div>
+                <Field orientation="horizontal" className="items-center gap-2">
+                  <Checkbox
+                    id={`${idPrefix}-clone-assets`}
+                    checked={draft.cloneAssets}
+                    onCheckedChange={(c) => setDraft({ ...draft, cloneAssets: Boolean(c) })}
+                  />
+                  <FieldLabel
+                    htmlFor={`${idPrefix}-clone-assets`}
+                    className="cursor-pointer text-xs font-normal text-muted-foreground"
+                  >
+                    复制预览中的横幅和背景，不含 Logo 和客服码
+                  </FieldLabel>
+                </Field>
+                <div className="flex items-center justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={creating}
+                    onClick={() => setDraft(null)}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    disabled={creating || !draft.name.trim()}
+                    onClick={() => void handleCreate()}
+                  >
+                    <SaveIcon data-icon="inline-start" aria-hidden="true" />
+                    <ButtonBusyContent pending={creating}>确认保存</ButtonBusyContent>
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
-                  return (
-                    <div
-                      key={theme.theme_id}
-                      className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <ThemeColorDot
-                              hex={cfg.checkout_brand_color}
-                              accent={accentKey}
-                            />
-                            <span className="truncate text-sm font-semibold text-foreground">
-                              {theme.name}
-                            </span>
-                            {isBound && (
-                              <Badge variant="default" className="h-5 gap-1 px-1.5 text-[10.5px]">
-                                <CheckIcon className="size-3" aria-hidden="true" />
-                                已选用
-                              </Badge>
-                            )}
-                            <Badge variant="secondary" className="h-5 px-1.5 text-[10.5px]">
-                              已绑定 {theme.bound_site_count} 个网站
+        <div className="min-h-40 flex-1 overflow-y-auto pr-1">
+          {themesQuery.isPending ? (
+            <div className="flex flex-col gap-2.5">
+              <Skeleton className="h-20 w-full rounded-lg" />
+              <Skeleton className="h-20 w-full rounded-lg" />
+            </div>
+          ) : themesQuery.error ? (
+            <div className="flex items-center justify-between rounded-lg border border-danger-foreground/25 bg-danger/15 px-3 py-3 text-xs text-danger-foreground">
+              <span>加载收银台主题库失败，请重试。</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => void themesQuery.refetch()}
+              >
+                重试
+              </Button>
+            </div>
+          ) : themes.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed py-10 text-center">
+              <LayersIcon className="size-5 text-muted-foreground" aria-hidden="true" />
+              <p className="text-sm font-medium text-foreground">暂无主题</p>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2.5">
+              {themes.map((theme) => {
+                const cfg = theme.theme_config;
+                const layoutLabel =
+                  CHECKOUT_DESKTOP_LAYOUT_LABELS[
+                    (cfg.checkout_desktop_layout ?? "split") as keyof typeof CHECKOUT_DESKTOP_LAYOUT_LABELS
+                  ] ?? "全屏分屏";
+                const accentKey = cfg.checkout_brand_accent ?? "default";
+                const accentLabel =
+                  cfg.checkout_brand_color ??
+                  CHECKOUT_BRAND_ACCENT_LABELS[
+                    accentKey as keyof typeof CHECKOUT_BRAND_ACCENT_LABELS
+                  ] ??
+                  "默认黑白";
+                const isBound = boundThemeId === theme.theme_id;
+                const assetCount = [
+                  theme.assets.banner_version,
+                  theme.assets.background_version,
+                ].filter(Boolean).length;
+
+                return (
+                  <div
+                    key={theme.theme_id}
+                    className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <ThemeColorDot
+                            hex={cfg.checkout_brand_color}
+                            accent={accentKey}
+                          />
+                          <span className="truncate text-sm font-semibold text-foreground">
+                            {theme.name}
+                          </span>
+                          {isBound && (
+                            <Badge variant="default" className="h-5 gap-1 px-1.5 text-[10.5px]">
+                              <CheckIcon className="size-3" aria-hidden="true" />
+                              已选用
                             </Badge>
-                          </div>
-                          {theme.description && (
-                            <p className="mt-1 text-xs text-muted-foreground">
-                              {theme.description}
-                            </p>
                           )}
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                            <span>版式：{layoutLabel}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>主色：{accentLabel}</span>
-                            {assetCount > 0 && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span>含 {assetCount} 项共享素材</span>
-                              </>
-                            )}
-                          </div>
+                          <Badge variant="secondary" className="h-5 px-1.5 text-[10.5px]">
+                            已绑定 {theme.bound_site_count} 个网站
+                          </Badge>
                         </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant={isBound ? "outline" : "default"}
-                            disabled={disabled}
-                            onClick={() => {
-                              applyTheme(theme);
-                              toast.add({
-                                title: `已将「${theme.name}」载入草稿`,
-                                description: "保存收银台后生效。",
-                                type: "success",
-                              });
-                              setOpen(false);
-                            }}
-                          >
-                            {isBound ? "重新载入" : "套用并绑定"}
-                          </Button>
-                          {!disabled && (
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              onClick={() => setDialog({ kind: "overwrite", theme })}
-                            >
-                              用当前草稿更新
-                            </Button>
-                          )}
-                          {theme.bound_site_count > 0 && !disabled && (
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              disabled={busy}
-                              onClick={() => void previewSync(theme)}
-                            >
-                              <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-                              <ButtonBusyContent pending={pending.includes(`sync-${theme.theme_id}`)}>
-                                同步绑定站
-                              </ButtonBusyContent>
-                            </Button>
-                          )}
-                          {!disabled && (
+                        {theme.description && (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {theme.description}
+                          </p>
+                        )}
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <span>版式：{layoutLabel}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>主色：{accentLabel}</span>
+                          {assetCount > 0 && (
                             <>
-                              <Button
-                                type="button"
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label={`复制主题 ${theme.name}`}
-                                disabled={pending.includes(`dup-${theme.theme_id}`)}
-                                onClick={() => void handleDuplicate(theme)}
-                              >
-                                <CopyIcon className="size-3.5" aria-hidden="true" />
-                              </Button>
-                              <Button
-                                type="button"
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label={`删除主题 ${theme.name}`}
-                                disabled={pending.includes(`del-${theme.theme_id}`)}
-                                onClick={() => setDialog({ kind: "delete", theme })}
-                              >
-                                <Trash2Icon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                              </Button>
+                              <span aria-hidden="true">·</span>
+                              <span>含 {assetCount} 项共享素材</span>
                             </>
                           )}
                         </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
 
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-              关闭
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={isBound ? "outline" : "default"}
+                          disabled={disabled}
+                          onClick={() => {
+                            applyTheme(theme);
+                            toast.add({
+                              title: `已将「${theme.name}」载入草稿`,
+                              description: "保存收银台后生效。",
+                              type: "success",
+                            });
+                            setOpen(false);
+                          }}
+                        >
+                          {isBound ? "重新载入" : "套用并绑定"}
+                        </Button>
+                        {!disabled && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() => setDialog({ kind: "overwrite", theme })}
+                          >
+                            用当前草稿更新
+                          </Button>
+                        )}
+                        {theme.bound_site_count > 0 && !disabled && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => void previewSync(theme)}
+                          >
+                            <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
+                            <ButtonBusyContent pending={pending.includes(`sync-${theme.theme_id}`)}>
+                              同步绑定站
+                            </ButtonBusyContent>
+                          </Button>
+                        )}
+                        {!disabled && (
+                          <>
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={`复制主题 ${theme.name}`}
+                              disabled={pending.includes(`dup-${theme.theme_id}`)}
+                              onClick={() => void handleDuplicate(theme)}
+                            >
+                              <CopyIcon className="size-3.5" aria-hidden="true" />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={`删除主题 ${theme.name}`}
+                              disabled={pending.includes(`del-${theme.theme_id}`)}
+                              onClick={() => setDialog({ kind: "delete", theme })}
+                            >
+                              <Trash2Icon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+            关闭
+          </Button>
+        </DialogFooter>
+      </DialogContent>
 
       <Dialog
         open={overwriteTheme !== null}
@@ -640,6 +638,6 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
         pending={busy}
         onConfirm={() => void handleDelete()}
       />
-    </>
+    </Dialog>
   );
 }
