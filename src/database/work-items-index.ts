@@ -1,7 +1,5 @@
-import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { indexRequirement, indexSavepoint, prepareRowidScan, warmIndex } from "./index-build.ts";
-
-import type { AppDatabase } from "./database.ts";
+import type { DatabaseSync } from "node:sqlite";
+import { indexRequirement, indexSavepoint, prepareRowidScan, triggerIndex, type IndexStep } from "./index-build.ts";
 import { actionableNotificationFailureCoreSql } from "../notifications/failure-state.ts";
 import { SANDBOX_PROVIDER_ENDPOINT } from "../settings/model.ts";
 
@@ -13,20 +11,6 @@ interface DeliveryCursor {
   readonly created_at: bigint;
   readonly delivery_id: string;
 }
-
-interface WorkItemsIndexState {
-  phase: "rows" | "nf" | "priority_idx" | "count_idx" | "ready";
-  readonly pending: Array<{ scan: ReturnType<typeof prepareRowidScan>; maximum: bigint; last: bigint }>;
-  nfStatusIndex: number;
-  nfCursor: DeliveryCursor | null;
-  hasActionableIndex: boolean;
-  hasCreatedIndex: boolean;
-  readonly fetchNfFirst: StatementSync;
-  readonly fetchNfNext: StatementSync;
-  readonly appendDeliveries: StatementSync;
-}
-
-const indexStates = new WeakMap<DatabaseSync, WorkItemsIndexState>();
 
 export const targetOriginRequirement = indexRequirement(`
   EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites')
@@ -366,136 +350,90 @@ function deliverySlice(connection: DatabaseSync, afterCursor: boolean) {
   return query;
 }
 
-function initialize(connection: DatabaseSync): WorkItemsIndexState {
-  const state = indexSavepoint<WorkItemsIndexState>(connection, () => {
-    connection.exec(createSchemaAndTriggersSql());
-    // Triggers are already installed. Only the initial rowid range needs backfilling.
-    const insert = "INSERT OR REPLACE INTO active_work_items ";
-    const pending = [
-      prepareRowidScan(connection, "financial_exceptions", insert + exceptionSource(true)),
-      prepareRowidScan(connection, "ledger_conflicts", insert + conflictSource(true)),
-    ].map(scan => ({ scan, maximum: scan.maximum(), last: 0n })).filter(row => row.maximum > 0n);
-    return {
-      phase: pending.length ? "rows" : "nf",
-      pending,
-      nfStatusIndex: 0,
-      nfCursor: null,
-      hasActionableIndex: false,
-      hasCreatedIndex: false,
-      fetchNfFirst: deliverySlice(connection, false),
-      fetchNfNext: deliverySlice(connection, true),
-      // Drive lookups from this slice. An IN subquery can rescan every failed delivery for each page.
-      appendDeliveries: connection.prepare(`
-        INSERT OR REPLACE INTO active_work_items
-        SELECT item.* FROM json_each(?) AS batch
-        CROSS JOIN active_nf_source AS item ON item.item_id = CAST(batch.value AS TEXT)
-      `),
-    };
-  });
-  indexStates.set(connection, state);
-  return state;
-}
-
-function advanceOneStep(connection: DatabaseSync, state: WorkItemsIndexState): boolean {
-  if (state.phase === "ready") return false;
-  if (state.phase === "rows") {
-    const batch = state.pending[0]!;
-    batch.last = batch.scan.append(batch.last, batch.maximum);
-    if (batch.last >= batch.maximum) state.pending.shift();
-    if (!state.pending.length) state.phase = "nf";
-    return true;
-  }
-  if (state.phase === "nf") {
-    while (state.nfStatusIndex < DELIVERY_STATUSES.length) {
-      const status = DELIVERY_STATUSES[state.nfStatusIndex]!;
-      const cursor = state.nfCursor;
+function buildDeliveries(connection: DatabaseSync): IndexStep {
+  const first = deliverySlice(connection, false);
+  const next = deliverySlice(connection, true);
+  // Drive lookups from this slice. An IN subquery can rescan every failed delivery for each page.
+  const append = connection.prepare(`
+    INSERT OR REPLACE INTO active_work_items
+    SELECT item.* FROM json_each(?) AS batch
+    CROSS JOIN active_nf_source AS item ON item.item_id = CAST(batch.value AS TEXT)
+  `);
+  let statusIndex = 0;
+  let cursor: DeliveryCursor | undefined;
+  return () => {
+    while (statusIndex < DELIVERY_STATUSES.length) {
+      const status = DELIVERY_STATUSES[statusIndex]!;
       const rows = (cursor
-        ? state.fetchNfNext.all(status, cursor.next_attempt_at, cursor.created_at, cursor.delivery_id)
-        : state.fetchNfFirst.all(status)) as unknown as DeliveryCursor[];
+        ? next.all(status, cursor.next_attempt_at, cursor.created_at, cursor.delivery_id)
+        : first.all(status)) as unknown as DeliveryCursor[];
       if (rows.length) {
         const ids = rows.map(row => row.delivery_id);
-        indexSavepoint(connection, () => state.appendDeliveries.run(JSON.stringify(ids)));
+        indexSavepoint(connection, () => append.run(JSON.stringify(ids)));
       }
       if (rows.length === DELIVERY_SLICE_LIMIT) {
-        state.nfCursor = rows.at(-1)!;
+        cursor = rows.at(-1);
         return true;
       }
-      state.nfStatusIndex++;
-      state.nfCursor = null;
+      statusIndex++;
+      cursor = undefined;
       if (rows.length) return true;
     }
-    state.phase = "priority_idx";
-    return true;
+    return false;
+  };
+}
+
+const workItems = triggerIndex(workItemsRequirement, connection => {
+  connection.exec(createSchemaAndTriggersSql());
+  const insert = "INSERT OR REPLACE INTO active_work_items ";
+  const steps: IndexStep[] = [];
+  // The triggers cover all later inserts, so capture the initial bounds once.
+  for (const scan of [
+    prepareRowidScan(connection, "financial_exceptions", insert + exceptionSource(true)),
+    prepareRowidScan(connection, "ledger_conflicts", insert + conflictSource(true)),
+  ]) {
+    const maximum = scan.maximum();
+    if (maximum <= 0n) continue;
+    let last = 0n;
+    steps.push(() => {
+      last = scan.append(last, maximum);
+      return last < maximum;
+    });
   }
-  if (state.phase === "priority_idx") {
-    connection.exec(`
+  return [
+    ...steps,
+    buildDeliveries(connection),
+    () => connection.exec(`
       CREATE INDEX temp.active_work_items_priority_idx
         ON active_work_items(priority DESC, actionable_at DESC, kind DESC, item_id DESC);
-    `);
-    state.phase = "count_idx";
-    return true;
-  }
-  if (state.phase === "count_idx") {
-    connection.exec(`
+    `),
+    () => connection.exec(`
       CREATE INDEX temp.active_work_items_count_idx
         ON active_work_items(site_id, kind, target_site_id, allowed_origin, target_profile_id);
-    `);
-    state.phase = "ready";
-    return false;
-  }
-  return false;
-}
+    `),
+  ];
+});
 
-/**
- * Advance the connection-scoped active_work_items index.
- * When `onePage` is true, runs at most one bounded slice and returns true if more work remains.
- */
-export function indexWorkItems(connection: DatabaseSync, onePage = false): boolean {
-  const existing = indexStates.get(connection);
-  if (existing?.phase === "ready") return false;
-  if (connection.isTransaction || !workItemsRequirement.supports(connection)) return false;
-  const state = existing ?? initialize(connection);
-  if (onePage) {
-    return advanceOneStep(connection, state);
-  }
-  while (advanceOneStep(connection, state)) {
-    // Drain remaining build steps synchronously for non-async callers.
-  }
-  return false;
-}
+export const {
+  advance: indexWorkItems,
+  ensure: ensureWorkItemsIndex,
+  warm: warmWorkItemsIndex,
+} = workItems;
 
-/**
- * Ensure active_work_items is built and ready on this connection.
- * Safe to call inside a transaction if already warm; skips initialization if called cold inside a transaction.
- */
-export function ensureWorkItemsIndex(connection: DatabaseSync): boolean {
-  indexWorkItems(connection);
-  return indexStates.get(connection)?.phase === "ready";
-}
+const sortIndexes = {
+  actionable_at: new WeakSet<DatabaseSync>(),
+  created_at: new WeakSet<DatabaseSync>(),
+};
 
-/** Lazily create optional secondary sort indexes only when a caller requests those sort modes. */
+/** Only requested sort modes get a secondary index, outside business transactions. */
 export function ensureWorkItemsSortIndex(
   connection: DatabaseSync,
   sortBy: "priority" | "actionable_at" | "created_at" | "ignored_at",
 ): void {
-  const state = indexStates.get(connection);
-  if (!state || state.phase !== "ready" || connection.isTransaction) return;
-  if (sortBy === "actionable_at" && !state.hasActionableIndex) {
-    connection.exec(`
-      CREATE INDEX temp.active_work_items_actionable_idx
-        ON active_work_items(actionable_at DESC, kind DESC, item_id DESC);
-    `);
-    state.hasActionableIndex = true;
-  } else if (sortBy === "created_at" && !state.hasCreatedIndex) {
-    connection.exec(`
-      CREATE INDEX temp.active_work_items_created_idx
-        ON active_work_items(created_at DESC, kind DESC, item_id DESC);
-    `);
-    state.hasCreatedIndex = true;
-  }
-}
-
-/** Warm active_work_items in short event-loop-yielding slices before an HTTP read. */
-export function warmWorkItemsIndex(database: AppDatabase): Promise<void> {
-  return warmIndex(database, indexWorkItems);
+  if (sortBy !== "actionable_at" && sortBy !== "created_at") return;
+  const built = sortIndexes[sortBy];
+  if (!workItems.ready(connection) || built.has(connection) || connection.isTransaction) return;
+  const name = sortBy === "actionable_at" ? "active_work_items_actionable_idx" : "active_work_items_created_idx";
+  connection.exec(`CREATE INDEX temp.${name} ON active_work_items(${sortBy} DESC, kind DESC, item_id DESC)`);
+  built.add(connection);
 }

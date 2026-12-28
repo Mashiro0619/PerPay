@@ -176,6 +176,27 @@ describe("incremental confirmed-totals and active-work-items indexes", () => {
     }
   });
 
+  it("keeps a partially indexed reminder table private and retries only the failed step", async () => {
+    const f = await createSitePaymentFixture();
+    try {
+      const db = f.database.read(connection => connection);
+      db.exec(`
+        CREATE TEMP TABLE occupied(value);
+        CREATE INDEX temp.active_work_items_count_idx ON occupied(value);
+      `);
+      await assert.rejects(warmWorkItemsIndex(f.database), /active_work_items_count_idx already exists/);
+      assert.equal(f.database.write(ensureWorkItemsIndex), false);
+      db.exec("DROP TABLE temp.occupied");
+
+      // Repeating setup or the priority-index step would now fail with a duplicate name.
+      await Promise.all([warmWorkItemsIndex(f.database), warmWorkItemsIndex(f.database)]);
+      assert.equal(f.database.write(ensureWorkItemsIndex), true);
+      assert.ok(db.prepare("SELECT 1 FROM pragma_index_list('active_work_items') WHERE name = 'active_work_items_count_idx'").get());
+    } finally {
+      f.close();
+    }
+  });
+
   it("synchronizes active_work_items through delivery failures, redeliveries, ignores, restores, revocations, origin edits, and rollbacks", async (t) => {
     const f = await createSitePaymentFixture();
     try {

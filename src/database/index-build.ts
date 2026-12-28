@@ -55,3 +55,41 @@ export function indexRequirement(sql: string) {
     },
   };
 }
+
+/** A step returns true if it needs another slice. A thrown step stays pending. */
+export type IndexStep = () => boolean | void;
+
+/** Once built, these indexes are kept current by triggers on the same connection. */
+export function triggerIndex(
+  requirement: ReturnType<typeof indexRequirement>,
+  initialize: (connection: DatabaseSync) => IndexStep[],
+) {
+  // Missing means cold. An empty queue is ready and retains no build statements.
+  const queues = new WeakMap<DatabaseSync, IndexStep[]>();
+  const ready = (connection: DatabaseSync) => queues.get(connection)?.length === 0;
+
+  function advance(connection: DatabaseSync, onePage = false): boolean {
+    let steps = queues.get(connection);
+    if (steps?.length === 0 || connection.isTransaction || !requirement.supports(connection)) return false;
+    if (!steps) {
+      steps = indexSavepoint(connection, () => initialize(connection));
+      queues.set(connection, steps);
+    }
+    while (steps.length) {
+      const more = steps[0]!();
+      if (!more) steps.shift();
+      if (onePage) break;
+    }
+    return steps.length > 0;
+  }
+
+  return {
+    advance,
+    ready,
+    ensure(connection: DatabaseSync) {
+      advance(connection);
+      return ready(connection);
+    },
+    warm: (database: AppDatabase) => warmIndex(database, advance),
+  };
+}
