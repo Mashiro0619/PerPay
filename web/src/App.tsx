@@ -41,7 +41,7 @@ function lazyPage<TModule, TProps>(
   return lazy(() => load().then((mod) => ({ default: select(mod) })));
 }
 
-const loadOperationDetailPages = () => import("@/pages/operation-detail-pages");
+const OperationDetailPage = lazy(() => import("@/pages/operation-detail-pages"));
 const loadAuditPages = () => import("@/pages/audit-page");
 const loadMiscPages = () => import("@/pages/misc-pages");
 
@@ -51,14 +51,6 @@ const OrdersPage = lazyPage(() => import("@/pages/orders-page"), (m) => m.Orders
 const NotificationsPage = lazyPage(() => import("@/pages/notifications-page"), (m) => m.NotificationsPage);
 const LedgerPage = lazyPage(() => import("@/pages/ledger-page"), (m) => m.LedgerPage);
 const ReconciliationPage = lazyPage(() => import("@/pages/reconciliation-page"), (m) => m.ReconciliationPage);
-const OrderDetailPage = lazyPage(loadOperationDetailPages, (m) => m.OrderDetailPage);
-const NotificationDetailPage = lazyPage(loadOperationDetailPages, (m) => m.NotificationDetailPage);
-const LedgerDetailPage = lazyPage(loadOperationDetailPages, (m) => m.LedgerDetailPage);
-const ExceptionDetailPage = lazyPage(loadOperationDetailPages, (m) => m.ExceptionDetailPage);
-const ConflictDetailPage = lazyPage(loadOperationDetailPages, (m) => m.ConflictDetailPage);
-const MatchDetailPage = lazyPage(loadOperationDetailPages, (m) => m.MatchDetailPage);
-const CandidateDetailPage = lazyPage(loadOperationDetailPages, (m) => m.CandidateDetailPage);
-const ReconciliationLedgerPage = lazyPage(loadOperationDetailPages, (m) => m.ReconciliationLedgerPage);
 const SitesPage = lazyPage(() => import("@/pages/sites-page"), (m) => m.SitesPage);
 const SiteCreatePage = lazyPage(() => import("@/pages/site-create-page"), (m) => m.SiteCreatePage);
 const SiteSettingsPage = lazyPage(() => import("@/pages/site-settings-page"), (m) => m.SiteSettingsPage);
@@ -222,17 +214,9 @@ function RouteErrorBoundary() {
   return <RenderFailure error={failure} />;
 }
 
-const detailPages = {
-  order: <OrderDetailPage />,
-  delivery: <NotificationDetailPage />,
-  ledger: <LedgerDetailPage />,
-  evidence: <ReconciliationLedgerPage />,
-  exception: <ExceptionDetailPage />,
-  conflict: <ConflictDetailPage />,
-  candidate: <CandidateDetailPage />,
-  match: <MatchDetailPage />,
-  audit: <AuditDetailPage />,
-};
+function detailPage(route: (typeof detailRoutes)[number]) {
+  return route.kind === "audit" ? <AuditDetailPage /> : <OperationDetailPage route={route} />;
+}
 
 function guardedRoute(path: string, page: ReactNode) {
   return { path, element: <SiteScopeGuard>{page}</SiteScopeGuard> };
@@ -259,7 +243,7 @@ function createAdminRouter(basename: string) {
           { path: "/setup", element: <AuthRedirect /> },
 
           ...workspacePages,
-          ...detailRoutes.map(({ kind, path }) => ({ path, element: detailPages[kind] })),
+          ...detailRoutes.map((route) => ({ path: route.path, element: detailPage(route) })),
           { path: "/ledger", element: <LedgerPage /> },
           { path: "/reconciliation", element: <ReconciliationPage /> },
 
@@ -273,7 +257,7 @@ function createAdminRouter(basename: string) {
           })),
           ...detailRoutes
             .filter(({ scope }) => scope === "both")
-            .map(({ path, kind }) => guardedRoute(sitePath + path, detailPages[kind])),
+            .map((route) => guardedRoute(sitePath + route.path, detailPage(route))),
           guardedRoute(sitePath + "/settings", <SiteSettingsPage />),
           guardedRoute(sitePath + "/settings/:section", <SiteSettingsPage />),
 

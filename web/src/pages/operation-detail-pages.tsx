@@ -1,7 +1,6 @@
-import { useLocation, useParams, useSearchParams } from "react-router";
+import { useLocation, useParams } from "react-router";
 import { DetailPageHeader } from "@/components/detail-layout";
 import { PageShell } from "@/components/page-header";
-import { useWorkspace } from "@/context/workspace";
 import { LedgerDetailView } from "@/features/ledger/ledger-detail-view";
 import { NotificationDetailView } from "@/features/notifications/notification-detail-view";
 import { OrderDetailView } from "@/features/orders/order-detail-view";
@@ -12,153 +11,92 @@ import {
   MatchDetailView,
   ReconciliationLedgerView,
 } from "@/features/reconciliation/reconciliation-views";
-import { scopedPath } from "@/lib/scope";
+import { scopedPath, type detailRoutes } from "@/lib/scope";
 
-export function OrderDetailPage() {
-  const { orderId = "" } = useParams();
-  const { siteId } = useWorkspace();
-  return (
-    <PageShell width="lg">
-      <OrderDetailView
-        key={`${siteId ?? "all"}:${orderId}`}
-        orderId={orderId}
-        siteId={siteId}
-        mode="page"
-        backTo={scopedPath("/orders", siteId)}
-      />
-    </PageShell>
-  );
-}
+type OperationRoute = Exclude<(typeof detailRoutes)[number], { kind: "audit" }>;
 
-export function NotificationDetailPage() {
-  const { deliveryId = "" } = useParams();
-  const { siteId } = useWorkspace();
-  const fromWorkItems = (useLocation().state as { from?: string } | null)?.from === "work-items";
-  return (
-    <PageShell width="lg">
-      <NotificationDetailView
-        key={`${siteId ?? "all"}:${deliveryId}`}
-        deliveryId={deliveryId}
-        siteId={siteId}
-        mode="page"
-        backTo={scopedPath(fromWorkItems ? "/work-items" : "/notifications", siteId)}
-        backLabel={fromWorkItems ? "返回待处理" : "返回回调通知"}
-      />
-    </PageShell>
-  );
-}
-
-export function LedgerDetailPage() {
-  const { ledgerEntryId = "" } = useParams();
-  return (
-    <PageShell width="lg">
-      <LedgerDetailView
-        key={ledgerEntryId}
-        ledgerEntryId={ledgerEntryId}
-        mode="page"
-        backTo="/ledger"
-      />
-    </PageShell>
-  );
-}
-
-export function ExceptionDetailPage() {
-  const { exceptionId = "" } = useParams();
-  const { siteId } = useWorkspace();
-  return (
-    <PageShell width="md">
-      <ExceptionDetailView
-        key={`${siteId ?? "all"}:${exceptionId}`}
-        exceptionId={exceptionId}
-        siteId={siteId}
-        mode="page"
-        backTo={scopedPath("/work-items?type=FINANCIAL_EXCEPTION", siteId)}
-        backLabel="返回待处理"
-      />
-    </PageShell>
-  );
-}
-
-export function ConflictDetailPage() {
-  const { conflictId = "" } = useParams();
-  return (
-    <PageShell width="lg">
-      <ConflictDetailView
-        key={conflictId}
-        conflictId={conflictId}
-        mode="page"
-        backTo="/work-items?type=LEDGER_CONFLICT"
-        backLabel="返回待处理"
-      />
-    </PageShell>
-  );
-}
-
-export function MatchDetailPage() {
-  const { paymentMatchId = "" } = useParams();
-  const { siteId } = useWorkspace();
-  return (
-    <PageShell width="lg">
-      <MatchDetailView
-        key={`${siteId ?? "all"}:${paymentMatchId}`}
-        paymentMatchId={paymentMatchId}
-        siteId={siteId}
-        mode="page"
-        backTo={siteId ? scopedPath("/orders", siteId) : "/ledger?tab=matches"}
-        backLabel={siteId ? "返回订单" : "返回关联列表"}
-      />
-    </PageShell>
-  );
-}
-
-export function CandidateDetailPage() {
-  const { candidateId = "" } = useParams();
-  const { siteId } = useWorkspace();
-  return (
-    <PageShell width="md">
-      <DetailPageHeader
-        backTo={scopedPath("/work-items?type=FINANCIAL_EXCEPTION", siteId)}
-        backLabel="返回待处理"
-        title="自动匹配候选项"
-      />
-      <CandidateDetailView
-        key={`${siteId ?? "all"}:${candidateId}`}
-        candidateId={candidateId}
-        siteId={siteId}
-      />
-    </PageShell>
-  );
-}
-
-export function ReconciliationLedgerPage() {
-  const { ledgerEntryId = "" } = useParams();
-  const [searchParams] = useSearchParams();
-  const { siteId } = useWorkspace();
-  const orderId = searchParams.get("order_id") ?? undefined;
-  if (!siteId) {
-    return (
-      <PageShell width="lg">
-        <LedgerDetailView
-          key={ledgerEntryId}
-          ledgerEntryId={ledgerEntryId}
-          mode="page"
-          backTo="/ledger"
-        />
-      </PageShell>
-    );
+export function OperationDetailView({
+  kind, id, siteId, orderId, mode, fromWorkItems,
+}: {
+  kind: OperationRoute["kind"];
+  id: string;
+  siteId: string | null;
+  orderId?: string;
+  mode: "page" | "sheet";
+  fromWorkItems?: boolean;
+}) {
+  // The containing sheet owns its own back stack. Standalone pages link to their list.
+  function navigation(path: string, label?: string) {
+    if (mode === "sheet") return { mode };
+    const backTo = scopedPath(path, siteId);
+    return label ? { mode, backTo, backLabel: label } : { mode, backTo };
   }
+
+  switch (kind) {
+    case "order":
+      return <OrderDetailView orderId={id} siteId={siteId} {...navigation("/orders")} />;
+    case "delivery":
+      return (
+        <NotificationDetailView
+          deliveryId={id}
+          siteId={siteId}
+          {...(fromWorkItems
+            ? navigation("/work-items", "返回待处理")
+            : navigation("/notifications", "返回回调通知"))}
+        />
+      );
+    case "ledger":
+    case "evidence":
+      return siteId
+        ? <ReconciliationLedgerView ledgerEntryId={id} orderId={orderId} siteId={siteId} />
+        : <LedgerDetailView ledgerEntryId={id} {...navigation("/ledger")} />;
+    case "match":
+      return (
+        <MatchDetailView
+          paymentMatchId={id}
+          siteId={siteId}
+          {...(siteId ? navigation("/orders", "返回订单") : navigation("/ledger?tab=matches", "返回关联列表"))}
+        />
+      );
+    case "candidate":
+      return <CandidateDetailView candidateId={id} siteId={siteId} />;
+    case "exception":
+      return (
+        <ExceptionDetailView
+          exceptionId={id}
+          siteId={siteId}
+          {...navigation("/work-items?type=FINANCIAL_EXCEPTION", "返回待处理")}
+        />
+      );
+    case "conflict":
+      return <ConflictDetailView conflictId={id} {...navigation("/work-items?type=LEDGER_CONFLICT", "返回待处理")} />;
+  }
+}
+
+export default function OperationDetailPage({ route }: { route: OperationRoute }) {
+  const { kind, title, parameter } = route;
+  const { clientId: siteId = null, [parameter]: id = "" } = useParams();
+  const { search, state } = useLocation();
+  const evidence = kind === "evidence" && siteId !== null;
+  const orderId = evidence ? new URLSearchParams(search).get("order_id") ?? undefined : undefined;
   return (
-    <PageShell width="lg">
-      <DetailPageHeader
-        backTo={scopedPath("/orders", siteId)}
-        backLabel="返回订单"
-        title="流水详情"
-      />
-      <ReconciliationLedgerView
-        key={`${siteId}:${ledgerEntryId}:${orderId ?? ""}`}
-        ledgerEntryId={ledgerEntryId}
-        orderId={orderId}
+    <PageShell width={kind === "exception" || kind === "candidate" ? "md" : "lg"}>
+      {kind === "candidate" && (
+        <DetailPageHeader
+          backTo={scopedPath("/work-items?type=FINANCIAL_EXCEPTION", siteId)}
+          backLabel="返回待处理"
+          title={title}
+        />
+      )}
+      {evidence && <DetailPageHeader backTo={scopedPath("/orders", siteId)} backLabel="返回订单" title={title} />}
+      <OperationDetailView
+        key={JSON.stringify([kind, siteId, id, orderId])}
+        kind={kind}
+        id={id}
         siteId={siteId}
+        orderId={orderId}
+        mode="page"
+        fromWorkItems={state?.from === "work-items"}
       />
     </PageShell>
   );
