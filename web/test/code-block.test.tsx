@@ -1,6 +1,8 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
+import { CopyText } from "../src/components/copy-text";
+import { CodeBlockCopyButton } from "../src/components/ui/code-block";
 import { JsonDialog } from "../src/components/json-dialog";
 import { SecretDialog } from "../src/components/secret-dialog";
 
@@ -34,4 +36,34 @@ it("only serializes a JSON preview once mounted and preserves the original copy 
   const expected = JSON.stringify(value, null, 2);
   expect(document.querySelector("pre")?.textContent).toBe(expected);
   expect(await navigator.clipboard.readText()).toBe(expected);
+});
+
+it("only reports the latest copy across inline text and code blocks, including a failed retry", async () => {
+  const user = userEvent.setup();
+  const delayed = Promise.withResolvers<void>();
+  const write = vi.spyOn(navigator.clipboard, "writeText")
+    .mockReturnValueOnce(delayed.promise)
+    .mockResolvedValueOnce()
+    .mockResolvedValueOnce()
+    .mockRejectedValueOnce(new Error("permission denied"));
+  render(
+    <>
+      <CopyText value="first" label="复制标识" subtle />
+      <CodeBlockCopyButton value="second" label="复制配置" />
+    </>,
+  );
+  const inline = screen.getByRole("button", { name: "复制标识 first" });
+  const block = screen.getByRole("button", { name: "复制配置" });
+  await user.click(inline);
+  await user.click(block);
+  await act(async () => delayed.resolve());
+  expect(block).toHaveAttribute("data-copy-state", "success");
+  expect(inline).not.toHaveAttribute("data-copy-feedback");
+  await user.click(inline);
+  expect(block).toHaveAttribute("data-copy-state", "idle");
+  expect(inline).toHaveAttribute("data-copy-feedback");
+  await user.click(inline);
+  expect(inline).not.toHaveAttribute("data-copy-feedback");
+  expect(write.mock.calls.map(([text]) => text)).toEqual(["first", "second", "first", "first"]);
+  write.mockRestore();
 });

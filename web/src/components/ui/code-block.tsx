@@ -3,7 +3,7 @@ import { cn } from "cn"
 import { CheckIcon, CopyIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { toast } from "@/components/ui/toast"
+import { useClipboardCopy } from "@/hooks/use-clipboard-copy"
 
 const JSON_HIGHLIGHT_LIMIT = 40_000
 const JSON_TOKEN_RE =
@@ -33,7 +33,7 @@ function highlightJsonText(source: string) {
   return out
 }
 
-export function CodeBlockCopyButton({
+export const CodeBlockCopyButton = React.memo(function CodeBlockCopyButton({
   value,
   label = "复制",
   copiedLabel = "已复制",
@@ -42,41 +42,9 @@ export function CodeBlockCopyButton({
   label?: string
   copiedLabel?: string
 }) {
-  const [state, setState] = React.useState<"idle" | "success" | "error">("idle")
-  const request = React.useRef(0)
+  const { state, copy } = useClipboardCopy("code", value)
   const copied = state === "success"
   const failed = state === "error"
-
-  React.useLayoutEffect(() => {
-    setState("idle")
-    return () => {
-      request.current++
-    }
-  }, [value])
-
-  React.useEffect(() => {
-    if (state === "idle") return
-    const timeout = setTimeout(() => setState("idle"), state === "error" ? 5000 : 2000)
-    return () => clearTimeout(timeout)
-  }, [state])
-
-  async function copy() {
-    const current = ++request.current
-    setState("idle")
-    try {
-      await navigator.clipboard.writeText(value)
-    } catch {
-      if (current === request.current) setState("error")
-      return
-    }
-    if (current !== request.current) return
-    setState("success")
-    toast.add({
-      title: copiedLabel === "已复制" ? "已复制到剪贴板" : copiedLabel,
-      type: "success",
-      timeout: 1400,
-    })
-  }
 
   return (
     <>
@@ -88,7 +56,7 @@ export function CodeBlockCopyButton({
         variant="ghost"
         size="icon-xs"
         aria-label={copied ? copiedLabel : label}
-        onClick={copy}
+        onClick={() => void copy(copiedLabel === "已复制" ? "已复制到剪贴板" : copiedLabel)}
       >
         {copied ? (
           <CheckIcon data-copy-feedback aria-hidden="true" />
@@ -108,7 +76,7 @@ export function CodeBlockCopyButton({
       </span>
     </>
   )
-}
+})
 
 export function CodeBlock({
   title,

@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { memo } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
-import { toast } from "@/components/ui/toast";
+import { useClipboardCopy } from "@/hooks/use-clipboard-copy";
 import { shortId } from "@/lib/format";
 
 /** Show as much of a monospaced identifier as fits without losing its distinguishing suffix. */
@@ -34,7 +34,7 @@ function hasSelectionInside(container: HTMLElement | null): boolean {
  * Click-to-copy value inspired by PerPay Checkout's quiet dotted-underline style.
  * Preserves native drag-selection; shows subtle checkmark pop on copy without icon clutter.
  */
-export function CopyText({
+export const CopyText = memo(function CopyText({
   value,
   display,
   truncate = false,
@@ -55,27 +55,8 @@ export function CopyText({
   subtle?: boolean;
   className?: string;
 }) {
-  const [copied, setCopied] = useState(false);
-  const reqIdRef = useRef(0);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    reqIdRef.current += 1;
-    setCopied(false);
-  }, [value]);
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1600);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
+  const { state, copy } = useClipboardCopy("text", value);
+  const copied = state === "success";
 
   if (!value) {
     return <span className="text-muted-foreground">—</span>;
@@ -85,6 +66,7 @@ export function CopyText({
   const text = truncate === "middle" && !wrap ? <CompactId value={shown} /> : shown;
 
   const performCopy = (event: React.MouseEvent, respectInlineSelection: boolean) => {
+    event.stopPropagation();
     // Only defer to drag-selection on pointer clicks targeting this inline text (never keyboard or icon button).
     if (
       respectInlineSelection &&
@@ -93,28 +75,8 @@ export function CopyText({
     ) {
       return;
     }
-    event.stopPropagation();
-    if (!navigator.clipboard) {
-      toast.add({ title: "无法访问剪贴板，请手动复制", type: "warning" });
-      return;
-    }
-    const id = ++reqIdRef.current;
-    void navigator.clipboard.writeText(value).then(
-      () => {
-        if (!mountedRef.current || reqIdRef.current !== id) return;
-        setCopied(true);
-        const target = label.replace(/^复制\s*/, "").trim();
-        toast.add({
-          title: target && label !== "复制" ? `已复制${target}` : "已复制到剪贴板",
-          type: "success",
-          timeout: 1500,
-        });
-      },
-      () => {
-        if (!mountedRef.current || reqIdRef.current !== id) return;
-        toast.add({ title: "复制失败，请手动选中复制", type: "error" });
-      },
-    );
+    const target = label.replace(/^复制\s*/, "").trim();
+    void copy(target ? `已复制${target}` : "已复制到剪贴板");
   };
 
   if (subtle) {
@@ -176,4 +138,4 @@ export function CopyText({
       </Button>
     </span>
   );
-}
+});

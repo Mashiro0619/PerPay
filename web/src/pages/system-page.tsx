@@ -63,6 +63,7 @@ import { useAuth } from "@/context/auth";
 import { statusKey, useWorkspace } from "@/context/workspace";
 import { triggerBlobDownload } from "@/lib/download";
 import { backupIntervalLabel, count, dateTime, preciseDateTime, shortId } from "@/lib/format";
+import { useClipboardCopy } from "@/hooks/use-clipboard-copy";
 import { useOperationKey } from "@/lib/idempotency";
 import {
   BACKUP_ERROR_STAGE_LABEL,
@@ -155,6 +156,7 @@ export function SystemPage() {
   const { demoReadOnly, restoreHold, forceSignedOut } = useAuth();
   const { status, statusError, refetchStatus } = useWorkspace();
   const getOpKey = useOperationKey();
+  const { copy: copyChecksum } = useClipboardCopy("menu");
 
   const [trackedJobId, setTrackedJobId] = useState<string | null>(restoreHold);
   const [unknownJob, setUnknownJob] = useState<string | null>(null);
@@ -587,19 +589,7 @@ export function SystemPage() {
                 <DropdownMenuContent align="end" className="w-44">
                   <DropdownMenuGroup>
                     <DropdownMenuItem
-                      onClick={() => {
-                        if (!f.sha256) return;
-                        if (!navigator.clipboard) {
-                          toast.add({ title: "当前浏览器不支持剪贴板复制", type: "warning" });
-                          return;
-                        }
-                        void navigator.clipboard
-                          .writeText(f.sha256)
-                          .then(() =>
-                            toast.add({ title: "已复制 SHA-256 校验值", type: "success" }),
-                          )
-                          .catch(() => toast.add({ title: "复制失败", type: "warning" }));
-                      }}
+                      onClick={() => void copyChecksum("已复制 SHA-256 校验值", f.sha256)}
                     >
                       <CopyIcon aria-hidden="true" />
                       复制 SHA-256
@@ -636,7 +626,7 @@ export function SystemPage() {
         ),
       },
     ],
-    [downloadingBackup, showBackupActions, maintenanceActionBusy],
+    [downloadingBackup, showBackupActions, maintenanceActionBusy, copyChecksum],
   );
 
   const backupItems = backupsQuery.data?.data.items ?? [];
