@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link, useLocation, useMatch, useNavigate } from "react-router";
+import { Link, useLocation, useNavigate } from "react-router";
 import {
   ArrowLeftIcon,
   CheckIcon,
@@ -802,10 +802,7 @@ function SiteHeader() {
 
 export function AppShell({ children }: { children: ReactNode }) {
   const [defaultSidebarOpen] = useState(readInitialSidebarOpen);
-  const defaultsStudio = useMatch("/settings/site-defaults/checkout");
-  const siteSettings = useMatch("/sites/:clientId/settings/:section");
-  const section = siteSettings?.params.section;
-  const studio = Boolean(defaultsStudio) || section === "checkout" || section === "display";
+  const { studio } = useWorkspace();
 
   return (
     <ContentWidthProvider>

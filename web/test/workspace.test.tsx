@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { act, fireEvent, renderHook, waitFor } from "@testing-library/react";
+import { MemoryRouter, useNavigate } from "react-router";
 import { expect, it, vi } from "vitest";
 import { ApiError, queryClient, sessionKey } from "../src/api/client";
 import { AuthProvider } from "../src/context/auth";
@@ -16,7 +16,7 @@ function workspace(clientId = "site_101") {
   queryClient.setQueryData(settingsKey, { data: settings });
   queryClient.setQueryData(statusKey, { data: { alipay_accounts: [alipayAccount], work_items: { total: 8 } } });
   queryClient.setQueryData(["work-items-summary", site.client_id], { data: { total: 2 } });
-  return renderHook(useWorkspace, {
+  return renderHook(() => ({ ...useWorkspace(), navigate: useNavigate() }), {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={[`/sites/${clientId}/orders`]}>
@@ -26,6 +26,29 @@ function workspace(clientId = "site_101") {
     ),
   }).result;
 }
+
+it.each([
+  "/sites/site_101/settings/checkout",
+  "/sites/site_101/settings/display",
+  "/settings/site-defaults/checkout",
+])("drops hidden workspace dialogs while editing %s", (path) => {
+  const result = workspace();
+  const shortcut = () => fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  act(() => result.current.openTestPayment());
+  expect(result.current.testPayment.open).toBe(true);
+
+  act(() => { void result.current.navigate(path); });
+  expect(result.current.testPayment.open).toBe(false);
+  shortcut();
+  expect(result.current.commandOpen).toBe(false);
+
+  act(() => { void result.current.navigate(-1); });
+  expect(result.current.testPayment.open).toBe(false);
+  shortcut();
+  expect(result.current.commandOpen).toBe(true);
+  act(() => { void result.current.navigate(1); });
+  expect(result.current.commandOpen).toBe(false);
+});
 
 it("uses the site workspace for a site named settings", () => {
   const result = workspace("settings");

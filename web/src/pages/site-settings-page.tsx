@@ -28,7 +28,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useDraftNavigation } from "@/context/drafts";
-import { accountsKey, sitesKey, statusKey, useSiteQuery, workItemsSummaryKey } from "@/context/workspace";
+import { accountsKey, sitesKey, statusKey, useSiteQuery, useWorkspace, workItemsSummaryKey } from "@/context/workspace";
 import { normalizeSiteDisplay } from "@/features/checkout-studio/normalize-display";
 import { StudioWorkspace } from "@/features/checkout-studio/studio-workspace";
 import { SiteIntegrationPanel } from "@/features/sites/site-integration-panel";
@@ -47,10 +47,6 @@ const NAV_ITEMS: ReadonlyArray<{ value: SettingsNavKey; label: string }> = [
   { value: "policy", label: "收款与策略" },
   { value: "integration", label: "接口接入" },
 ];
-
-function isCheckoutStudioRoute(raw: string | undefined): boolean {
-  return raw === "checkout" || raw === "display";
-}
 
 function parseNavSection(raw: string | undefined): SettingsNavKey {
   if (raw === "collection" || raw === "orders" || raw === "policy") return "policy";
@@ -76,7 +72,7 @@ function normalizeConfiguration(cfg: SiteConfiguration): SiteConfiguration {
 export function SiteSettingsPage() {
   const { clientId = "", section: rawSection } = useParams();
   const navigate = useNavigate();
-  const checkoutMode = isCheckoutStudioRoute(rawSection);
+  const { studio: checkoutMode } = useWorkspace();
   const navKey = parseNavSection(rawSection);
   const settingsBase = `${siteBasePath(clientId)}/settings`;
 

@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useLocation } from "react-router";
+import { useLocation, useMatch } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   api,
@@ -37,6 +37,7 @@ interface TestPaymentDialogState {
 }
 
 interface WorkspaceContextValue {
+  readonly studio: boolean;
   readonly siteId: string | null;
   readonly activeSite: Site | null;
   readonly sites: readonly Site[];
@@ -81,11 +82,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const location = useLocation();
   const siteId = useMemo(() => extractSiteScope(location.pathname), [location.pathname]);
 
+  const defaultsStudio = useMatch("/settings/site-defaults/checkout");
+  const section = useMatch("/sites/:clientId/settings/:section")?.params.section;
+  const studio = Boolean(defaultsStudio) || section === "checkout" || section === "display";
+
   const [commandOpen, setCommandOpen] = useState(false);
   const [testPayment, setTestPayment] = useState<TestPaymentDialogState>({ open: false, siteId: null, key: 0 });
 
+  // The studio unmounts both dialogs. Do not reopen an empty form on history navigation.
+  if (studio && testPayment.open) setTestPayment({ ...testPayment, open: false });
+  if (studio && commandOpen) setCommandOpen(false);
+
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || studio) return;
     const handleKey = (event: KeyboardEvent) => {
       if (
         (event.metaKey || event.ctrlKey) &&
@@ -113,7 +122,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [enabled, commandOpen]);
+  }, [enabled, studio, commandOpen]);
 
   const sitesQuery = useQuery({
     queryKey: sitesKey,
@@ -196,6 +205,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     : workSummary?.total;
   const value = useMemo<WorkspaceContextValue>(
     () => ({
+      studio,
       siteId,
       activeSite,
       sites,
@@ -221,6 +231,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       siteName,
     }),
     [
+      studio,
       siteId,
       activeSite,
       sites,
