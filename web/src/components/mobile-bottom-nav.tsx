@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router";
 import { CheckIcon, LogOutIcon, MoreHorizontalIcon } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
+import { useSidebar } from "@/components/ui/sidebar";
 import {
   Sheet,
   SheetContent,
@@ -30,6 +31,7 @@ import {
  * workspace switching + test payment directly inside the "更多" sheet.
  */
 export function MobileBottomNav() {
+  const { isMobile } = useSidebar();
   const location = useLocation();
   const navigate = useNavigate();
   const { logout } = useAuth();
@@ -42,7 +44,7 @@ export function MobileBottomNav() {
 
   useEffect(() => {
     setMoreOpen(false);
-  }, [location.pathname]);
+  }, [location.pathname, isMobile]);
 
   const inner = stripSiteScope(location.pathname);
   if (isDrillDownRoute(inner)) return null;
@@ -127,105 +129,107 @@ export function MobileBottomNav() {
         </div>
       </nav>
 
-      <Sheet open={moreOpen} onOpenChange={setMoreOpen}>
-        <SheetContent
-          side="bottom"
-          className="overscroll-contain rounded-t-2xl px-4 pt-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] [&>button]:top-3.5 [&>button]:right-3.5"
-        >
-          <SheetHeader className="p-0 pr-10 pb-2 text-left">
-            <SheetTitle className="truncate text-base">
-              {siteId ? (activeSite?.configuration.name ?? "当前站点") : "更多功能"}
-            </SheetTitle>
-            <SheetDescription className="sr-only">选择需要打开的管理页面、切换工作区或快捷操作</SheetDescription>
-          </SheetHeader>
+      {isMobile && (
+        <Sheet open={moreOpen} onOpenChange={setMoreOpen}>
+          <SheetContent
+            side="bottom"
+            className="overscroll-contain rounded-t-2xl px-4 pt-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] [&>button]:top-3.5 [&>button]:right-3.5"
+          >
+            <SheetHeader className="p-0 pr-10 pb-2 text-left">
+              <SheetTitle className="truncate text-base">
+                {siteId ? (activeSite?.configuration.name ?? "当前站点") : "更多功能"}
+              </SheetTitle>
+              <SheetDescription className="sr-only">选择需要打开的管理页面、切换工作区或快捷操作</SheetDescription>
+            </SheetHeader>
 
-          {sites.length > 0 && (
-            <div className="mb-2 flex flex-col gap-1.5 border-b pb-3">
-              <span className="text-[11px] font-medium text-muted-foreground">切换工作区</span>
-              <div
-                ref={workspaceScrollRef}
-                className="admin-scroll-fade flex gap-1.5 overflow-x-auto pb-0.5"
-              >
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={siteId === null ? "default" : "outline"}
-                  className="shrink-0"
-                  onClick={() => switchWorkspace(null)}
+            {sites.length > 0 && (
+              <div className="mb-2 flex flex-col gap-1.5 border-b pb-3">
+                <span className="text-[11px] font-medium text-muted-foreground">切换工作区</span>
+                <div
+                  ref={workspaceScrollRef}
+                  className="admin-scroll-fade flex gap-1.5 overflow-x-auto pb-0.5"
                 >
-                  {siteId === null && <CheckIcon data-icon="inline-start" aria-hidden="true" />}
-                  全部网站
-                </Button>
-                {sitesHasMore && (
-                  <Button type="button" size="xs" variant="outline" className="shrink-0"
-                    onClick={() => { setMoreOpen(false); void navigate("/sites"); }}>
-                    查找网站
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={siteId === null ? "default" : "outline"}
+                    className="shrink-0"
+                    onClick={() => switchWorkspace(null)}
+                  >
+                    {siteId === null && <CheckIcon data-icon="inline-start" aria-hidden="true" />}
+                    全部网站
                   </Button>
-                )}
-                {sites.map((site) => {
-                  const active = siteId === site.client_id;
-                  return (
-                    <Button
-                      key={site.client_id}
-                      type="button"
-                      size="xs"
-                      variant={active ? "default" : "outline"}
-                      className="max-w-[160px] shrink-0"
-                      onClick={() => switchWorkspace(site.client_id)}
-                    >
-                      {active && <CheckIcon data-icon="inline-start" aria-hidden="true" />}
-                      <span className="truncate">{site.configuration.name}</span>
+                  {sitesHasMore && (
+                    <Button type="button" size="xs" variant="outline" className="shrink-0"
+                      onClick={() => { setMoreOpen(false); void navigate("/sites"); }}>
+                      查找网站
                     </Button>
-                  );
-                })}
+                  )}
+                  {sites.map((site) => {
+                    const active = siteId === site.client_id;
+                    return (
+                      <Button
+                        key={site.client_id}
+                        type="button"
+                        size="xs"
+                        variant={active ? "default" : "outline"}
+                        className="max-w-[160px] shrink-0"
+                        onClick={() => switchWorkspace(site.client_id)}
+                      >
+                        {active && <CheckIcon data-icon="inline-start" aria-hidden="true" />}
+                        <span className="truncate">{site.configuration.name}</span>
+                      </Button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          <div className="grid grid-cols-3 gap-2 py-2">
-            {moreLinks.map((item) => {
-              const Icon = item.icon;
-              return (
-                <Link
-                  key={item.path}
-                  to={item.path}
-                  onClick={() => setMoreOpen(false)}
-                  className="flex flex-col items-center justify-center gap-1.5 rounded-lg bg-muted/60 px-2 py-3.5 text-center text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring active:bg-muted"
-                >
-                  <span className="relative inline-flex items-center justify-center">
-                    <Icon className="size-4.5 text-foreground/80" aria-hidden="true" />
-                    {item.path === "/system" && hasRealSystemIssue && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute -top-0.5 -right-1.5 size-1.5 rounded-full bg-warning-foreground"
-                      />
-                    )}
-                  </span>
-                  <span className="max-w-full truncate">{item.label}</span>
-                </Link>
-              );
-            })}
-          </div>
-          <div className="mt-2 flex items-center gap-2 border-t pt-3">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="flex-1"
-              onClick={() => {
-                setMoreOpen(false);
-                void logout().then(() => {
-                  allowNextNavigation();
-                  void navigate("/login", { replace: true });
-                });
-              }}
-            >
-              <LogOutIcon data-icon="inline-start" aria-hidden="true" />
-              退出登录
-            </Button>
-          </div>
-        </SheetContent>
-      </Sheet>
+            <div className="grid grid-cols-3 gap-2 py-2">
+              {moreLinks.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <Link
+                    key={item.path}
+                    to={item.path}
+                    onClick={() => setMoreOpen(false)}
+                    className="flex flex-col items-center justify-center gap-1.5 rounded-lg bg-muted/60 px-2 py-3.5 text-center text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring active:bg-muted"
+                  >
+                    <span className="relative inline-flex items-center justify-center">
+                      <Icon className="size-4.5 text-foreground/80" aria-hidden="true" />
+                      {item.path === "/system" && hasRealSystemIssue && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute -top-0.5 -right-1.5 size-1.5 rounded-full bg-warning-foreground"
+                        />
+                      )}
+                    </span>
+                    <span className="max-w-full truncate">{item.label}</span>
+                  </Link>
+                );
+              })}
+            </div>
+            <div className="mt-2 flex items-center gap-2 border-t pt-3">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="flex-1"
+                onClick={() => {
+                  setMoreOpen(false);
+                  void logout().then(() => {
+                    allowNextNavigation();
+                    void navigate("/login", { replace: true });
+                  });
+                }}
+              >
+                <LogOutIcon data-icon="inline-start" aria-hidden="true" />
+                退出登录
+              </Button>
+            </div>
+          </SheetContent>
+        </Sheet>
+      )}
     </>
   );
 }

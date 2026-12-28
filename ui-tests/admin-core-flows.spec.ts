@@ -419,6 +419,39 @@ test.describe("admin core flows & visual verification", () => {
     expect(errors).toEqual([]);
   });
 
+  test("navigation follows the CSS breakpoint and discards only mobile drawers on resize", async ({ page, manifest }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await login(page, manifest);
+    const sidebar = page.locator('[data-slot="sidebar"]');
+    const trigger = page.locator('[data-sidebar="trigger"]');
+    const drawer = page.locator('[data-slot="sheet-content"]');
+    const more = page.getByRole("button", { name: "更多页面与操作" });
+
+    await trigger.click();
+    await expect(sidebar).toHaveAttribute("data-state", "collapsed");
+
+    // Media query rem units use the browser default, not an inline root font size.
+    const browser = await page.context().newCDPSession(page);
+    await browser.send("Page.setFontSizes", { fontSizes: { standard: 32 } });
+    await expect(more).toBeVisible();
+    await trigger.press("Enter");
+    await expect(drawer).toHaveAccessibleName("导航菜单");
+    await browser.send("Page.setFontSizes", { fontSizes: { standard: 16 } });
+    await expect(sidebar).toHaveAttribute("data-state", "collapsed");
+    await expect(drawer).toHaveCount(0);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(more).toBeVisible();
+    await expect(drawer).toHaveCount(0);
+    await more.click();
+    await expect(drawer).toBeVisible();
+    await page.setViewportSize({ width: 1024, height: 844 });
+    await expect(sidebar).toHaveAttribute("data-state", "collapsed");
+    await expect(drawer).toHaveCount(0);
+    await trigger.click();
+    await expect(sidebar).toHaveAttribute("data-state", "expanded");
+  });
+
   test("narrow 360px mobile layout keeps overview, settings tabs, core pages and checkout studio overflow-free", async ({
     page,
     manifest,
