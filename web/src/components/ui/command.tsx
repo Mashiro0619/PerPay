@@ -162,7 +162,7 @@ function CommandList({
   return (
     <CommandPrimitive.List
       data-slot="command-list"
-      aria-label={ariaLabel}
+      label={ariaLabel}
       className={cn(
         "no-scrollbar max-h-72 scroll-py-2 overflow-x-hidden overflow-y-auto overscroll-contain pb-1.5 outline-none",
         className

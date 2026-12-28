@@ -47,6 +47,7 @@ describe("FacetedFilter", () => {
     const options = [{ value: "ALL", label: "全部网站" }, ...OPTIONS];
     const { rerender } = render(<FacetedFilter {...props} options={options} />);
     await user.click(screen.getByRole("button", { name: /示例网站 B/ }));
+    expect(screen.getByRole("listbox")).toHaveAccessibleName("搜索结果");
     expect(screen.queryByPlaceholderText("搜索网站…")).not.toBeInTheDocument();
     expect(screen.queryByText("全部网站")).not.toBeInTheDocument();
     await user.click(screen.getByRole("option", { name: "示例网站 B" }));
