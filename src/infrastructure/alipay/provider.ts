@@ -4,7 +4,7 @@ import {
   AlipayProviderError,
 } from "./errors.ts";
 import { normalizeV3Headers } from "./headers.ts";
-import { providerSecond } from "./time.ts";
+import { providerSecond } from "../../shared/ledger-values.ts";
 import {
   MAX_ACCOUNT_LOG_PAGE_SIZE,
   MAX_PROVIDER_RESPONSE_BYTES,

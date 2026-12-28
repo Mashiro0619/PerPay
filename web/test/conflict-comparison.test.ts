@@ -20,6 +20,11 @@ describe("conflict-comparison helpers", () => {
     expect(comparisonTime("2026-10-01 12:00:00")?.precision).toBe(1000);
     expect(comparisonTime("2026-10-01 12:00:00.250")?.precision).toBe(1);
     expect(comparisonTime("not-a-date")).toBeNull();
+    expect(comparisonTime("2026-02-30T12:00:00Z")).toBeNull();
+    expect(comparisonTime("2026-08-14T24:00:00+08:00")).toBeNull();
+    expect(comparisonTime("2026-08-14T12:34Z")).toBeNull();
+    expect(comparisonTime("1970-01-01T00:00:00Z")?.milliseconds).toBe(0);
+    expect(comparisonTime("1999-12-31 23:59:59")).toBeNull();
   });
 
   it("highlights differing fields and marks invalid isolated fields", () => {
@@ -71,5 +76,20 @@ describe("conflict-comparison helpers", () => {
     expect(amountRow?.invalid).toBe(false);
     expect(memoRow?.differs).toBe(true);
     expect(extRow?.differs).toBe(false);
+
+    const noMemo = { ...detail.existing_ledger_entry!, trans_memo: null };
+    const missing = buildConflictComparison({ ...detail, incoming_event: null, existing_ledger_entry: noMemo });
+    expect(missing.some((row) => row.name === "备注")).toBe(false);
+
+    const rejected = buildConflictComparison({
+      ...detail,
+      conflict: { ...detail.conflict, conflict_type: "INVALID_TIMESTAMP" },
+      incoming_event: { ...detail.incoming_event!, occurred_at_text: "2026-02-30T04:00:00.123Z" },
+    });
+    expect(rejected.find((row) => row.name === "支付宝交易时间")).toMatchObject({
+      invalid: true,
+      incoming: "2026-02-30T04:00:00.123Z",
+    });
+    expect(rejected.some((row) => row.name === "时间精度")).toBe(false);
   });
 });

@@ -2,7 +2,7 @@ import { encodeEvidence } from "../infrastructure/evidence.ts";
 import type { ListPosition } from "../shared/list-query.ts";
 import { createHash } from "node:crypto";
 
-import { calendarSecond, providerSecond } from "../infrastructure/alipay/time.ts";
+import { createLedgerParsers, providerSecond, type LedgerDirection } from "../shared/ledger-values.ts";
 import type { AccountLogDetail, AccountLogPage } from "../infrastructure/alipay/types.ts";
 
 export const LEDGER_PROVIDER_ACCOUNT_KEY = "primary" as const;
@@ -14,7 +14,7 @@ export const LEDGER_MAX_PAGE_SIZE = 2_000;
 export const LEDGER_MAX_RAW_PAGE_BYTES = 2 * 1024 * 1024;
 export const LEDGER_MAX_RAW_EVENT_BYTES = 512 * 1024;
 
-export type LedgerDirection = "CREDIT" | "DEBIT";
+export type { LedgerDirection, ParsedOccurredAt } from "../shared/ledger-values.ts";
 export const LEDGER_ENTRY_STATES = [
   "UNALLOCATED", "CANDIDATE", "ALLOCATED", "CONFLICT", "ISOLATED", "IGNORED",
 ] as const;
@@ -668,73 +668,13 @@ export function semanticFingerprint(input: SemanticFingerprintFacts & {
   );
 }
 
-export function parseAmountCents(value: string | null): number {
-  if (value === null) throw new LedgerNormalizationError("INVALID_AMOUNT", "amount is missing");
-  const text = value.trim();
-  const match = /^[+-]?(0|[1-9][0-9]{0,11})(?:\.([0-9]{1,2}))?$/.exec(text);
-  if (!match) throw new LedgerNormalizationError("INVALID_AMOUNT", "amount is not a supported CNY decimal");
-  const whole = Number(match[1]);
-  const fraction = (match[2] ?? "").padEnd(2, "0");
-  const cents = whole * 100 + Number(fraction || 0);
-  if (!Number.isSafeInteger(cents) || cents < 1 || cents > 999_999_999_999) {
-    throw new LedgerNormalizationError("INVALID_AMOUNT", "amount is outside the supported range");
-  }
-  return cents;
-}
-
-export interface ParsedOccurredAt {
-  readonly milliseconds: number;
-  readonly precisionMilliseconds: 1 | 10 | 100 | 1_000;
-}
-
-export function parseOccurredAtWithPrecision(value: string | null): ParsedOccurredAt {
-  const trimmed = value === null ? "" : value.trim();
-  if (!trimmed) throw new LedgerNormalizationError("INVALID_TIMESTAMP", "occurred time is missing");
-  const calendar = calendarSecond(trimmed.slice(0, 19));
-  const suffix = /^(?:\.(\d{1,3}))?(Z|[+-]\d{2}:\d{2})?$/.exec(trimmed.slice(19));
-  if (!Number.isFinite(calendar) || !suffix) {
-    throw new LedgerNormalizationError("INVALID_TIMESTAMP", "occurred time is invalid");
-  }
-  const [, fractionText, offsetText] = suffix;
-  if (offsetText ? trimmed[10] !== "T" : calendar < Date.UTC(2000, 0, 1)) {
-    throw new LedgerNormalizationError("INVALID_TIMESTAMP", "occurred time is invalid");
-  }
-
-  // Account-log timestamps without an offset are documented in China Standard Time.
-  let offsetMinutes = 8 * 60;
-  if (offsetText === "Z") {
-    offsetMinutes = 0;
-  } else if (offsetText !== undefined) {
-    const offsetHour = Number(offsetText.slice(1, 3));
-    const offsetMinute = Number(offsetText.slice(4, 6));
-    if (offsetHour > 23 || offsetMinute > 59) {
-      throw new LedgerNormalizationError("INVALID_TIMESTAMP", "occurred time offset is invalid");
-    }
-    offsetMinutes = (offsetText.startsWith("-") ? -1 : 1) * (offsetHour * 60 + offsetMinute);
-  }
-  const precisionMilliseconds = precisionFromFraction(fractionText);
-  const milliseconds = calendar + Number(fractionText ?? 0) * precisionMilliseconds - offsetMinutes * 60_000;
-  if (
-    !Number.isSafeInteger(milliseconds) ||
-    milliseconds < 0 ||
-    !Number.isSafeInteger(milliseconds + precisionMilliseconds)
-  ) {
-    throw new LedgerNormalizationError("INVALID_TIMESTAMP", "occurred time is invalid");
-  }
-  return Object.freeze({ milliseconds, precisionMilliseconds });
-}
+export const { parseAmountCents, parseDirection, parseOccurredAtWithPrecision } =
+  createLedgerParsers((code, message): never => {
+    throw new LedgerNormalizationError(code, message);
+  });
 
 export function parseOccurredAt(value: string | null): number {
   return parseOccurredAtWithPrecision(value).milliseconds;
-}
-
-function precisionFromFraction(
-  fraction: string | undefined,
-): ParsedOccurredAt["precisionMilliseconds"] {
-  if (fraction === undefined) return 1_000;
-  if (fraction.length === 1) return 100;
-  if (fraction.length === 2) return 10;
-  return 1;
 }
 
 function formatProviderTimestamp(milliseconds: number): string {
@@ -745,18 +685,6 @@ function formatProviderTimestamp(milliseconds: number): string {
   const pad = (value: number): string => String(value).padStart(2, "0");
   return `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())} ` +
     `${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}:${pad(local.getUTCSeconds())}`;
-}
-
-export function parseDirection(value: string | null): LedgerDirection {
-  if (value === null) throw new LedgerNormalizationError("INVALID_DIRECTION", "direction is missing");
-  const normalized = value.trim().toUpperCase();
-  if (["CREDIT", "IN", "INCOME", "RECEIVE", "RECEIVED", "收入", "收款", "转入"].includes(normalized)) {
-    return "CREDIT";
-  }
-  if (["DEBIT", "OUT", "EXPENSE", "PAY", "PAID", "支出", "付款", "转出"].includes(normalized)) {
-    return "DEBIT";
-  }
-  throw new LedgerNormalizationError("INVALID_DIRECTION", "direction is invalid");
 }
 
 export class LedgerNormalizationError extends Error {
