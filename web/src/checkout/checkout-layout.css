@@ -1445,82 +1445,81 @@ button[data-payable-amount][data-checkout-money-digits] {
   /* Shared full-bleed split desktop structure (split & showcase). */
   [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) {
     grid-template-rows: auto 1fr;
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) > header {
-    grid-column: 1;
-    grid-row: 1;
-    pointer-events: none;
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) > header > * {
-    pointer-events: auto;
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) > main {
-    grid-column: 1;
-    grid-row: 1 / -1;
-    position: relative;
-    max-width: none;
-    padding: 0;
-    gap: 0;
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-layout] {
-    min-height: 100svh;
-    grid-template-rows: minmax(var(--checkout-split-top, 4.75rem), 1fr) auto auto minmax(var(--checkout-split-bottom, 4rem), 1fr);
-    border-radius: 0;
-    border: 0;
-    background-color: transparent;
-    box-shadow: none;
-    --tw-ring-shadow: 0 0 transparent;
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]):has([data-checkout-help]) {
-    --checkout-split-bottom: 5.75rem;
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-summary],
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-terminal-note] {
-    grid-column: var(--_summary-column, 1);
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-terminal-note] {
-    grid-row: 4;
-    align-self: end;
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-payment],
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-layout] > [data-checkout-actions] {
-    grid-column: var(--_payment-column, 3);
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-payment] {
-    grid-row: 2;
-    align-self: end;
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-layout]:not(:has(> [data-checkout-actions])) [data-checkout-payment] {
-    grid-row: 2 / span 2;
-    align-self: center;
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-layout] > [data-checkout-actions] {
-    grid-row: 3;
-    align-self: start;
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"])[data-split-reverse="true"] {
-    --_summary-column: 3;
-    --_payment-column: 1;
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-help] {
-    position: absolute;
-    right: var(--checkout-help-inset, 1.5rem);
-    bottom: 1.25rem;
-    max-width: calc(50% - 3rem);
-    margin: 0;
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"])[data-split-reverse="true"] [data-checkout-help] {
-    right: auto;
-    left: var(--checkout-help-inset, 1.5rem);
-    justify-content: flex-start;
-    text-align: left;
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) .checkout-qr-toast {
-    left: calc(50% + var(--checkout-toast-offset, 25%));
-    max-width: min(26rem, calc(50vw - 3rem));
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"])[data-split-reverse="true"] .checkout-qr-toast {
-    left: calc(50% - var(--checkout-toast-offset, 25%));
+    & > header {
+      grid-column: 1;
+      grid-row: 1;
+      pointer-events: none;
+    }
+    & > header > * {
+      pointer-events: auto;
+    }
+    & > main {
+      grid-column: 1;
+      grid-row: 1 / -1;
+      position: relative;
+      max-width: none;
+      padding: 0;
+      gap: 0;
+    }
+    & [data-checkout-layout] {
+      min-height: 100svh;
+      grid-template-rows: minmax(var(--checkout-split-top, 4.75rem), 1fr) auto auto minmax(var(--checkout-split-bottom, 4rem), 1fr);
+      border-radius: 0;
+      border: 0;
+      background-color: transparent;
+      box-shadow: none;
+      --tw-ring-shadow: 0 0 transparent;
+    }
+    &:has([data-checkout-help]) {
+      --checkout-split-bottom: 5.75rem;
+    }
+    & :is([data-checkout-summary], [data-checkout-terminal-note]) {
+      grid-column: var(--_summary-column, 1);
+    }
+    & [data-checkout-terminal-note] {
+      grid-row: 4;
+      align-self: end;
+    }
+    & [data-checkout-payment],
+    & [data-checkout-layout] > [data-checkout-actions] {
+      grid-column: var(--_payment-column, 3);
+    }
+    & [data-checkout-payment] {
+      grid-row: 2;
+      align-self: end;
+    }
+    & [data-checkout-layout]:not(:has(> [data-checkout-actions])) [data-checkout-payment] {
+      grid-row: 2 / span 2;
+      align-self: center;
+    }
+    & [data-checkout-layout] > [data-checkout-actions] {
+      grid-row: 3;
+      align-self: start;
+    }
+    &[data-split-reverse="true"] {
+      --_summary-column: 3;
+      --_payment-column: 1;
+    }
+    & [data-checkout-help] {
+      position: absolute;
+      right: var(--checkout-help-inset, 1.5rem);
+      bottom: 1.25rem;
+      max-width: calc(50% - 3rem);
+      margin: 0;
+    }
+    &[data-split-reverse="true"] [data-checkout-help] {
+      right: auto;
+      left: var(--checkout-help-inset, 1.5rem);
+      justify-content: flex-start;
+      text-align: left;
+    }
+    & .checkout-qr-toast {
+      left: calc(50% + var(--checkout-toast-offset, 25%));
+      max-width: min(26rem, calc(50vw - 3rem));
+    }
+    &[data-split-reverse="true"] .checkout-qr-toast {
+      left: calc(50% - var(--checkout-toast-offset, 25%));
+    }
   }
 
   /* Layout A (default): Stripe-style full-bleed 50/50 split with subtle spine depth and optional reverse swap. */
@@ -1541,138 +1540,135 @@ button[data-payable-amount][data-checkout-money-digits] {
       oklch(0 0 0 / 3.2%) 50%,
       transparent 50%;
     background-image: linear-gradient(to right, var(--_split-spine)), var(--checkout-split-base);
-  }
-  .dark [data-checkout-page][data-split-active="true"] {
-    background-image:
-      linear-gradient(
-        to right,
-        transparent calc(50% - 28px),
-        oklch(0 0 0 / 28%) 50%,
-        transparent 50%
-      ),
-      var(--checkout-split-base);
-  }
-  [data-checkout-page][data-split-active="true"][data-split-reverse="true"] {
-    --checkout-split-a: var(--checkout-split-right);
-    --checkout-split-b: var(--checkout-split-left);
-    background-image: linear-gradient(to left, var(--_split-spine)), var(--checkout-split-base);
-  }
-  [data-checkout-page][data-split-active="true"][data-surface-style="tinted"] {
-    background-image:
-      radial-gradient(60% 50% at 25% 15%, var(--checkout-accent-tint, color-mix(in oklab, var(--primary) 10%, transparent)), transparent 70%),
-      var(--checkout-split-base);
-  }
-  [data-checkout-page][data-split-active="true"][data-surface-style="gradient"] {
-    background-image:
-      radial-gradient(55% 65% at 15% 12%, var(--checkout-accent-soft, color-mix(in oklab, var(--primary) 14%, transparent)), transparent 65%),
-      var(--checkout-split-base);
-  }
-  [data-checkout-page][data-split-active="true"][data-surface-style="mesh"] {
-    background-image:
-      radial-gradient(45% 55% at 16% 14%, color-mix(in oklab, var(--primary) 18%, transparent), transparent 65%),
-      radial-gradient(42% 48% at 86% 84%, color-mix(in oklab, var(--checkout-gradient-end, var(--primary)) 16%, transparent), transparent 65%),
-      var(--checkout-split-base);
-  }
-  [data-checkout-page][data-split-active="true"][data-surface-style="grid"] {
-    background-image:
-      linear-gradient(to right, color-mix(in oklab, var(--foreground) 4.5%, transparent) 1px, transparent 1px),
-      linear-gradient(to bottom, color-mix(in oklab, var(--foreground) 4.5%, transparent) 1px, transparent 1px),
-      var(--checkout-split-base);
-    background-size: 24px 24px, 24px 24px, 100% 100%;
-  }
-  [data-checkout-page][data-split-active="true"][data-surface-style="dots"] {
-    background-image:
-      radial-gradient(color-mix(in oklab, var(--foreground) 10%, transparent) 1px, transparent 1px),
-      var(--checkout-split-base);
-    background-size: 16px 16px, 100% 100%;
-  }
-  [data-checkout-page][data-split-active="true"][data-has-bg-image="true"] {
-    background-color: transparent;
-    background-image: none;
-  }
-  [data-checkout-page][data-split-active="true"][data-has-bg-image="true"] [data-checkout-layout] {
-    background-image: linear-gradient(
-      to right,
-      color-mix(in oklab, var(--checkout-split-a) 74%, transparent) 0%,
-      color-mix(in oklab, var(--checkout-split-a) 74%, transparent) 50%,
-      color-mix(in oklab, var(--checkout-split-b) 86%, transparent) 50%,
-      color-mix(in oklab, var(--checkout-split-b) 86%, transparent) 100%
-    );
-  }
-  [data-checkout-page][data-split-active="true"] > header {
-    z-index: 2;
-  }
-  [data-checkout-page][data-split-active="true"]:not([data-split-reverse="true"]) > header {
-    padding-inline-start: max(
-      1.5rem,
-      calc(50% - 26rem - min((50% - 26rem) / 2, 4rem) + clamp(1.5rem, 3vw, 2.5rem))
-    );
-  }
-  [data-checkout-page][data-split-active="true"] [data-checkout-layout] {
-    grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);
-  }
-  /* Leave room for the top bar, but don't reserve an empty footer on short screens. */
-  @media (max-height: 640px) {
-    [data-checkout-page][data-split-active="true"]:not(:has([data-checkout-help]))
-      [data-checkout-layout]:has([data-qr-image]) {
-      grid-template-rows: minmax(4rem, auto) auto auto minmax(0.875rem, auto);
+    .dark & {
+      background-image:
+        linear-gradient(
+          to right,
+          transparent calc(50% - 28px),
+          oklch(0 0 0 / 28%) 50%,
+          transparent 50%
+        ),
+        var(--checkout-split-base);
     }
-  }
-  [data-checkout-page][data-split-active="true"] [data-checkout-layout] > [data-slot="separator"] {
-    grid-column: 2;
-    grid-row: 1 / -1;
-    width: 1px;
-    height: 100%;
-  }
-  [data-checkout-page][data-split-active="true"] [data-checkout-summary],
-  [data-checkout-page][data-split-active="true"] [data-checkout-terminal-note],
-  [data-checkout-page][data-split-active="true"] [data-checkout-payment],
-  [data-checkout-page][data-split-active="true"] [data-checkout-layout] > [data-checkout-actions] {
-    width: min(100%, 26rem);
-    padding-inline: clamp(1.5rem, 3vw, 2.5rem);
-  }
-  [data-checkout-page][data-split-active="true"] [data-checkout-summary],
-  [data-checkout-page][data-split-active="true"] [data-checkout-terminal-note] {
-    background-color: transparent;
-    margin-left: auto;
-    margin-right: var(--checkout-split-gutter);
-  }
-  [data-checkout-page][data-split-active="true"] [data-checkout-summary] {
-    grid-row: 2 / span 2;
-    align-self: center;
-    padding-block: 0;
-  }
-  [data-checkout-page][data-split-active="true"] [data-checkout-terminal-note] {
-    padding-block: 1rem 1.75rem;
-  }
-  [data-checkout-page][data-split-active="true"] [data-checkout-payment],
-  [data-checkout-page][data-split-active="true"] [data-checkout-layout] > [data-checkout-actions] {
-    margin-right: auto;
-    margin-left: var(--checkout-split-gutter);
-  }
-  [data-checkout-page][data-split-active="true"] [data-checkout-payment] {
-    padding-block: 0 1.25rem;
-  }
-  [data-checkout-page][data-split-active="true"] [data-checkout-layout]:not(:has(> [data-checkout-actions])) [data-checkout-payment] {
-    padding-bottom: 0;
-  }
-  [data-checkout-page][data-split-active="true"] [data-checkout-layout] > [data-checkout-actions] {
-    padding-block: 0;
-  }
+    &[data-split-reverse="true"] {
+      --checkout-split-a: var(--checkout-split-right);
+      --checkout-split-b: var(--checkout-split-left);
+      background-image: linear-gradient(to left, var(--_split-spine)), var(--checkout-split-base);
+    }
+    &[data-surface-style="tinted"] {
+      background-image:
+        radial-gradient(60% 50% at 25% 15%, var(--checkout-accent-tint, color-mix(in oklab, var(--primary) 10%, transparent)), transparent 70%),
+        var(--checkout-split-base);
+    }
+    &[data-surface-style="gradient"] {
+      background-image:
+        radial-gradient(55% 65% at 15% 12%, var(--checkout-accent-soft, color-mix(in oklab, var(--primary) 14%, transparent)), transparent 65%),
+        var(--checkout-split-base);
+    }
+    &[data-surface-style="mesh"] {
+      background-image:
+        radial-gradient(45% 55% at 16% 14%, color-mix(in oklab, var(--primary) 18%, transparent), transparent 65%),
+        radial-gradient(42% 48% at 86% 84%, color-mix(in oklab, var(--checkout-gradient-end, var(--primary)) 16%, transparent), transparent 65%),
+        var(--checkout-split-base);
+    }
+    &[data-surface-style="grid"] {
+      background-image:
+        linear-gradient(to right, color-mix(in oklab, var(--foreground) 4.5%, transparent) 1px, transparent 1px),
+        linear-gradient(to bottom, color-mix(in oklab, var(--foreground) 4.5%, transparent) 1px, transparent 1px),
+        var(--checkout-split-base);
+      background-size: 24px 24px, 24px 24px, 100% 100%;
+    }
+    &[data-surface-style="dots"] {
+      background-image:
+        radial-gradient(color-mix(in oklab, var(--foreground) 10%, transparent) 1px, transparent 1px),
+        var(--checkout-split-base);
+      background-size: 16px 16px, 100% 100%;
+    }
+    &[data-has-bg-image="true"] {
+      background-color: transparent;
+      background-image: none;
+    }
+    &[data-has-bg-image="true"] [data-checkout-layout] {
+      background-image: linear-gradient(
+        to right,
+        color-mix(in oklab, var(--checkout-split-a) 74%, transparent) 0%,
+        color-mix(in oklab, var(--checkout-split-a) 74%, transparent) 50%,
+        color-mix(in oklab, var(--checkout-split-b) 86%, transparent) 50%,
+        color-mix(in oklab, var(--checkout-split-b) 86%, transparent) 100%
+      );
+    }
+    & > header {
+      z-index: 2;
+    }
+    &:not([data-split-reverse="true"]) > header {
+      padding-inline-start: max(
+        1.5rem,
+        calc(50% - 26rem - min((50% - 26rem) / 2, 4rem) + clamp(1.5rem, 3vw, 2.5rem))
+      );
+    }
+    & [data-checkout-layout] {
+      grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);
+    }
+    /* Leave room for the top bar, but don't reserve an empty footer on short screens. */
+    @media (max-height: 640px) {
+      &:not(:has([data-checkout-help]))
+        [data-checkout-layout]:has([data-qr-image]) {
+        grid-template-rows: minmax(4rem, auto) auto auto minmax(0.875rem, auto);
+      }
+    }
+    & [data-checkout-layout] > [data-slot="separator"] {
+      grid-column: 2;
+      grid-row: 1 / -1;
+      width: 1px;
+      height: 100%;
+    }
+    & :is([data-checkout-summary], [data-checkout-terminal-note]),
+    & [data-checkout-payment],
+    & [data-checkout-layout] > [data-checkout-actions] {
+      width: min(100%, 26rem);
+      padding-inline: clamp(1.5rem, 3vw, 2.5rem);
+    }
+    & :is([data-checkout-summary], [data-checkout-terminal-note]) {
+      background-color: transparent;
+      margin-left: auto;
+      margin-right: var(--checkout-split-gutter);
+    }
+    & [data-checkout-summary] {
+      grid-row: 2 / span 2;
+      align-self: center;
+      padding-block: 0;
+    }
+    & [data-checkout-terminal-note] {
+      padding-block: 1rem 1.75rem;
+    }
+    & [data-checkout-payment],
+    & [data-checkout-layout] > [data-checkout-actions] {
+      margin-right: auto;
+      margin-left: var(--checkout-split-gutter);
+    }
+    & [data-checkout-payment] {
+      padding-block: 0 1.25rem;
+    }
+    & [data-checkout-layout]:not(:has(> [data-checkout-actions])) [data-checkout-payment] {
+      padding-bottom: 0;
+    }
+    & [data-checkout-layout] > [data-checkout-actions] {
+      padding-block: 0;
+    }
 
-  /* Split Reverse: put Payment on the left and Order Summary on the right. */
-  [data-checkout-page][data-split-active="true"][data-split-reverse="true"] [data-checkout-summary],
-  [data-checkout-page][data-split-active="true"][data-split-reverse="true"] [data-checkout-terminal-note] {
-    margin-left: var(--checkout-split-gutter);
-    margin-right: auto;
-  }
-  [data-checkout-page][data-split-active="true"][data-split-reverse="true"] [data-checkout-payment],
-  [data-checkout-page][data-split-active="true"][data-split-reverse="true"] [data-checkout-layout] > [data-checkout-actions] {
-    margin-right: var(--checkout-split-gutter);
-    margin-left: auto;
-  }
-  [data-checkout-page][data-split-active="true"] [data-checkout-help] {
-    z-index: 2;
+    /* Split Reverse: put Payment on the left and Order Summary on the right. */
+    &[data-split-reverse="true"] :is([data-checkout-summary], [data-checkout-terminal-note]) {
+      margin-left: var(--checkout-split-gutter);
+      margin-right: auto;
+    }
+    &[data-split-reverse="true"] [data-checkout-payment],
+    &[data-split-reverse="true"] [data-checkout-layout] > [data-checkout-actions] {
+      margin-right: var(--checkout-split-gutter);
+      margin-left: auto;
+    }
+    & [data-checkout-help] {
+      z-index: 2;
+    }
   }
 
   /* Shared framed-card desktop grid (card, banner, compact, terminal, cashier) & top-strip two-column rows. */
@@ -1687,34 +1683,22 @@ button[data-payable-amount][data-checkout-money-digits] {
     --checkout-frame-edge: 1.5rem;
     grid-template-rows: minmax(var(--checkout-frame-top, var(--checkout-frame-edge)), 1fr) auto auto minmax(var(--checkout-frame-edge), 1fr);
     padding-inline: 1.5rem;
+    & > header {
+      grid-row: 2;
+      width: 100%;
+      max-width: var(--checkout-card-width);
+      margin-inline: auto;
+    }
+    & > main {
+      grid-row: 3;
+      width: 100%;
+      max-width: var(--checkout-card-width);
+      margin-inline: auto;
+      padding: 0;
+    }
   }
   [data-checkout-page]:has(.checkout-notice-banner) {
     --checkout-frame-top: 4.25rem;
-  }
-  [data-checkout-page]:is(
-    [data-desktop-layout="card"],
-    [data-desktop-layout="banner"],
-    [data-desktop-layout="compact"],
-    [data-desktop-layout="terminal"],
-    [data-desktop-layout="cashier"]
-  ) > header {
-    grid-row: 2;
-    width: 100%;
-    max-width: var(--checkout-card-width);
-    margin-inline: auto;
-  }
-  [data-checkout-page]:is(
-    [data-desktop-layout="card"],
-    [data-desktop-layout="banner"],
-    [data-desktop-layout="compact"],
-    [data-desktop-layout="terminal"],
-    [data-desktop-layout="cashier"]
-  ) > main {
-    grid-row: 3;
-    width: 100%;
-    max-width: var(--checkout-card-width);
-    margin-inline: auto;
-    padding: 0;
   }
   [data-checkout-layout][data-has-banner="true"] > .checkout-banner {
     border-radius: 0;
@@ -1731,25 +1715,25 @@ button[data-payable-amount][data-checkout-money-digits] {
   [data-checkout-layout]:is([data-has-banner="true"], [data-has-chrome="true"])[data-two-column="true"] {
     --checkout-pane-row: 2;
     grid-template-rows: auto auto 1fr auto;
-  }
-  [data-checkout-layout]:is([data-has-banner="true"], [data-has-chrome="true"])[data-two-column="true"]:not(:has([data-checkout-terminal-note])) [data-checkout-summary],
-  [data-checkout-layout]:is([data-has-banner="true"], [data-has-chrome="true"])[data-two-column="true"] > .checkout-column-divider {
-    grid-row: var(--checkout-pane-row) / span 3;
-  }
-  [data-checkout-layout]:is([data-has-banner="true"], [data-has-chrome="true"])[data-two-column="true"]:has([data-checkout-terminal-note]) [data-checkout-summary] {
-    grid-row: var(--checkout-pane-row);
-  }
-  [data-checkout-layout]:is([data-has-banner="true"], [data-has-chrome="true"])[data-two-column="true"] [data-checkout-payment] {
-    grid-row: var(--checkout-pane-row) / span 2;
-  }
-  [data-checkout-layout]:is([data-has-banner="true"], [data-has-chrome="true"])[data-two-column="true"]:not(:has(> [data-checkout-actions])) [data-checkout-payment] {
-    grid-row: var(--checkout-pane-row) / span 3;
-  }
-  [data-checkout-layout]:is([data-has-banner="true"], [data-has-chrome="true"])[data-two-column="true"] > [data-checkout-actions] {
-    grid-row: calc(var(--checkout-pane-row) + 2);
-  }
-  [data-checkout-layout]:is([data-has-banner="true"], [data-has-chrome="true"])[data-two-column="true"] [data-checkout-terminal-note] {
-    grid-row: calc(var(--checkout-pane-row) + 1) / span 2;
+    &:not(:has([data-checkout-terminal-note])) [data-checkout-summary],
+    & > .checkout-column-divider {
+      grid-row: var(--checkout-pane-row) / span 3;
+    }
+    &:has([data-checkout-terminal-note]) [data-checkout-summary] {
+      grid-row: var(--checkout-pane-row);
+    }
+    & [data-checkout-payment] {
+      grid-row: var(--checkout-pane-row) / span 2;
+    }
+    &:not(:has(> [data-checkout-actions])) [data-checkout-payment] {
+      grid-row: var(--checkout-pane-row) / span 3;
+    }
+    & > [data-checkout-actions] {
+      grid-row: calc(var(--checkout-pane-row) + 2);
+    }
+    & [data-checkout-terminal-note] {
+      grid-row: calc(var(--checkout-pane-row) + 1) / span 2;
+    }
   }
 
   /* Keep short order summaries together even when the QR column is taller. */
@@ -1766,43 +1750,47 @@ button[data-payable-amount][data-checkout-money-digits] {
   }
 
   /* Layout B & Banner: Focused two-column card with integrated topbar or top brand banner. */
-  [data-checkout-page]:is([data-desktop-layout="card"], [data-desktop-layout="banner"])[data-has-two-columns="true"] {
-    --checkout-card-width: var(--_two-column-width, 48rem);
+  [data-checkout-page]:is([data-desktop-layout="card"], [data-desktop-layout="banner"]) {
+    &[data-has-two-columns="true"] {
+      --checkout-card-width: var(--_two-column-width, 48rem);
+    }
+    &[data-has-two-columns="true"][data-narrow-two-column="true"][data-card-width="standard"] {
+      --checkout-card-width: 46rem;
+    }
+    & [data-checkout-layout][data-two-column="true"] {
+      grid-template-columns: minmax(0, 43%) 1px minmax(0, 57%);
+    }
   }
-  [data-checkout-page]:is([data-desktop-layout="card"], [data-desktop-layout="banner"])[data-has-two-columns="true"][data-narrow-two-column="true"][data-card-width="standard"] {
-    --checkout-card-width: 46rem;
-  }
-  [data-checkout-page]:is([data-desktop-layout="card"], [data-desktop-layout="banner"]) [data-checkout-layout][data-two-column="true"] {
-    grid-template-columns: minmax(0, 43%) 1px minmax(0, 57%);
-  }
-  [data-checkout-page][data-desktop-layout="card"] > header {
-    padding: 0.875rem 1.5rem;
-    border-radius: var(--checkout-radius-card) var(--checkout-radius-card) 0 0;
-    background-color: var(--card);
-    border: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
-    border-bottom: 1px solid color-mix(in oklab, var(--border) 85%, transparent);
-    box-shadow: 0 -2px 12px -8px oklch(0 0 0 / 8%);
-  }
-  .dark [data-checkout-page][data-desktop-layout="card"] > header {
-    border-color: oklch(1 0 0 / 11%);
-    border-bottom-color: oklch(1 0 0 / 8%);
-    box-shadow: inset 0 1px 0 oklch(1 0 0 / 11%);
-  }
-  [data-checkout-page][data-desktop-layout="card"][data-card-style="bordered"] > header {
-    border-width: 1.5px;
-    border-bottom-width: 1px;
-    border-color: color-mix(in oklab, var(--foreground) 16%, transparent);
-    box-shadow: none;
-  }
-  [data-checkout-page][data-desktop-layout="card"][data-card-style="flat"] > header {
-    border-color: color-mix(in oklab, var(--border) 75%, transparent);
-    box-shadow: none;
-  }
-  [data-checkout-page][data-desktop-layout="card"][data-card-style="glass"] > header {
-    background-color: color-mix(in oklab, var(--card) 76%, transparent);
-    backdrop-filter: blur(18px) saturate(1.25);
-    box-shadow: none;
-    border-bottom-color: color-mix(in oklab, var(--foreground) 9%, transparent);
+  [data-checkout-page][data-desktop-layout="card"] {
+    & > header {
+      padding: 0.875rem 1.5rem;
+      border-radius: var(--checkout-radius-card) var(--checkout-radius-card) 0 0;
+      background-color: var(--card);
+      border: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+      border-bottom: 1px solid color-mix(in oklab, var(--border) 85%, transparent);
+      box-shadow: 0 -2px 12px -8px oklch(0 0 0 / 8%);
+    }
+    .dark & > header {
+      border-color: oklch(1 0 0 / 11%);
+      border-bottom-color: oklch(1 0 0 / 8%);
+      box-shadow: inset 0 1px 0 oklch(1 0 0 / 11%);
+    }
+    &[data-card-style="bordered"] > header {
+      border-width: 1.5px;
+      border-bottom-width: 1px;
+      border-color: color-mix(in oklab, var(--foreground) 16%, transparent);
+      box-shadow: none;
+    }
+    &[data-card-style="flat"] > header {
+      border-color: color-mix(in oklab, var(--border) 75%, transparent);
+      box-shadow: none;
+    }
+    &[data-card-style="glass"] > header {
+      background-color: color-mix(in oklab, var(--card) 76%, transparent);
+      backdrop-filter: blur(18px) saturate(1.25);
+      box-shadow: none;
+      border-bottom-color: color-mix(in oklab, var(--foreground) 9%, transparent);
+    }
   }
   [data-checkout-page][data-desktop-layout="banner"] > header {
     padding: 0.25rem 0.25rem 0.75rem;
@@ -1811,19 +1799,21 @@ button[data-payable-amount][data-checkout-money-digits] {
     opacity: 0.92;
   }
   /* Keep the header join above the system dark-mode card border. */
-  [data-checkout-page][data-desktop-layout="card"]:has(> header) [data-checkout-layout],
-  [data-checkout-page][data-desktop-layout="card"] [data-checkout-layout] {
-    border-radius: 0 0 var(--checkout-radius-card) var(--checkout-radius-card);
-    border-top: 0;
-    --tw-ring-shadow: 0 0 transparent;
-  }
-  [data-checkout-page][data-desktop-layout="card"] [data-checkout-layout] {
-    box-shadow:
-      0 24px 54px -26px oklch(0 0 0 / 20%),
-      0 4px 12px -6px oklch(0 0 0 / 7%);
-  }
-  [data-checkout-page][data-desktop-layout="card"]:is([data-card-style="bordered"], [data-card-style="flat"]) [data-checkout-layout] {
-    box-shadow: none;
+  [data-checkout-page][data-desktop-layout="card"] {
+    &:has(> header) [data-checkout-layout],
+    & [data-checkout-layout] {
+      border-radius: 0 0 var(--checkout-radius-card) var(--checkout-radius-card);
+      border-top: 0;
+      --tw-ring-shadow: 0 0 transparent;
+    }
+    & [data-checkout-layout] {
+      box-shadow:
+        0 24px 54px -26px oklch(0 0 0 / 20%),
+        0 4px 12px -6px oklch(0 0 0 / 7%);
+    }
+    &:is([data-card-style="bordered"], [data-card-style="flat"]) [data-checkout-layout] {
+      box-shadow: none;
+    }
   }
   [data-checkout-page][data-desktop-layout="card"]:not(:has(> header)) [data-checkout-layout],
   [data-checkout-page][data-desktop-layout="banner"] [data-checkout-layout] {
@@ -1838,78 +1828,78 @@ button[data-payable-amount][data-checkout-money-digits] {
   }
 
   /* Layout C: Centered single-column focused card with card-aligned top brand bar. */
-  [data-checkout-page][data-desktop-layout="compact"] > header {
-    padding: 0 0.25rem 0.625rem;
-  }
-  [data-checkout-page][data-desktop-layout="compact"] [data-checkout-summary] {
-    background-color: color-mix(in oklab, var(--foreground) 2.8%, var(--card));
-    border: 1px solid color-mix(in oklab, var(--foreground) 6.5%, transparent);
-  }
-  .dark [data-checkout-page][data-desktop-layout="compact"] [data-checkout-summary] {
-    background-color: color-mix(in oklab, var(--foreground) 3.8%, var(--card));
-    border-color: color-mix(in oklab, var(--foreground) 8%, transparent);
-  }
   [data-checkout-page][data-desktop-layout="compact"] {
     --checkout-qr-md: 196px;
+    & > header {
+      padding: 0 0.25rem 0.625rem;
+    }
+    & [data-checkout-summary] {
+      background-color: color-mix(in oklab, var(--foreground) 2.8%, var(--card));
+      border: 1px solid color-mix(in oklab, var(--foreground) 6.5%, transparent);
+    }
+    .dark & [data-checkout-summary] {
+      background-color: color-mix(in oklab, var(--foreground) 3.8%, var(--card));
+      border-color: color-mix(in oklab, var(--foreground) 8%, transparent);
+    }
   }
 
   /* Layout D: Boutique Ticket / Receipt style with letterpress double-rule top and die-cut notches. */
-  [data-checkout-page][data-desktop-layout="receipt"] .checkout-card {
-    position: relative;
-    overflow: visible;
-    border-color: color-mix(in oklab, var(--foreground) 11%, transparent);
-    border-top-width: 2.5px;
-    border-top-color: var(--primary);
-    box-shadow:
-      inset 0 3px 0 0 var(--card),
-      inset 0 4px 0 0 color-mix(in oklab, var(--foreground) 14%, transparent),
-      0 1px 2px oklch(0 0 0 / 5%),
-      0 20px 44px -22px oklch(0 0 0 / 20%);
-  }
-  [data-checkout-page][data-desktop-layout="receipt"][data-card-style] .checkout-card {
-    border-top-width: 2.5px;
-    border-top-color: var(--primary);
-  }
-  [data-checkout-page][data-desktop-layout="receipt"] [data-checkout-summary] {
-    position: relative;
-    background-color: transparent;
-    border-radius: 0;
-    border-top: 1px dashed color-mix(in oklab, var(--foreground) 20%, transparent);
-    padding-top: 1.125rem;
-    margin-inline: 0;
-    padding-inline: var(--card-spacing);
-  }
-  [data-checkout-page][data-desktop-layout="receipt"] [data-checkout-summary]::before,
-  [data-checkout-page][data-desktop-layout="receipt"] [data-checkout-summary]::after {
-    content: "";
-    position: absolute;
-    top: -11px;
-    width: 22px;
-    height: 22px;
-    border-radius: 9999px;
-    background-color: var(--checkout-canvas);
-    border: 1px solid color-mix(in oklab, var(--foreground) 12%, transparent);
-    box-shadow: inset 0 1px 2px oklch(0 0 0 / 6%);
-    pointer-events: none;
-  }
-  [data-checkout-page][data-desktop-layout="receipt"] [data-checkout-summary]::before {
-    left: -12px;
-    clip-path: inset(0 0 0 50%);
-  }
-  [data-checkout-page][data-desktop-layout="receipt"] [data-checkout-summary]::after {
-    right: -12px;
-    clip-path: inset(0 50% 0 0);
-  }
-  [data-checkout-page][data-desktop-layout="receipt"]:is([data-has-bg-image="true"], [data-card-style="glass"]) [data-checkout-summary]::before,
-  [data-checkout-page][data-desktop-layout="receipt"]:is([data-has-bg-image="true"], [data-card-style="glass"]) [data-checkout-summary]::after {
-    background-color: transparent;
-    border-color: color-mix(in oklab, var(--foreground) 18%, transparent);
-  }
-  [data-checkout-page][data-desktop-layout="receipt"] .checkout-receipt-stamp {
-    padding: 0.75rem var(--card-spacing) 0.625rem;
-  }
   [data-checkout-page][data-desktop-layout="receipt"] {
     --checkout-qr-md: 180px;
+    & .checkout-card {
+      position: relative;
+      overflow: visible;
+      border-color: color-mix(in oklab, var(--foreground) 11%, transparent);
+      border-top-width: 2.5px;
+      border-top-color: var(--primary);
+      box-shadow:
+        inset 0 3px 0 0 var(--card),
+        inset 0 4px 0 0 color-mix(in oklab, var(--foreground) 14%, transparent),
+        0 1px 2px oklch(0 0 0 / 5%),
+        0 20px 44px -22px oklch(0 0 0 / 20%);
+    }
+    &[data-card-style] .checkout-card {
+      border-top-width: 2.5px;
+      border-top-color: var(--primary);
+    }
+    & [data-checkout-summary] {
+      position: relative;
+      background-color: transparent;
+      border-radius: 0;
+      border-top: 1px dashed color-mix(in oklab, var(--foreground) 20%, transparent);
+      padding-top: 1.125rem;
+      margin-inline: 0;
+      padding-inline: var(--card-spacing);
+    }
+    & [data-checkout-summary]::before,
+    & [data-checkout-summary]::after {
+      content: "";
+      position: absolute;
+      top: -11px;
+      width: 22px;
+      height: 22px;
+      border-radius: 9999px;
+      background-color: var(--checkout-canvas);
+      border: 1px solid color-mix(in oklab, var(--foreground) 12%, transparent);
+      box-shadow: inset 0 1px 2px oklch(0 0 0 / 6%);
+      pointer-events: none;
+    }
+    & [data-checkout-summary]::before {
+      left: -12px;
+      clip-path: inset(0 0 0 50%);
+    }
+    & [data-checkout-summary]::after {
+      right: -12px;
+      clip-path: inset(0 50% 0 0);
+    }
+    &:is([data-has-bg-image="true"], [data-card-style="glass"]) [data-checkout-summary]::before,
+    &:is([data-has-bg-image="true"], [data-card-style="glass"]) [data-checkout-summary]::after {
+      background-color: transparent;
+      border-color: color-mix(in oklab, var(--foreground) 18%, transparent);
+    }
+    & .checkout-receipt-stamp {
+      padding: 0.75rem var(--card-spacing) 0.625rem;
+    }
   }
 
   /* LAYOUT E: Brand Showcase — Full-bleed Vivid Brand Hero Left + Floating QR Island Right */
@@ -1918,195 +1908,197 @@ button[data-payable-amount][data-checkout-money-digits] {
     --checkout-help-inset: 1.75rem;
     --checkout-toast-offset: 24%;
     background-color: var(--checkout-canvas);
-  }
-  [data-checkout-page][data-showcase-active="true"][data-split-reverse="true"] {
-    --checkout-showcase-edge-dir: 1px;
-  }
-  [data-checkout-page][data-showcase-active="true"] > header {
-    z-index: 4;
-  }
-  [data-checkout-page][data-showcase-active="true"] [data-checkout-layout] {
-    display: grid;
-    grid-template-columns: minmax(0, 48%) 0px minmax(0, 52%);
-  }
-  [data-checkout-page][data-showcase-active="true"] [data-checkout-layout] > .checkout-column-divider {
-    display: none;
-  }
-  [data-checkout-page][data-showcase-active="true"] [data-checkout-summary] {
-    --checkout-showcase-muted-mix: 78%;
-    --checkout-showcase-grid: color-mix(in oklab, var(--primary-foreground) 4.5%, transparent);
-    --checkout-showcase-backdrop:
-      radial-gradient(74% 50% at 18% 0%, color-mix(in oklab, var(--primary-foreground) 8%, transparent), transparent 64%),
-      linear-gradient(
-        156deg,
-        var(--primary) 0%,
-        var(--checkout-gradient-end, color-mix(in oklab, var(--primary) 68%, #09090b)) 100%
-      );
-    grid-row: 1 / -1;
-    margin: 0;
-    border-radius: 0;
-    padding: clamp(2rem, 5vw, 4rem) clamp(1.75rem, 4.5vw, 3.75rem);
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    background-color: transparent;
-    background-image:
-      linear-gradient(to right, var(--checkout-showcase-grid) 1px, transparent 1px),
-      linear-gradient(to bottom, var(--checkout-showcase-grid) 1px, transparent 1px),
-      var(--checkout-showcase-backdrop);
-    background-size: 32px 32px, 32px 32px, 100% 100%, 100% 100%;
-  }
-  .dark [data-checkout-page][data-showcase-active="true"]:not([data-has-showcase-cover="true"]) [data-checkout-summary] {
-    --checkout-showcase-grid: rgba(255, 255, 255, 0.035);
-    --checkout-showcase-backdrop:
-      radial-gradient(72% 48% at 18% 0%, color-mix(in oklab, var(--primary) 13%, transparent), transparent 64%),
-      linear-gradient(
-        158deg,
-        color-mix(in oklab, var(--primary) 14%, #101219) 0%,
-        color-mix(in oklab, var(--checkout-gradient-end, var(--primary)) 9%, #090a0f) 100%
-      );
-    --checkout-showcase-fg: #f4f5f8;
-    --muted-foreground: rgba(244, 245, 248, 0.66);
-    --border: rgba(255, 255, 255, 0.11);
-    --card: rgba(255, 255, 255, 0.06);
-    box-shadow: inset var(--checkout-showcase-edge-dir, -1px) 0 0 rgba(255, 255, 255, 0.08);
-  }
-  .dark [data-checkout-page][data-showcase-active="true"]:not([data-has-showcase-cover="true"]) [data-checkout-terminal-note] {
-    color: rgba(244, 245, 248, 0.78);
-    --border: rgba(255, 255, 255, 0.12);
-  }
-  [data-checkout-page][data-showcase-active="true"] [data-checkout-layout]:has([data-checkout-terminal-note]) [data-checkout-summary] {
-    padding-bottom: 6.5rem;
-  }
-  [data-checkout-page][data-showcase-active="true"] [data-checkout-summary] > [data-slot="card-content"],
-  [data-checkout-page][data-showcase-active="true"] [data-checkout-summary] .checkout-showcase-hero {
-    width: 100%;
-    max-width: 23rem;
-    margin-inline: auto;
-  }
-  [data-checkout-page][data-showcase-active="true"] [data-checkout-summary] > [data-slot="card-content"] {
-    flex: 0 1 auto;
-  }
-  [data-checkout-page][data-showcase-active="true"] [data-checkout-summary] [data-product-name] {
-    font-size: 1.375rem;
-    font-weight: 600;
-    line-height: 1.3;
-    letter-spacing: -0.02em;
-  }
-  [data-checkout-page][data-showcase-active="true"] [data-checkout-summary] .checkout-breakdown-adjustment {
-    color: var(--foreground);
-    font-weight: 500;
-  }
-  [data-checkout-page][data-showcase-active="true"] [data-checkout-terminal-note] {
-    position: relative;
-    z-index: 2;
-    padding: 0 clamp(1.75rem, 4.5vw, 3.75rem) 2rem;
-    color: color-mix(in oklab, var(--primary-foreground) 84%, transparent);
-    --border: color-mix(in oklab, var(--primary-foreground) 22%, transparent);
-  }
-  [data-checkout-page][data-showcase-active="true"][data-has-showcase-cover="true"] [data-checkout-terminal-note] {
-    color: rgba(255, 255, 255, 0.86);
-    --border: rgba(255, 255, 255, 0.24);
-  }
-  /* Floating Payment Island on right stage */
-  [data-checkout-page][data-showcase-active="true"] [data-checkout-payment],
-  [data-checkout-page][data-showcase-active="true"] [data-checkout-layout] > [data-checkout-actions] {
-    width: min(calc(100% - 3rem), 26.5rem);
-    margin-inline: auto;
-    background-color: var(--card);
-    border: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
-  }
-  [data-checkout-page][data-showcase-active="true"] [data-checkout-payment] {
-    padding: 2rem 2rem 1rem;
-    border-bottom: 0;
-    border-radius: var(--checkout-radius-card) var(--checkout-radius-card) 0 0;
-    box-shadow: 0 -2px 24px -12px oklch(0 0 0 / 12%);
-  }
-  [data-checkout-page][data-showcase-active="true"] [data-checkout-layout]:not(:has(> [data-checkout-actions])) [data-checkout-payment] {
-    padding: 2rem;
-    border-bottom: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
-    border-radius: var(--checkout-radius-card);
-    box-shadow: 0 24px 54px -26px oklch(0 0 0 / 22%);
-  }
-  [data-checkout-page][data-showcase-active="true"] [data-checkout-layout] > [data-checkout-actions] {
-    padding: 0 2rem 1.75rem;
-    border-top: 0;
-    border-radius: 0 0 var(--checkout-radius-card) var(--checkout-radius-card);
-    box-shadow: 0 28px 54px -26px oklch(0 0 0 / 22%);
-  }
-  [data-checkout-page][data-showcase-active="true"][data-card-style="bordered"] [data-checkout-payment],
-  [data-checkout-page][data-showcase-active="true"][data-card-style="bordered"] [data-checkout-layout] > [data-checkout-actions] {
-    border-width: 1.5px;
-    border-color: color-mix(in oklab, var(--foreground) 16%, transparent);
-    box-shadow: none;
-  }
-  [data-checkout-page][data-showcase-active="true"][data-card-style="bordered"] [data-checkout-layout]:has(> [data-checkout-actions]) [data-checkout-payment] {
-    border-bottom: 0;
-  }
-  [data-checkout-page][data-showcase-active="true"][data-card-style="bordered"] [data-checkout-layout] > [data-checkout-actions] {
-    border-top: 0;
-  }
-  [data-checkout-page][data-showcase-active="true"][data-card-style="flat"] [data-checkout-payment],
-  [data-checkout-page][data-showcase-active="true"][data-card-style="flat"] [data-checkout-layout] > [data-checkout-actions] {
-    border-color: color-mix(in oklab, var(--border) 75%, transparent);
-    box-shadow: none;
-  }
-  [data-checkout-page][data-showcase-active="true"][data-card-style="glass"] [data-checkout-payment],
-  [data-checkout-page][data-showcase-active="true"][data-card-style="glass"] [data-checkout-layout] > [data-checkout-actions] {
-    background-color: color-mix(in oklab, var(--card) 78%, transparent);
-    backdrop-filter: blur(20px) saturate(1.3);
-    -webkit-backdrop-filter: blur(20px) saturate(1.3);
-  }
-  [data-checkout-page][data-showcase-active="true"][data-split-reverse="true"] [data-checkout-layout] {
-    grid-template-columns: minmax(0, 52%) 0px minmax(0, 48%);
-  }
-  [data-checkout-page][data-showcase-active="true"] [data-checkout-help] {
-    z-index: 3;
+    &[data-split-reverse="true"] {
+      --checkout-showcase-edge-dir: 1px;
+    }
+    & > header {
+      z-index: 4;
+    }
+    & [data-checkout-layout] {
+      display: grid;
+      grid-template-columns: minmax(0, 48%) 0px minmax(0, 52%);
+    }
+    & [data-checkout-layout] > .checkout-column-divider {
+      display: none;
+    }
+    & [data-checkout-summary] {
+      --checkout-showcase-muted-mix: 78%;
+      --checkout-showcase-grid: color-mix(in oklab, var(--primary-foreground) 4.5%, transparent);
+      --checkout-showcase-backdrop:
+        radial-gradient(74% 50% at 18% 0%, color-mix(in oklab, var(--primary-foreground) 8%, transparent), transparent 64%),
+        linear-gradient(
+          156deg,
+          var(--primary) 0%,
+          var(--checkout-gradient-end, color-mix(in oklab, var(--primary) 68%, #09090b)) 100%
+        );
+      grid-row: 1 / -1;
+      margin: 0;
+      border-radius: 0;
+      padding: clamp(2rem, 5vw, 4rem) clamp(1.75rem, 4.5vw, 3.75rem);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      background-color: transparent;
+      background-image:
+        linear-gradient(to right, var(--checkout-showcase-grid) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--checkout-showcase-grid) 1px, transparent 1px),
+        var(--checkout-showcase-backdrop);
+      background-size: 32px 32px, 32px 32px, 100% 100%, 100% 100%;
+    }
+    .dark &:not([data-has-showcase-cover="true"]) [data-checkout-summary] {
+      --checkout-showcase-grid: rgba(255, 255, 255, 0.035);
+      --checkout-showcase-backdrop:
+        radial-gradient(72% 48% at 18% 0%, color-mix(in oklab, var(--primary) 13%, transparent), transparent 64%),
+        linear-gradient(
+          158deg,
+          color-mix(in oklab, var(--primary) 14%, #101219) 0%,
+          color-mix(in oklab, var(--checkout-gradient-end, var(--primary)) 9%, #090a0f) 100%
+        );
+      --checkout-showcase-fg: #f4f5f8;
+      --muted-foreground: rgba(244, 245, 248, 0.66);
+      --border: rgba(255, 255, 255, 0.11);
+      --card: rgba(255, 255, 255, 0.06);
+      box-shadow: inset var(--checkout-showcase-edge-dir, -1px) 0 0 rgba(255, 255, 255, 0.08);
+    }
+    .dark &:not([data-has-showcase-cover="true"]) [data-checkout-terminal-note] {
+      color: rgba(244, 245, 248, 0.78);
+      --border: rgba(255, 255, 255, 0.12);
+    }
+    & [data-checkout-layout]:has([data-checkout-terminal-note]) [data-checkout-summary] {
+      padding-bottom: 6.5rem;
+    }
+    & [data-checkout-summary] > [data-slot="card-content"],
+    & [data-checkout-summary] .checkout-showcase-hero {
+      width: 100%;
+      max-width: 23rem;
+      margin-inline: auto;
+    }
+    & [data-checkout-summary] > [data-slot="card-content"] {
+      flex: 0 1 auto;
+    }
+    & [data-checkout-summary] [data-product-name] {
+      font-size: 1.375rem;
+      font-weight: 600;
+      line-height: 1.3;
+      letter-spacing: -0.02em;
+    }
+    & [data-checkout-summary] .checkout-breakdown-adjustment {
+      color: var(--foreground);
+      font-weight: 500;
+    }
+    & [data-checkout-terminal-note] {
+      position: relative;
+      z-index: 2;
+      padding: 0 clamp(1.75rem, 4.5vw, 3.75rem) 2rem;
+      color: color-mix(in oklab, var(--primary-foreground) 84%, transparent);
+      --border: color-mix(in oklab, var(--primary-foreground) 22%, transparent);
+    }
+    &[data-has-showcase-cover="true"] [data-checkout-terminal-note] {
+      color: rgba(255, 255, 255, 0.86);
+      --border: rgba(255, 255, 255, 0.24);
+    }
+    /* Floating Payment Island on right stage */
+    & [data-checkout-payment],
+    & [data-checkout-layout] > [data-checkout-actions] {
+      width: min(calc(100% - 3rem), 26.5rem);
+      margin-inline: auto;
+      background-color: var(--card);
+      border: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+    }
+    & [data-checkout-payment] {
+      padding: 2rem 2rem 1rem;
+      border-bottom: 0;
+      border-radius: var(--checkout-radius-card) var(--checkout-radius-card) 0 0;
+      box-shadow: 0 -2px 24px -12px oklch(0 0 0 / 12%);
+    }
+    & [data-checkout-layout]:not(:has(> [data-checkout-actions])) [data-checkout-payment] {
+      padding: 2rem;
+      border-bottom: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+      border-radius: var(--checkout-radius-card);
+      box-shadow: 0 24px 54px -26px oklch(0 0 0 / 22%);
+    }
+    & [data-checkout-layout] > [data-checkout-actions] {
+      padding: 0 2rem 1.75rem;
+      border-top: 0;
+      border-radius: 0 0 var(--checkout-radius-card) var(--checkout-radius-card);
+      box-shadow: 0 28px 54px -26px oklch(0 0 0 / 22%);
+    }
+    &[data-card-style="bordered"] [data-checkout-payment],
+    &[data-card-style="bordered"] [data-checkout-layout] > [data-checkout-actions] {
+      border-width: 1.5px;
+      border-color: color-mix(in oklab, var(--foreground) 16%, transparent);
+      box-shadow: none;
+    }
+    &[data-card-style="bordered"] [data-checkout-layout]:has(> [data-checkout-actions]) [data-checkout-payment] {
+      border-bottom: 0;
+    }
+    &[data-card-style="bordered"] [data-checkout-layout] > [data-checkout-actions] {
+      border-top: 0;
+    }
+    &[data-card-style="flat"] [data-checkout-payment],
+    &[data-card-style="flat"] [data-checkout-layout] > [data-checkout-actions] {
+      border-color: color-mix(in oklab, var(--border) 75%, transparent);
+      box-shadow: none;
+    }
+    &[data-card-style="glass"] [data-checkout-payment],
+    &[data-card-style="glass"] [data-checkout-layout] > [data-checkout-actions] {
+      background-color: color-mix(in oklab, var(--card) 78%, transparent);
+      backdrop-filter: blur(20px) saturate(1.3);
+      -webkit-backdrop-filter: blur(20px) saturate(1.3);
+    }
+    &[data-split-reverse="true"] [data-checkout-layout] {
+      grid-template-columns: minmax(0, 52%) 0px minmax(0, 48%);
+    }
+    & [data-checkout-help] {
+      z-index: 3;
+    }
   }
 
   /* LAYOUT F: Developer Terminal — 1px Technical Bento Console */
-  [data-checkout-page][data-desktop-layout="terminal"][data-has-two-columns="true"] {
-    --checkout-card-width: var(--_two-column-width, 52rem);
-  }
-  [data-checkout-page][data-desktop-layout="terminal"] > header {
-    padding: 0 0 0.5rem;
-  }
-  [data-checkout-page][data-desktop-layout="terminal"] .checkout-card,
-  [data-checkout-page][data-desktop-layout="terminal"][data-card-style] .checkout-card {
-    border-color: color-mix(in oklab, var(--foreground) 18%, transparent);
-    box-shadow:
-      0 0 0 1px color-mix(in oklab, var(--primary) 16%, transparent),
-      0 26px 64px -28px oklch(0 0 0 / 38%);
-  }
-  [data-checkout-page][data-desktop-layout="terminal"][data-card-style="flat"] .checkout-card {
-    box-shadow: 0 0 0 1px color-mix(in oklab, var(--primary) 14%, transparent);
-  }
-  [data-checkout-page][data-desktop-layout="terminal"] [data-checkout-layout][data-has-chrome="true"][data-two-column="true"] {
-    grid-template-columns: minmax(0, 44%) 1px minmax(0, 56%);
-  }
-  [data-checkout-page][data-desktop-layout="terminal"] [data-checkout-layout][data-has-chrome="true"][data-two-column="true"] :is([data-checkout-summary], [data-checkout-terminal-note]) {
-    background-color: transparent;
-  }
-  [data-checkout-page][data-desktop-layout="terminal"] [data-checkout-layout][data-has-chrome="true"][data-two-column="true"] > .checkout-column-divider {
-    background-color: color-mix(in oklab, var(--foreground) 14%, transparent);
-  }
-  /* Terminal + uploaded banner image: stack chrome (row 1) above banner (row 2) above panes (row 3+). */
-  [data-checkout-page][data-desktop-layout="terminal"] [data-checkout-layout][data-has-banner="true"][data-has-chrome="true"][data-two-column="true"] {
-    --checkout-pane-row: 3;
-    grid-template-rows: auto auto auto 1fr auto;
-  }
-  [data-checkout-page][data-desktop-layout="terminal"] [data-checkout-layout][data-has-banner="true"][data-has-chrome="true"] > .checkout-banner {
-    grid-row: 2;
-  }
-  [data-checkout-page][data-desktop-layout="terminal"] .checkout-terminal-index {
-    padding-inline: 1.5rem;
-  }
-  [data-checkout-page][data-desktop-layout="terminal"] [data-checkout-summary] .checkout-terminal-index {
-    padding-inline: 0;
-  }
-  [data-checkout-page][data-desktop-layout="terminal"] .checkout-qr-frame {
-    position: relative;
-    border-color: var(--checkout-accent-border, color-mix(in oklab, var(--primary) 36%, transparent));
+  [data-checkout-page][data-desktop-layout="terminal"] {
+    &[data-has-two-columns="true"] {
+      --checkout-card-width: var(--_two-column-width, 52rem);
+    }
+    & > header {
+      padding: 0 0 0.5rem;
+    }
+    & .checkout-card,
+    &[data-card-style] .checkout-card {
+      border-color: color-mix(in oklab, var(--foreground) 18%, transparent);
+      box-shadow:
+        0 0 0 1px color-mix(in oklab, var(--primary) 16%, transparent),
+        0 26px 64px -28px oklch(0 0 0 / 38%);
+    }
+    &[data-card-style="flat"] .checkout-card {
+      box-shadow: 0 0 0 1px color-mix(in oklab, var(--primary) 14%, transparent);
+    }
+    & [data-checkout-layout][data-has-chrome="true"][data-two-column="true"] {
+      grid-template-columns: minmax(0, 44%) 1px minmax(0, 56%);
+    }
+    & [data-checkout-layout][data-has-chrome="true"][data-two-column="true"] :is([data-checkout-summary], [data-checkout-terminal-note]) {
+      background-color: transparent;
+    }
+    & [data-checkout-layout][data-has-chrome="true"][data-two-column="true"] > .checkout-column-divider {
+      background-color: color-mix(in oklab, var(--foreground) 14%, transparent);
+    }
+    /* Terminal + uploaded banner image: stack chrome (row 1) above banner (row 2) above panes (row 3+). */
+    & [data-checkout-layout][data-has-banner="true"][data-has-chrome="true"][data-two-column="true"] {
+      --checkout-pane-row: 3;
+      grid-template-rows: auto auto auto 1fr auto;
+    }
+    & [data-checkout-layout][data-has-banner="true"][data-has-chrome="true"] > .checkout-banner {
+      grid-row: 2;
+    }
+    & .checkout-terminal-index {
+      padding-inline: 1.5rem;
+    }
+    & [data-checkout-summary] .checkout-terminal-index {
+      padding-inline: 0;
+    }
+    & .checkout-qr-frame {
+      position: relative;
+      border-color: var(--checkout-accent-border, color-mix(in oklab, var(--primary) 36%, transparent));
+    }
   }
 
   /* LAYOUT G: Cashier — Clean Top Order Ribbon + Centered Payment + Tidy Bottom Summary */
@@ -2116,60 +2108,60 @@ button[data-payable-amount][data-checkout-money-digits] {
     --checkout-qr-md: 192px;
     --checkout-qr-sm: 164px;
     --checkout-qr-lg: 224px;
-  }
-  [data-checkout-page][data-desktop-layout="cashier"] > header {
-    padding: 0 0.25rem 0.5rem;
-  }
-  [data-checkout-page][data-desktop-layout="cashier"] .checkout-card:has(.checkout-cashier-ribbon, .checkout-banner) {
-    padding-top: 0;
-  }
-  [data-checkout-page][data-desktop-layout="cashier"] .checkout-card {
-    box-shadow:
-      0 1px 3px oklch(0 0 0 / 5%),
-      0 24px 52px -26px color-mix(in oklab, var(--primary) 22%, oklch(0 0 0 / 22%));
-  }
-  [data-checkout-page][data-desktop-layout="cashier"] [data-checkout-payment] {
-    padding-top: 1.125rem;
-    gap: 0.625rem;
+    & > header {
+      padding: 0 0.25rem 0.5rem;
+    }
+    & .checkout-card:has(.checkout-cashier-ribbon, .checkout-banner) {
+      padding-top: 0;
+    }
+    & .checkout-card {
+      box-shadow:
+        0 1px 3px oklch(0 0 0 / 5%),
+        0 24px 52px -26px color-mix(in oklab, var(--primary) 22%, oklch(0 0 0 / 22%));
+    }
+    & [data-checkout-payment] {
+      padding-top: 1.125rem;
+      gap: 0.625rem;
+    }
+    & [data-checkout-summary] {
+      margin-inline: 1.5rem;
+      border-radius: calc(var(--checkout-radius-control) + 0.25rem);
+      border: 1px solid color-mix(in oklab, var(--foreground) 7%, transparent);
+      background-color: color-mix(in oklab, var(--foreground) 2.5%, var(--card));
+      padding: 0.875rem 1.125rem;
+    }
+    & [data-checkout-summary] > [data-slot="card-content"] {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
+      gap: 0.875rem 1.25rem;
+      align-items: start;
+    }
+    & [data-checkout-summary] > [data-slot="card-content"] > * {
+      border-top: 0;
+      padding-top: 0;
+    }
+    & [data-checkout-summary] .checkout-receipt-row {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.125rem;
+    }
+    & [data-checkout-summary] :is([data-product-name], .checkout-receipt-value) {
+      text-align: left;
+      justify-content: flex-start;
+      margin-inline-start: 0;
+    }
+    & [data-checkout-summary] [data-merchant-order-no] {
+      white-space: normal;
+      word-break: break-all;
+      text-align: left;
+    }
+    & :is([data-checkout-custom-notice], [data-checkout-faq], .checkout-refund-alert) {
+      grid-column: 1 / -1;
+    }
   }
   [data-checkout-page]:is([data-desktop-layout="cashier"], [data-desktop-layout="receipt"]) [data-checkout-actions] > div:last-child:has(> .sr-only) {
     min-height: 0;
     margin-top: 0;
-  }
-  [data-checkout-page][data-desktop-layout="cashier"] [data-checkout-summary] {
-    margin-inline: 1.5rem;
-    border-radius: calc(var(--checkout-radius-control) + 0.25rem);
-    border: 1px solid color-mix(in oklab, var(--foreground) 7%, transparent);
-    background-color: color-mix(in oklab, var(--foreground) 2.5%, var(--card));
-    padding: 0.875rem 1.125rem;
-  }
-  [data-checkout-page][data-desktop-layout="cashier"] [data-checkout-summary] > [data-slot="card-content"] {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
-    gap: 0.875rem 1.25rem;
-    align-items: start;
-  }
-  [data-checkout-page][data-desktop-layout="cashier"] [data-checkout-summary] > [data-slot="card-content"] > * {
-    border-top: 0;
-    padding-top: 0;
-  }
-  [data-checkout-page][data-desktop-layout="cashier"] [data-checkout-summary] .checkout-receipt-row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 0.125rem;
-  }
-  [data-checkout-page][data-desktop-layout="cashier"] [data-checkout-summary] :is([data-product-name], .checkout-receipt-value) {
-    text-align: left;
-    justify-content: flex-start;
-    margin-inline-start: 0;
-  }
-  [data-checkout-page][data-desktop-layout="cashier"] [data-checkout-summary] [data-merchant-order-no] {
-    white-space: normal;
-    word-break: break-all;
-    text-align: left;
-  }
-  [data-checkout-page][data-desktop-layout="cashier"] :is([data-checkout-custom-notice], [data-checkout-faq], .checkout-refund-alert) {
-    grid-column: 1 / -1;
   }
 
   /* ── Custom Token Modifiers (Width, Density, Amount Emphasis) ────────────── */
@@ -2604,21 +2596,21 @@ button[data-payable-amount][data-checkout-money-digits] {
   }
   .checkout-stage:is(:has([data-qr-image]), [data-payment-paused]):has([data-checkout-summary]) {
     grid-template-rows: auto 1fr;
-  }
-  .checkout-stage:is(:has([data-qr-image]), [data-payment-paused]):has([data-checkout-summary]):not(:has(> header)) {
-    grid-template-rows: 1fr;
-  }
-  .checkout-stage:is(:has([data-qr-image]), [data-payment-paused]):has([data-checkout-summary]):not(:has(> header)) > main {
-    grid-row: 1;
-  }
-  .checkout-stage:is(:has([data-qr-image]), [data-payment-paused]):has([data-checkout-summary]) [data-checkout-root] {
-    padding-top: 0.5rem;
-  }
-  .checkout-stage:is(:has([data-qr-image]), [data-payment-paused]):has([data-checkout-summary]) [data-checkout-layout] {
-    margin-top: clamp(0.5rem, calc((100svh - 3rem - 31rem) / 2 - 0.5rem), 3.5rem);
-  }
-  .checkout-stage:is(:has([data-qr-image]), [data-payment-paused]):has([data-checkout-summary]):has(.checkout-banner, .checkout-notice-banner) [data-checkout-layout] {
-    margin-top: 0.5rem;
+    &:not(:has(> header)) {
+      grid-template-rows: 1fr;
+    }
+    &:not(:has(> header)) > main {
+      grid-row: 1;
+    }
+    & [data-checkout-root] {
+      padding-top: 0.5rem;
+    }
+    & [data-checkout-layout] {
+      margin-top: clamp(0.5rem, calc((100svh - 3rem - 31rem) / 2 - 0.5rem), 3.5rem);
+    }
+    &:has(.checkout-banner, .checkout-notice-banner) [data-checkout-layout] {
+      margin-top: 0.5rem;
+    }
   }
   [data-checkout-layout][data-terminal-order="true"]:has([data-checkout-summary]) {
     padding-top: clamp(0px, calc(100svh - 36rem), 7rem);
@@ -2631,38 +2623,40 @@ button[data-payable-amount][data-checkout-money-digits] {
     max-width: 100%;
     height: auto;
   }
-  [data-checkout-page][data-desktop-layout="showcase"] [data-checkout-summary] {
-    background:
-      radial-gradient(85% 60% at 15% 10%, rgba(255, 255, 255, 0.16), transparent 65%),
-      linear-gradient(
-        152deg,
-        var(--primary) 0%,
-        var(--checkout-gradient-end, color-mix(in oklab, var(--primary) 68%, #09090b)) 100%
-      );
-  }
-  [data-checkout-page][data-desktop-layout="showcase"] .checkout-showcase-hero {
-    display: none;
-  }
-  [data-checkout-page][data-desktop-layout="showcase"] [data-checkout-actions] > div:last-child:has(> .sr-only) {
-    min-height: 0;
-    margin-top: 0;
-  }
-  [data-checkout-page][data-desktop-layout="showcase"] [data-checkout-summary] .checkout-breakdown-adjustment {
-    color: var(--foreground);
-    background-color: color-mix(in oklab, var(--foreground) 16%, transparent);
-    border-radius: 9999px;
-    padding: 0.0625rem 0.45rem;
-    font-weight: 600;
-  }
-  [data-checkout-page][data-desktop-layout="showcase"] [data-checkout-summary] .checkout-receipt-row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 0.125rem;
-  }
-  [data-checkout-page][data-desktop-layout="showcase"] [data-checkout-summary] :is([data-product-name], .checkout-receipt-value) {
-    text-align: left;
-    justify-content: flex-start;
-    margin-inline-start: 0;
+  [data-checkout-page][data-desktop-layout="showcase"] {
+    & [data-checkout-summary] {
+      background:
+        radial-gradient(85% 60% at 15% 10%, rgba(255, 255, 255, 0.16), transparent 65%),
+        linear-gradient(
+          152deg,
+          var(--primary) 0%,
+          var(--checkout-gradient-end, color-mix(in oklab, var(--primary) 68%, #09090b)) 100%
+        );
+    }
+    & .checkout-showcase-hero {
+      display: none;
+    }
+    & [data-checkout-actions] > div:last-child:has(> .sr-only) {
+      min-height: 0;
+      margin-top: 0;
+    }
+    & [data-checkout-summary] .checkout-breakdown-adjustment {
+      color: var(--foreground);
+      background-color: color-mix(in oklab, var(--foreground) 16%, transparent);
+      border-radius: 9999px;
+      padding: 0.0625rem 0.45rem;
+      font-weight: 600;
+    }
+    & [data-checkout-summary] .checkout-receipt-row {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.125rem;
+    }
+    & [data-checkout-summary] :is([data-product-name], .checkout-receipt-value) {
+      text-align: left;
+      justify-content: flex-start;
+      margin-inline-start: 0;
+    }
   }
   [data-checkout-page][data-desktop-layout="terminal"] .checkout-terminal-chrome {
     border-radius: var(--checkout-radius-control);
