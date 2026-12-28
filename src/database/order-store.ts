@@ -13,7 +13,7 @@ import { normalizeListQuery, isDefaultQuery, ORDER_SORT_FIELDS, type ListQuery, 
 import { assertChangedOnce, readByKey, statementFor } from "./statement.ts";
 import { listKeyset, listSearch, listCreatedDates } from "./list-query.ts";
 import { randomBytes, randomUUID } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { z } from "zod";
 import { AdminOperationError, adminOperationIdSchema } from "./admin-operation-store.ts";
 import {
@@ -217,6 +217,41 @@ export type CreateStoredOrderResult =
       readonly kind: "amount_slots_exhausted";
       readonly retryAfterSeconds: number;
     };
+
+// Only fixed schema names enter SQL. Every column requires a fresh bound value for each order.
+function orderInsert<Column extends string>(table: string, action: string, columns: readonly Column[]) {
+  const params = columns.map(column => `$${column}`).join(", ");
+  const insert = statementFor(`INSERT INTO ${table} (${columns.join(", ")}) VALUES (${params})`);
+  return (db: DatabaseSync, row: Record<Column, SQLInputValue>) => {
+    assertChangedOnce(insert(db).run(row).changes, action);
+  };
+}
+
+const insertPaymentOrder = orderInsert("payment_orders", "payment order insert", [
+  "order_id", "api_client_id", "alipay_account_id", "merchant_order_no", "idempotency_key_digest",
+  "idempotency_key_digest_version", "request_fingerprint", "request_fingerprint_version",
+  "webhook_target_request_fingerprint", "requested_amount_cents", "payable_amount_cents",
+  "allocation_offset_max_cents", "amount_reuse_cooldown_seconds", "received_amount_cents", "currency",
+  "product_name", "note", "note_fingerprint", "note_fingerprint_version", "return_url",
+  "return_url_fingerprint", "return_url_fingerprint_version", "collection_profile_id", "checkout_status",
+  "payment_status", "refund_status", "payment_basis", "eligible_from", "created_at", "expires_at",
+  "closed_at", "updated_at", "version", "order_origin", "allocation_mode", "allocation_prefer_original",
+  "metadata_json",
+]);
+
+const insertWebhookTarget = orderInsert("webhook_targets", "webhook target insert", [
+  "target_id", "order_id", "api_client_id", "target_format", "target_url", "allowed_origin",
+  "url_fingerprint", "request_fingerprint", "request_fingerprint_version", "created_at",
+]);
+
+const insertCheckout = orderInsert("checkout_sessions", "checkout session insert", [
+  "checkout_id", "order_id", "token_digest", "token_key_version", "terminal_observation_milliseconds",
+]);
+
+const insertAmountSlot = orderInsert("amount_slots", "amount slot insert", [
+  "slot_id", "order_id", "alipay_account_id", "collection_profile_id", "payable_amount_cents",
+  "generation", "occupied_from", "released_at", "release_reason",
+]);
 
 export class OrderStore {
   readonly #database: DatabaseOwner;
@@ -534,117 +569,82 @@ export class OrderStore {
       const tokenDigest = digestCheckoutToken(checkoutToken);
 
       new IdentityTransaction(connection).ensureApiClientIdentity(input.apiClientId, now);
-      const orderInsert = connection
-        .prepare(
-          `INSERT INTO payment_orders(
-             order_id, api_client_id, alipay_account_id, merchant_order_no, idempotency_key_digest,
-             idempotency_key_digest_version,
-             request_fingerprint, request_fingerprint_version,
-             webhook_target_request_fingerprint,
-             requested_amount_cents, payable_amount_cents,
-             allocation_offset_max_cents, amount_reuse_cooldown_seconds, received_amount_cents, currency,
-             product_name, note, note_fingerprint, note_fingerprint_version,
-             return_url, return_url_fingerprint, return_url_fingerprint_version,
-             collection_profile_id, checkout_status, payment_status,
-             refund_status, payment_basis, eligible_from, created_at, expires_at,
-             closed_at, updated_at, version, order_origin, allocation_mode, allocation_prefer_original, metadata_json
-           ) VALUES (
-             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'CNY',
-             ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', 'UNPAID', 'NONE', 'NONE', ?, ?, ?, NULL, ?, 1, ?, ?, ?, ?
-           )`,
-        )
-        .run(
-          orderId,
-          input.apiClientId,
-          profile.alipayAccountId,
-          input.request.merchant_order_no,
-          input.idempotencyKeyDigest,
-          IDEMPOTENCY_KEY_DIGEST_VERSION,
-          input.requestFingerprint,
-          fingerprintVersion,
-          input.webhookTarget?.requestFingerprint ?? null,
-          input.request.amount_cents,
-          allocation.payableAmountCents,
-          input.amountOffsetMaximumCents,
-          amountReuseCooldownSeconds,
-          input.request.product_name,
-          input.request.note ?? null,
-          fingerprintOrderNote(input.request.note ?? null),
-          ORDER_NOTE_FINGERPRINT_VERSION,
-          input.returnUrl ?? null,
-          fingerprintOrderReturnUrl(input.returnUrl ?? null),
-          ORDER_RETURN_URL_FINGERPRINT_VERSION,
-          profile.profileId,
-          now,
-          now,
-          expiresAt,
-          now,
-          origin,
-          mode,
-          input.allowZeroAmountOffset ? 1 : 0,
-          JSON.stringify(input.request.metadata ?? {}),
-        );
-      assertChangedOnce(orderInsert.changes, "payment order insert");
+      insertPaymentOrder(connection, {
+        order_id: orderId,
+        api_client_id: input.apiClientId,
+        alipay_account_id: profile.alipayAccountId,
+        merchant_order_no: input.request.merchant_order_no,
+        idempotency_key_digest: input.idempotencyKeyDigest,
+        idempotency_key_digest_version: IDEMPOTENCY_KEY_DIGEST_VERSION,
+        request_fingerprint: input.requestFingerprint,
+        request_fingerprint_version: fingerprintVersion,
+        webhook_target_request_fingerprint: input.webhookTarget?.requestFingerprint ?? null,
+        requested_amount_cents: input.request.amount_cents,
+        payable_amount_cents: allocation.payableAmountCents,
+        allocation_offset_max_cents: input.amountOffsetMaximumCents,
+        amount_reuse_cooldown_seconds: amountReuseCooldownSeconds,
+        received_amount_cents: null,
+        currency: "CNY",
+        product_name: input.request.product_name,
+        note: input.request.note ?? null,
+        note_fingerprint: fingerprintOrderNote(input.request.note ?? null),
+        note_fingerprint_version: ORDER_NOTE_FINGERPRINT_VERSION,
+        return_url: input.returnUrl ?? null,
+        return_url_fingerprint: fingerprintOrderReturnUrl(input.returnUrl ?? null),
+        return_url_fingerprint_version: ORDER_RETURN_URL_FINGERPRINT_VERSION,
+        collection_profile_id: profile.profileId,
+        checkout_status: "OPEN",
+        payment_status: "UNPAID",
+        refund_status: "NONE",
+        payment_basis: "NONE",
+        eligible_from: now,
+        created_at: now,
+        expires_at: expiresAt,
+        closed_at: null,
+        updated_at: now,
+        version: 1,
+        order_origin: origin,
+        allocation_mode: mode,
+        allocation_prefer_original: input.allowZeroAmountOffset ? 1 : 0,
+        metadata_json: JSON.stringify(input.request.metadata ?? {}),
+      });
 
       if (input.epay) insertEpayOrder(connection, { ...input.epay, orderId, createdAt: now });
 
       if (input.webhookTarget) {
-        const targetInsert = connection
-          .prepare(
-            `INSERT INTO webhook_targets(
-               target_id, order_id, api_client_id, target_format, target_url,
-               allowed_origin, url_fingerprint, request_fingerprint,
-               request_fingerprint_version, created_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            randomUUID(),
-            orderId,
-            input.apiClientId,
-            input.webhookTarget.format,
-            input.webhookTarget.url,
-            input.webhookTarget.allowedOrigin,
-            input.webhookTarget.urlFingerprint,
-            input.webhookTarget.requestFingerprint,
-            input.webhookTarget.requestFingerprintVersion,
-            now,
-          );
-        assertChangedOnce(targetInsert.changes, "webhook target insert");
+        insertWebhookTarget(connection, {
+          target_id: randomUUID(),
+          order_id: orderId,
+          api_client_id: input.apiClientId,
+          target_format: input.webhookTarget.format,
+          target_url: input.webhookTarget.url,
+          allowed_origin: input.webhookTarget.allowedOrigin,
+          url_fingerprint: input.webhookTarget.urlFingerprint,
+          request_fingerprint: input.webhookTarget.requestFingerprint,
+          request_fingerprint_version: input.webhookTarget.requestFingerprintVersion,
+          created_at: now,
+        });
       }
 
-      const checkoutInsert = connection
-        .prepare(
-          `INSERT INTO checkout_sessions(
-             checkout_id, order_id, token_digest, token_key_version,
-             terminal_observation_milliseconds
-           ) VALUES (?, ?, ?, ?, ?)`,
-        )
-        .run(
-          checkoutId,
-          orderId,
-          tokenDigest,
-          key.version,
-          checkoutTerminalObservationMilliseconds,
-        );
-      assertChangedOnce(checkoutInsert.changes, "checkout session insert");
+      insertCheckout(connection, {
+        checkout_id: checkoutId,
+        order_id: orderId,
+        token_digest: tokenDigest,
+        token_key_version: key.version,
+        terminal_observation_milliseconds: checkoutTerminalObservationMilliseconds,
+      });
 
-      const slotInsert = connection
-        .prepare(
-          `INSERT INTO amount_slots(
-             slot_id, order_id, alipay_account_id, collection_profile_id, payable_amount_cents,
-             generation, occupied_from, released_at, release_reason
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
-        )
-        .run(
-          slotId,
-          orderId,
-          profile.alipayAccountId,
-          profile.profileId,
-          allocation.payableAmountCents,
-          allocation.generation,
-          now,
-        );
-      assertChangedOnce(slotInsert.changes, "amount slot insert");
+      insertAmountSlot(connection, {
+        slot_id: slotId,
+        order_id: orderId,
+        alipay_account_id: profile.alipayAccountId,
+        collection_profile_id: profile.profileId,
+        payable_amount_cents: allocation.payableAmountCents,
+        generation: allocation.generation,
+        occupied_from: now,
+        released_at: null,
+        release_reason: null,
+      });
 
       insertOrderEvent(connection, {
         orderId,
@@ -1089,6 +1089,20 @@ type AmountAllocationResult =
       readonly retryAfterSeconds: number;
     };
 
+const openAmountSlot = statementFor(`
+  SELECT order_id, expires_at, amount_reuse_cooldown_seconds
+    FROM payment_orders
+   WHERE alipay_account_id = ? AND payable_amount_cents = ? AND checkout_status = 'OPEN'
+`);
+const latestAmountSlot = statementFor(`
+  SELECT slot.generation, slot.released_at, orders.checkout_status,
+         orders.closed_at, orders.expires_at, orders.amount_reuse_cooldown_seconds
+    FROM amount_slots AS slot
+    JOIN payment_orders AS orders ON orders.order_id = slot.order_id
+   WHERE slot.alipay_account_id = ? AND slot.payable_amount_cents = ?
+   ORDER BY slot.generation DESC LIMIT 1
+`);
+
 function allocateAmountSlot(
   connection: DatabaseSync,
   alipayAccountId: string,
@@ -1096,19 +1110,8 @@ function allocateAmountSlot(
   now: number,
 ): AmountAllocationResult {
   let earliestAvailableAt: number | undefined;
-  const findOpen = connection.prepare(
-      `SELECT order_id, expires_at, amount_reuse_cooldown_seconds
-         FROM payment_orders
-        WHERE alipay_account_id = ? AND payable_amount_cents = ? AND checkout_status = 'OPEN'`,
-  );
-  const findLatest = connection.prepare(
-    `SELECT slot.generation, slot.released_at, orders.checkout_status,
-            orders.closed_at, orders.expires_at, orders.amount_reuse_cooldown_seconds
-       FROM amount_slots AS slot
-       JOIN payment_orders AS orders ON orders.order_id = slot.order_id
-      WHERE slot.alipay_account_id = ? AND slot.payable_amount_cents = ?
-      ORDER BY slot.generation DESC LIMIT 1`,
-  );
+  const findOpen = openAmountSlot(connection);
+  const findLatest = latestAmountSlot(connection);
   for (const payableAmountCents of amounts) {
     const open = findOpen.get(alipayAccountId, payableAmountCents) as {
       order_id: string;
@@ -1183,16 +1186,14 @@ function minimumDefined(current: number | undefined, candidate: number): number 
   return current === undefined ? candidate : Math.min(current, candidate);
 }
 
+const dueOrders = statementFor(`
+  SELECT order_id FROM payment_orders
+   WHERE checkout_status = 'OPEN' AND expires_at <= ?
+   ORDER BY expires_at, order_id LIMIT ?
+`);
+
 function expireDueOrders(connection: DatabaseSync, now: number, limit: number): void {
-  const rows = connection
-    .prepare(
-      `SELECT order_id
-         FROM payment_orders
-        WHERE checkout_status = 'OPEN' AND expires_at <= ?
-        ORDER BY expires_at, order_id
-        LIMIT ?`,
-    )
-    .all(now, limit) as Array<{ order_id: string }>;
+  const rows = dueOrders(connection).all(now, limit) as Array<{ order_id: string }>;
   for (const row of rows) expireOrder(connection, row.order_id, now);
 }
 
@@ -1830,24 +1831,20 @@ function readCheckoutTokenKey(connection: DatabaseSync, version: number): Buffer
   return Buffer.from(row.key_material);
 }
 
+const activeCheckoutKey = statementFor(`
+  SELECT key_version, key_material, activated_at FROM checkout_token_keys WHERE retired_at IS NULL
+`);
+
 function readOrRotateActiveCheckoutTokenKey(
   connection: DatabaseSync,
   now: number,
   rotationMilliseconds: number,
 ): CheckoutTokenKey {
-  const row = connection
-    .prepare(
-      `SELECT key_version, key_material, activated_at
-         FROM checkout_token_keys
-        WHERE retired_at IS NULL`,
-    )
-    .get() as
-      | {
-          key_version: bigint | number;
-          key_material: Uint8Array;
-          activated_at: bigint | number;
-        }
-      | undefined;
+  const row = activeCheckoutKey(connection).get() as {
+    key_version: bigint | number;
+    key_material: Uint8Array;
+    activated_at: bigint | number;
+  } | undefined;
   if (!row || !(row.key_material instanceof Uint8Array) || row.key_material.byteLength !== 32) {
     throw new Error("active checkout token key is missing or invalid");
   }

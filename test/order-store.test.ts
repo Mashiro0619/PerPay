@@ -507,6 +507,28 @@ describe("OrderStore", () => {
     });
   });
 
+  it("rolls back the entire order if a trigger silently skips a required row", async () => {
+    await withStore(({ database, store }) => {
+      syncProfile(store, "https://qr.example.test/atomic");
+      const origin = "https://hooks.example.test";
+      const request = { ...requestFor("retry", "atomic", 800), notify_url: origin + "/paid" };
+      const input = { ...createInput(request), webhookTarget: prepareWebhookTarget(request.notify_url, origin) };
+      const tables = ["payment_orders", "webhook_targets", "checkout_sessions", "amount_slots", "order_events"];
+      for (const table of tables) {
+        database.write(db => db.exec(`
+          CREATE TEMP TRIGGER skip_row BEFORE INSERT ON ${table} BEGIN SELECT RAISE(IGNORE); END
+        `));
+        assert.throws(() => store.createOrder(input), /changed 0 rows/);
+        database.write(db => {
+          db.exec("DROP TRIGGER skip_row");
+          for (const name of tables) assert.equal(db.prepare(`SELECT 1 FROM ${name}`).get(), undefined);
+        });
+      }
+      assert.equal(store.createOrder(input).kind, "created");
+      assert.equal(store.createOrder(input).kind, "existing");
+    });
+  });
+
   it("persists one immutable notification target and binds it to idempotent replay", async () => {
     await withStore(async ({ database, store }) => {
       syncProfile(store, "https://qr.example.test/profile-a");
