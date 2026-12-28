@@ -121,8 +121,8 @@ export const restoreWorkItem = scopedResource(
     path: { type, resourceId },
     body: { operation_id: operationId },
   }),
-  api.restoreAdministratorWorkItem,
-  api.siteRestoreAdministratorWorkItem,
+  (input) => api.restoreAdministratorWorkItem(input),
+  (input) => api.siteRestoreAdministratorWorkItem(input),
 );
 
 export function fetchOrders(clientId: string | null, query: OrdersQueryParams, signal?: AbortSignal) {
@@ -148,8 +148,8 @@ const orderRead = (orderId: string, signal?: AbortSignal) => ({ path: { orderId 
 
 export const fetchOrderDetail = scopedResource(
   orderRead,
-  api.getAdministratorOrder,
-  api.siteGetAdministratorOrder,
+  (input) => api.getAdministratorOrder(input),
+  (input) => api.siteGetAdministratorOrder(input),
 );
 
 export function orderCheckoutRedirectUrl(clientId: string | null, orderId: string): string {
@@ -159,20 +159,20 @@ export function orderCheckoutRedirectUrl(clientId: string | null, orderId: strin
 
 export const fetchOrderDeliveries = scopedResource(
   orderRead,
-  api.listAdministratorOrderWebhookDeliveries,
-  api.siteListAdministratorOrderWebhookDeliveries,
+  (input) => api.listAdministratorOrderWebhookDeliveries(input),
+  (input) => api.siteListAdministratorOrderWebhookDeliveries(input),
 );
 
 export const closeOrder = scopedResource(
   (orderId: string, body: AdminCloseOrderRequest) => ({ path: { orderId }, body }),
-  api.closeAdministratorOrder,
-  api.siteCloseAdministratorOrder,
+  (input) => api.closeAdministratorOrder(input),
+  (input) => api.siteCloseAdministratorOrder(input),
 );
 
 export const setOrderRefundMark = scopedResource(
   (orderId: string, body: AdminRefundMarkRequest) => ({ path: { orderId }, body }),
-  api.setAdministratorRefundMark,
-  api.siteSetAdministratorRefundMark,
+  (input) => api.setAdministratorRefundMark(input),
+  (input) => api.siteSetAdministratorRefundMark(input),
 );
 
 export function createTestPayment(
@@ -205,26 +205,26 @@ const deliveryRead = (deliveryId: string, signal?: AbortSignal) => ({ path: { de
 
 export const fetchWebhookDelivery = scopedResource(
   deliveryRead,
-  api.getWebhookDelivery,
-  api.siteGetWebhookDelivery,
+  (input) => api.getWebhookDelivery(input),
+  (input) => api.siteGetWebhookDelivery(input),
 );
 
 export const fetchWebhookAttempts = scopedResource(
   deliveryRead,
-  api.listWebhookDeliveryAttempts,
-  api.siteListWebhookDeliveryAttempts,
+  (input) => api.listWebhookDeliveryAttempts(input),
+  (input) => api.siteListWebhookDeliveryAttempts(input),
 );
 
 export const retryWebhook = scopedResource(
   (deliveryId: string) => ({ path: { deliveryId }, body: {} }),
-  api.retryWebhookDelivery,
-  api.siteRetryWebhookDelivery,
+  (input) => api.retryWebhookDelivery(input),
+  (input) => api.siteRetryWebhookDelivery(input),
 );
 
 export const redeliverWebhook = scopedResource(
   (deliveryId: string, body: WebhookRedeliveryRequest) => ({ path: { deliveryId }, body }),
-  api.redeliverWebhookDelivery,
-  api.siteRedeliverWebhookDelivery,
+  (input) => api.redeliverWebhookDelivery(input),
+  (input) => api.siteRedeliverWebhookDelivery(input),
 );
 
 export function batchRetryWebhooks(clientId: string | null, deliveryIds: string[]) {
@@ -246,20 +246,20 @@ export function batchRedeliverWebhooks(clientId: string | null, body: WebhookBat
 
 export const fetchPaymentMatch = scopedResource(
   (paymentMatchId: string, signal?: AbortSignal) => ({ path: { paymentMatchId }, signal }),
-  api.getPaymentMatch,
-  api.siteGetPaymentMatch,
+  (input) => api.getPaymentMatch(input),
+  (input) => api.siteGetPaymentMatch(input),
 );
 
 export const fetchFinancialException = scopedResource(
   (exceptionId: string, signal?: AbortSignal) => ({ path: { exceptionId }, signal }),
-  api.getFinancialException,
-  api.siteGetFinancialException,
+  (input) => api.getFinancialException(input),
+  (input) => api.siteGetFinancialException(input),
 );
 
 export const fetchMatchCandidate = scopedResource(
   (candidateId: string, signal?: AbortSignal) => ({ path: { candidateId }, signal }),
-  api.getReconciliationCandidate,
-  api.siteGetReconciliationCandidate,
+  (input) => api.getReconciliationCandidate(input),
+  (input) => api.siteGetReconciliationCandidate(input),
 );
 
 export function fetchReconciliationLedger(
@@ -298,6 +298,6 @@ export function submitManualSettlement(clientId: string | null, body: ManualSett
 
 export const submitReverseMatch = scopedResource(
   (paymentMatchId: string, body: FinancialDecisionRequest) => ({ path: { paymentMatchId }, body }),
-  api.reversePaymentSettlement,
-  api.siteReversePaymentSettlement,
+  (input) => api.reversePaymentSettlement(input),
+  (input) => api.siteReversePaymentSettlement(input),
 );
