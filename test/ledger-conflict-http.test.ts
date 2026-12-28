@@ -12,22 +12,21 @@ import { LedgerStore, type RawPageEvidence } from "../src/ledger/index.ts";
 import { ReconciliationStore } from "../src/reconciliation/index.ts";
 import {
   createConfiguredHttpServices,
-  HTTP_TEST_ADMIN_PASSWORD,
+  adminHeaders as writeHeaders,
+  login,
+  PUBLIC_ORIGIN,
+  readyPaymentRuntime,
+  responseData,
+  responseErrorCode as errorCode,
 } from "./http-fixture.ts";
 
-const ADMIN_PASSWORD = HTTP_TEST_ADMIN_PASSWORD;
 const API_SECRET = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const COLLECTION_CODE = "https://qr.alipay.com/ledger-conflict-http";
-const PUBLIC_ORIGIN = "http://localhost:6190";
 const BASE_TIME = Date.now();
 const WINDOW = {
   start: "2026-08-14 00:00:00",
   end: "2026-08-14 01:00:00",
 } as const;
-interface SessionAuth {
-  cookie: string;
-  csrfToken: string;
-}
 
 describe("ledger conflict HTTP operations", () => {
   it("protects conflict evidence, requires an authenticated write, preserves idempotency, and degrades status", async (t) => {
@@ -68,17 +67,7 @@ describe("ledger conflict HTTP operations", () => {
           lastErrorCode: ledgerState === "degraded" ? "provider_conflict" : null,
           consecutiveFailures: ledgerState === "degraded" ? 1 : 0,
         }),
-        reconciliationHealth: () => ({
-          enabled: true,
-          state: "healthy" as const,
-          inFlight: false,
-          lastAttemptAt: BASE_TIME,
-          lastSuccessAt: BASE_TIME,
-          lastErrorCode: null,
-          consecutiveFailures: 0,
-          pendingOrders: 0,
-          continuationPending: false,
-        }),
+        reconciliationHealth: readyPaymentRuntime(BASE_TIME).reconciliationHealth,
       });
 
       const anonymous = await app.request("/api/admin/v1/ledger/conflicts");
@@ -308,44 +297,4 @@ function evidence(body: string): RawPageEvidence {
     traceId: "trace-ledger-conflict-http",
     signatureVerified: true,
   };
-}
-
-async function login(app: ReturnType<typeof createApp>): Promise<SessionAuth> {
-  const response = await app.request("/api/admin/v1/session/login", {
-    method: "POST",
-    headers: { "content-type": "application/json", origin: PUBLIC_ORIGIN },
-    body: JSON.stringify({ password: ADMIN_PASSWORD }),
-  });
-  assert.equal(response.status, 200);
-  return authenticationFrom(response);
-}
-
-async function authenticationFrom(response: Response): Promise<SessionAuth> {
-  const cookies = response.headers.getSetCookie();
-  const sessionCookie = cookies.find((value) => value.startsWith("perpay_session="));
-  const csrfCookie = cookies.find((value) => value.startsWith("perpay_csrf="));
-  assert.ok(sessionCookie);
-  assert.ok(csrfCookie);
-  const body = await responseData<{ csrf_token: string }>(response);
-  return {
-    cookie: [sessionCookie, csrfCookie].map((value) => value.split(";", 1)[0]).join("; "),
-    csrfToken: body.csrf_token,
-  };
-}
-
-function writeHeaders(auth: SessionAuth): Record<string, string> {
-  return {
-    "content-type": "application/json",
-    cookie: auth.cookie,
-    origin: PUBLIC_ORIGIN,
-    "x-csrf-token": auth.csrfToken,
-  };
-}
-
-async function responseData<T>(response: Response): Promise<T> {
-  return (await response.json() as { data: T }).data;
-}
-
-async function errorCode(response: Response): Promise<string> {
-  return (await response.json() as { error: { code: string } }).error.code;
 }

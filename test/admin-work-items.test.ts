@@ -21,7 +21,8 @@ import { decodeListCursor, encodeListCursor } from "../src/http/list-cursor.ts";
 import { SANDBOX_PROVIDER_ENDPOINT } from "../src/settings/model.ts";
 import {
   createConfiguredHttpServices,
-  HTTP_TEST_ADMIN_PASSWORD,
+  loginResponse,
+  responseErrorCode as errorCode,
 } from "./http-fixture.ts";
 
 const IDS = {
@@ -885,22 +886,10 @@ describe("administrator work item projection", () => {
 });
 
 async function login(app: ReturnType<typeof createApp>): Promise<string> {
-  const response = await app.request("/api/admin/v1/session/login", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      origin: "http://localhost:6190",
-    },
-    body: JSON.stringify({ password: HTTP_TEST_ADMIN_PASSWORD }),
-  });
-  assert.equal(response.status, 200);
+  const response = await loginResponse(app);
   return response.headers.getSetCookie()
     .map((value) => value.split(";", 1)[0])
     .join("; ");
-}
-
-async function errorCode(response: Response): Promise<string> {
-  return ((await response.json()) as { error: { code: string } }).error.code;
 }
 
 function withFixture(

@@ -13,6 +13,7 @@ import { signFixtureRequest } from "./native-requests.ts";
 import {
   createConfiguredHttpServices,
   HTTP_TEST_ADMIN_PASSWORD,
+  readyPaymentRuntime,
 } from "./http-fixture.ts";
 
 const apiSecret = Buffer.alloc(32, 7).toString("base64url");
@@ -1854,30 +1855,5 @@ function apiHeaders(
     "x-perpay-timestamp": signed.timestamp,
     "x-perpay-nonce": signed.nonce,
     "x-perpay-signature": signed.signature,
-  };
-}
-
-function readyPaymentRuntime(now: number) {
-  return {
-    ledgerHealth: () => ({
-      enabled: true,
-      state: "healthy" as const,
-      inFlight: false,
-      lastAttemptAt: now,
-      lastSuccessAt: now,
-      lastErrorCode: null,
-      consecutiveFailures: 0,
-    }),
-    reconciliationHealth: () => ({
-      enabled: true,
-      state: "healthy" as const,
-      inFlight: false,
-      lastAttemptAt: now,
-      lastSuccessAt: now,
-      lastErrorCode: null,
-      consecutiveFailures: 0,
-      pendingOrders: 0,
-      continuationPending: false,
-    }),
   };
 }

@@ -1,7 +1,9 @@
+import assert from "node:assert/strict";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 import { loadConfig } from "../src/config.ts";
+import type { createApp } from "../src/http/app.ts";
 import { AppDatabase } from "../src/database/database.ts";
 import { IdentityTransaction } from "../src/database/identity-store.ts";
 import { fingerprintApiSecret, IdentityService } from "../src/identity/service.ts";
@@ -29,6 +31,69 @@ export const TEST_PLATFORM_PUBLIC_KEY = platformKeys.publicKey
   .toString();
 
 export const HTTP_TEST_ADMIN_PASSWORD = "a-secure-local-password";
+export const PUBLIC_ORIGIN = "http://localhost:6190";
+
+export interface SessionAuth {
+  cookie: string;
+  csrfToken: string;
+}
+
+export async function loginResponse(app: ReturnType<typeof createApp>) {
+  const response = await app.request("/api/admin/v1/session/login", {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: PUBLIC_ORIGIN },
+    body: JSON.stringify({ password: HTTP_TEST_ADMIN_PASSWORD }),
+  });
+  assert.equal(response.status, 200);
+  return response;
+}
+
+export async function login(app: ReturnType<typeof createApp>): Promise<SessionAuth> {
+  const response = await loginResponse(app);
+  const cookies = response.headers.getSetCookie();
+  const sessionCookie = cookies.find((value) => value.startsWith("perpay_session="));
+  const csrfCookie = cookies.find((value) => value.startsWith("perpay_csrf="));
+  assert.ok(sessionCookie);
+  assert.ok(csrfCookie);
+  const body = await responseData<{ csrf_token: string }>(response);
+  return {
+    cookie: [sessionCookie, csrfCookie].map((value) => value.split(";", 1)[0]).join("; "),
+    csrfToken: body.csrf_token,
+  };
+}
+
+export function adminHeaders(auth: SessionAuth): Record<string, string> {
+  return {
+    "content-type": "application/json",
+    cookie: auth.cookie,
+    origin: PUBLIC_ORIGIN,
+    "x-csrf-token": auth.csrfToken,
+  };
+}
+
+export async function responseData<T>(response: Response): Promise<T> {
+  return ((await response.json()) as { data: T }).data;
+}
+
+export async function responseErrorCode(response: Response): Promise<string> {
+  return ((await response.json()) as { error: { code: string } }).error.code;
+}
+
+export function readyPaymentRuntime(now: number) {
+  const healthy = () => ({
+    enabled: true,
+    state: "healthy" as const,
+    inFlight: false,
+    lastAttemptAt: now,
+    lastSuccessAt: now,
+    lastErrorCode: null,
+    consecutiveFailures: 0,
+  });
+  return {
+    ledgerHealth: healthy,
+    reconciliationHealth: () => ({ ...healthy(), pendingOrders: 0, continuationPending: false }),
+  };
+}
 
 export interface ConfiguredHttpOptions {
   readonly directory: string;
@@ -46,7 +111,7 @@ export async function createConfiguredHttpServices(options: ConfiguredHttpOption
     PERPAY_MASTER_KEY: MASTER_KEY,
     PERPAY_DATA_DIR: join(options.directory, "data"),
     PERPAY_BACKUP_DIR: join(options.directory, "backups"),
-    PERPAY_PUBLIC_URL: options.publicUrl ?? "http://localhost:6190",
+    PERPAY_PUBLIC_URL: options.publicUrl ?? PUBLIC_ORIGIN,
     ...options.environment,
   });
   const database = await AppDatabase.open(config.databasePath, { masterKey: config.masterKey });

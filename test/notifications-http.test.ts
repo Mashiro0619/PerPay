@@ -22,12 +22,19 @@ import { OrderService } from "../src/orders/service.ts";
 import { ReconciliationStore } from "../src/reconciliation/store.ts";
 import { signFixtureRequest } from "./native-requests.ts";
 import type { RuntimeSettingsService, RuntimeSettingsStore } from "../src/settings/index.ts";
-import { createConfiguredHttpServices, HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
+import {
+  adminHeaders,
+  createConfiguredHttpServices,
+  login,
+  PUBLIC_ORIGIN,
+  readyPaymentRuntime,
+  responseData,
+  responseErrorCode,
+  type SessionAuth,
+} from "./http-fixture.ts";
 
-const ADMIN_PASSWORD = HTTP_TEST_ADMIN_PASSWORD;
 const API_SECRET = Buffer.alloc(32, 41).toString("base64url");
 const COLLECTION_CODE = "https://qr.alipay.com/fkx-notifications-http";
-const PUBLIC_ORIGIN = "http://localhost:6190";
 const ALLOWED_ORIGIN = "https://hooks.mashiro.dev";
 const ROTATED_ORIGIN = "https://callbacks.mashiro.dev";
 const API_CLIENT_ID = "default";
@@ -440,11 +447,6 @@ describe("notification HTTP contract", () => {
   });
 });
 
-interface SessionAuth {
-  cookie: string;
-  csrfToken: string;
-}
-
 interface FixtureOrder {
   readonly order: OrderProjection;
   readonly notifyUrl: string;
@@ -528,26 +530,7 @@ async function withNotificationFixture(
       },
       startedAt: new Date(0),
       clock: () => orderClock,
-      ledgerHealth: () => ({
-        enabled: true,
-        state: "healthy" as const,
-        inFlight: false,
-        lastAttemptAt: orderClock,
-        lastSuccessAt: orderClock,
-        lastErrorCode: null,
-        consecutiveFailures: 0,
-      }),
-      reconciliationHealth: () => ({
-        enabled: true,
-        state: "healthy" as const,
-        inFlight: false,
-        lastAttemptAt: orderClock,
-        lastSuccessAt: orderClock,
-        lastErrorCode: null,
-        consecutiveFailures: 0,
-        pendingOrders: 0,
-        continuationPending: false,
-      }),
+      ...readyPaymentRuntime(orderClock),
     });
 
     const orders: FixtureOrder[] = [];
@@ -712,28 +695,6 @@ function saveWebhookStoreSettings(
   });
 }
 
-async function login(app: ReturnType<typeof createApp>): Promise<SessionAuth> {
-  const response = await app.request("/api/admin/v1/session/login", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      origin: PUBLIC_ORIGIN,
-    },
-    body: JSON.stringify({ password: ADMIN_PASSWORD }),
-  });
-  assert.equal(response.status, 200);
-  const cookies = response.headers.getSetCookie();
-  const sessionCookie = cookies.find((value) => value.startsWith("perpay_session="));
-  const csrfCookie = cookies.find((value) => value.startsWith("perpay_csrf="));
-  assert.ok(sessionCookie);
-  assert.ok(csrfCookie);
-  const body = await responseData<{ csrf_token: string }>(response);
-  return {
-    cookie: [sessionCookie, csrfCookie].map((value) => value.split(";", 1)[0]).join("; "),
-    csrfToken: body.csrf_token,
-  };
-}
-
 async function postAdmin(
   app: ReturnType<typeof createApp>,
   path: string,
@@ -749,15 +710,6 @@ async function postAdmin(
     headers,
     body: JSON.stringify(body),
   });
-}
-
-function adminHeaders(auth: SessionAuth): Record<string, string> {
-  return {
-    "content-type": "application/json",
-    cookie: auth.cookie,
-    origin: PUBLIC_ORIGIN,
-    "x-csrf-token": auth.csrfToken,
-  };
 }
 
 function apiHeaders(
@@ -781,14 +733,6 @@ function apiHeaders(
     "x-perpay-nonce": signed.nonce,
     "x-perpay-signature": signed.signature,
   };
-}
-
-async function responseData<T>(response: Response): Promise<T> {
-  return ((await response.json()) as { data: T }).data;
-}
-
-async function responseErrorCode(response: Response): Promise<string> {
-  return ((await response.json()) as { error: { code: string } }).error.code;
 }
 
 function recordLedgerEntry(

@@ -15,17 +15,25 @@ import {
   ReconciliationStore,
   type ReconcileEntryResult,
 } from "../src/reconciliation/index.ts";
-import { createConfiguredHttpServices, HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
+import {
+  adminHeaders,
+  createConfiguredHttpServices,
+  PUBLIC_ORIGIN,
+  readyPaymentRuntime,
+  type SessionAuth,
+} from "./http-fixture.ts";
 
-const ADMIN_PASSWORD = HTTP_TEST_ADMIN_PASSWORD;
-export const PUBLIC_ORIGIN = "http://localhost:6190";
+export {
+  adminHeaders as financialHeaders,
+  login,
+  PUBLIC_ORIGIN,
+  responseData,
+  responseErrorCode,
+  type SessionAuth,
+} from "./http-fixture.ts";
+
 export const API_SECRET = Buffer.alloc(32, 13).toString("base64url");
 const COLLECTION_CODE = "https://qr.alipay.com/fkx-http-contract-2026";
-
-export interface SessionAuth {
-  cookie: string;
-  csrfToken: string;
-}
 
 export interface SettlementFixture {
   readonly order: OrderProjection;
@@ -114,26 +122,7 @@ export async function withHttpFixture(
         reconciliation, ledger, webhookStore: webhooks,
         startedAt: new Date(0),
         clock: () => baseTime,
-        ledgerHealth: () => ({
-          enabled: true,
-          state: "healthy" as const,
-          inFlight: false,
-          lastAttemptAt: baseTime,
-          lastSuccessAt: baseTime,
-          lastErrorCode: null,
-          consecutiveFailures: 0,
-        }),
-        reconciliationHealth: () => ({
-          enabled: true,
-          state: "healthy" as const,
-          inFlight: false,
-          lastAttemptAt: baseTime,
-          lastSuccessAt: baseTime,
-          lastErrorCode: null,
-          consecutiveFailures: 0,
-          pendingOrders: 0,
-          continuationPending: false,
-        }),
+        ...readyPaymentRuntime(baseTime),
       }),
       database,
       reconciliation,
@@ -172,25 +161,6 @@ export async function withHttpFixture(
   }
 }
 
-export async function login(app: ReturnType<typeof createApp>): Promise<SessionAuth> {
-  const response = await app.request("/api/admin/v1/session/login", {
-    method: "POST",
-    headers: { "content-type": "application/json", origin: PUBLIC_ORIGIN },
-    body: JSON.stringify({ password: ADMIN_PASSWORD }),
-  });
-  assert.equal(response.status, 200);
-  const cookies = response.headers.getSetCookie();
-  const sessionCookie = cookies.find((value) => value.startsWith("perpay_session="));
-  const csrfCookie = cookies.find((value) => value.startsWith("perpay_csrf="));
-  assert.ok(sessionCookie);
-  assert.ok(csrfCookie);
-  const body = await responseData<{ csrf_token: string }>(response);
-  return {
-    cookie: [sessionCookie, csrfCookie].map((value) => value.split(";", 1)[0]).join("; "),
-    csrfToken: body.csrf_token,
-  };
-}
-
 export async function postFinancial(
   app: ReturnType<typeof createApp>,
   path: string,
@@ -199,26 +169,9 @@ export async function postFinancial(
 ): Promise<Response> {
   return await app.request(path, {
     method: "POST",
-    headers: financialHeaders(auth),
+    headers: adminHeaders(auth),
     body: JSON.stringify(body),
   });
-}
-
-export function financialHeaders(auth: SessionAuth): Record<string, string> {
-  return {
-    "content-type": "application/json",
-    cookie: auth.cookie,
-    origin: PUBLIC_ORIGIN,
-    "x-csrf-token": auth.csrfToken,
-  };
-}
-
-export async function responseData<T>(response: Response): Promise<T> {
-  return ((await response.json()) as { data: T }).data;
-}
-
-export async function responseErrorCode(response: Response): Promise<string> {
-  return ((await response.json()) as { error: { code: string } }).error.code;
 }
 
 export function recordLedgerEntry(

@@ -10,7 +10,9 @@ import { createApp } from "../src/http/app.ts";
 import { OrderError } from "../src/orders/service.ts";
 import {
   createConfiguredHttpServices,
-  HTTP_TEST_ADMIN_PASSWORD,
+  loginResponse,
+  readyPaymentRuntime,
+  responseErrorCode as errorCode,
 } from "./http-fixture.ts";
 
 const ORIGIN = "http://localhost:6190";
@@ -376,12 +378,7 @@ function jsonRequest(body: unknown): RequestInit {
 }
 
 async function administratorLogin(app: ReturnType<typeof createApp>) {
-  const response = await app.request("/api/admin/v1/session/login", {
-    method: "POST",
-    headers: { "content-type": "application/json", origin: ORIGIN },
-    body: JSON.stringify({ password: HTTP_TEST_ADMIN_PASSWORD }),
-  });
-  assert.equal(response.status, 200);
+  const response = await loginResponse(app);
   const body = await response.json() as { data: { csrf_token: string } };
   const cookie = response.headers.getSetCookie()
     .map((value) => value.split(";", 1)[0])
@@ -398,37 +395,8 @@ async function administratorLogin(app: ReturnType<typeof createApp>) {
   };
 }
 
-function readyPaymentRuntime(now: number) {
-  return {
-    ledgerHealth: () => ({
-      enabled: true,
-      state: "healthy" as const,
-      inFlight: false,
-      lastAttemptAt: now,
-      lastSuccessAt: now,
-      lastErrorCode: null,
-      consecutiveFailures: 0,
-    }),
-    reconciliationHealth: () => ({
-      enabled: true,
-      state: "healthy" as const,
-      inFlight: false,
-      lastAttemptAt: now,
-      lastSuccessAt: now,
-      lastErrorCode: null,
-      consecutiveFailures: 0,
-      pendingOrders: 0,
-      continuationPending: false,
-    }),
-  };
-}
-
 function orderCount(database: AppDatabase): number {
   return database.read((connection) => Number((connection.prepare(
     "SELECT COUNT(*) AS count FROM payment_orders",
   ).get() as { count: bigint | number }).count));
-}
-
-async function errorCode(response: Response): Promise<string> {
-  return ((await response.json()) as { error: { code: string } }).error.code;
 }
