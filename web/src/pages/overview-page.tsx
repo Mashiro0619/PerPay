@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, type ReactNode } from "react";
+import { lazy, memo, Suspense, useMemo, type ReactNode } from "react";
 import { useAuth } from "@/context/auth";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router";
@@ -18,6 +18,7 @@ import {
   type AdminOrderSummary,
   type DashboardChartType,
   type SystemAnalyticsEnvelope,
+  type ListSiteOverviewResponse,
   type SystemStatus,
 } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
@@ -60,6 +61,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useMediaQuery, useWideLayout } from "@/hooks/use-mobile";
 import { useWorkspace } from "@/context/workspace";
 import { canCollect } from "@/lib/site-collection";
 import { MobileOrderSummary } from "@/features/orders/mobile-order-summary";
@@ -225,7 +227,6 @@ const OVERVIEW_TAB_TRIGGER =
   "shrink-0 px-1.5 text-xs min-[24rem]:px-2.5 max-[18rem]:min-w-0 max-[18rem]:flex-1 max-[18rem]:px-0 max-[18rem]:text-[5vw] sm:px-3 sm:text-sm";
 
 export function OverviewPage() {
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     siteId,
@@ -233,7 +234,6 @@ export function OverviewPage() {
     sitesLoaded,
     status,
     settings,
-    siteName,
     workItemCount,
     workItemsSummary,
     workItemsLoading,
@@ -326,18 +326,6 @@ export function OverviewPage() {
       (!status.configured || (recentOrdersQuery.isSuccess && recentOrders.length === 0)),
   );
 
-  const siteRanking = useMemo(() => {
-    const items = siteOverview?.data ?? [];
-    const total = siteOverview?.total_confirmed_amount_cents ?? 0;
-    return items.map((item) => ({
-      item,
-      base: siteBasePath(item.client_id),
-      shareLabel: formatPercent(item.confirmed_amount_cents, total),
-      ratio: total > 0 ? item.confirmed_amount_cents / total : 0,
-      amount: money(item.confirmed_amount_cents),
-    }));
-  }, [siteOverview]);
-  const totalSitesCount = siteOverview?.total_sites ?? siteRanking.length;
   const siteSkeletonCount = sites.length > 0 ? Math.min(sites.length, 10) : 8;
 
   // Match the Beijing dates returned by the server, even across midnight.
@@ -346,7 +334,6 @@ export function OverviewPage() {
   const to = analytics?.daily.at(-1)?.date ?? preset.to;
   const periodPath = (path: "/orders" | "/notifications", filters: Record<string, string> = {}) =>
     `${scopedPath(path, siteId)}?${new URLSearchParams({ ...filters, from, to })}`;
-  const orderSite = (row: AdminOrderSummary) => row.site_name ?? siteName(row.api_client_id);
   const orderSheet = useListDetailSheet({
     rows: recentOrders,
     getKey: (order) => order.order_id,
@@ -776,95 +763,7 @@ export function OverviewPage() {
           ) : recentOrders.length === 0 ? (
             <TabEmptyPanel title="暂无订单" description="等待业务网站创建订单。" />
           ) : (
-            <>
-              <div className="hidden overflow-hidden rounded-lg border bg-card @min-[56rem]/main:block">
-                <Table containerLabel="近期订单">
-                  <TableHeader className="bg-muted">
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead className="pl-4">商品</TableHead>
-                      <TableHead>商户单号</TableHead>
-                      {!siteId && <TableHead>业务网站</TableHead>}
-                      <TableHead>状态</TableHead>
-                      <TableHead className="text-right">订单金额</TableHead>
-                      <TableHead className="pr-4 text-right">创建时间</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {recentOrders.map((row) => {
-                      const st = orderPrimaryStatus(row.payment.status, row.checkout.status);
-                      const isLivePending =
-                        row.payment.status === "UNPAID" && row.checkout.status === "OPEN";
-                      const isActive = orderSheet.activeId === row.order_id;
-
-                      return (
-                        <TableRow
-                          key={row.order_id}
-                          data-state={isActive ? "selected" : undefined}
-                          onClick={(e) => {
-                            if (!isInteractiveTarget(e.target)) orderSheet.setActive(row.order_id);
-                          }}
-                          className="h-12 cursor-pointer"
-                        >
-                          <TableCell className="max-w-[260px] pl-4 font-medium">
-                            <Button
-                              type="button"
-                              variant="link"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                orderSheet.setActive(row.order_id);
-                              }}
-                              className="h-auto max-w-full justify-start p-0 text-left font-medium text-foreground"
-                            >
-                              <span className="truncate">{row.product_name}</span>
-                            </Button>
-                          </TableCell>
-                          <TableCell className="max-w-[210px] text-muted-foreground">
-                            <CopyText
-                              subtle
-                              value={row.merchant_order_no}
-                              label="商户单号"
-                              className="max-w-full"
-                            />
-                          </TableCell>
-                          {!siteId && (
-                            <TableCell className="max-w-[160px] truncate text-sm text-muted-foreground">
-                              {orderSite(row)}
-                            </TableCell>
-                          )}
-                          <TableCell>
-                            <StatusPill spec={st} size="xs" pulse={isLivePending} />
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums">
-                            <OrderAmount order={row} />
-                          </TableCell>
-                          <TableCell
-                            title={preciseDateTime(row.created_at)}
-                            className="pr-4 text-right text-xs text-muted-foreground tabular-nums"
-                          >
-                            {compactDateTime(row.created_at)}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
-
-              <ul className="divide-y overflow-hidden rounded-lg border bg-card @min-[56rem]/main:hidden">
-                {recentOrders.map((row) => (
-                  <li key={row.order_id}>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      onClick={() => orderSheet.setActive(row.order_id)}
-                      className="flex h-auto w-full flex-col items-stretch rounded-none border-0 px-3 py-3 text-left whitespace-normal hover:bg-muted/45 focus-visible:ring-2 focus-visible:ring-inset"
-                    >
-                      <MobileOrderSummary order={row} site={siteId ? undefined : orderSite(row)} />
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            </>
+            <RecentOrders rows={recentOrders} activeId={orderSheet.activeId} select={orderSheet.setActive} />
           )}
         </TabsContent>
 
@@ -891,125 +790,13 @@ export function OverviewPage() {
                   </div>
                 ))}
               </TabSkeletonCard>
-            ) : siteRanking.length === 0 ? (
+            ) : !siteOverview?.data.length ? (
               <TabEmptyPanel
                 title="暂无业务网站"
                 description="前往业务网站页面创建并绑定收款账号。"
               />
             ) : (
-              <>
-                <div className="hidden overflow-hidden rounded-lg border bg-card lg:block">
-                  <Table containerLabel="业务网站收款排行">
-                    <TableHeader className="bg-muted">
-                      <TableRow className="hover:bg-transparent">
-                        <TableHead className="pl-4">业务网站</TableHead>
-                        <TableHead>状态</TableHead>
-                        <TableHead className="w-48">在用站点占比</TableHead>
-                        <TableHead className="text-right">确认 / 待付</TableHead>
-                        <TableHead className="text-right">待处理</TableHead>
-                        <TableHead className="pr-4 text-right">近 {range} 天收款</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {siteRanking.map(({ item, base, shareLabel, ratio, amount }) => (
-                        <TableRow
-                          key={item.client_id}
-                          onClick={(e) => {
-                            if (!isInteractiveTarget(e.target)) void navigate(base);
-                          }}
-                          className="h-12 cursor-pointer"
-                        >
-                          <TableCell className="pl-4 font-medium">
-                            <div className="flex items-center gap-2">
-                              <Link to={base} className="truncate hover:underline">
-                                {item.name}
-                              </Link>
-                              {!item.notifications_enabled && (
-                                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
-                                  无回调
-                                </span>
-                              )}
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            <StatusPill
-                              size="xs"
-                              label={item.accepting_orders ? "接单中" : "已暂停"}
-                              tone={item.accepting_orders ? "success" : "muted"}
-                            />
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex items-center gap-2.5">
-                              <ShareBar ratio={ratio} height={6} className="flex-1" />
-                              <span className="w-10 shrink-0 text-right text-xs text-muted-foreground tabular-nums">
-                                {shareLabel}
-                              </span>
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
-                            <span className="text-foreground">{count(item.confirmed_count)}</span>
-                            <span className="mx-1">/</span>
-                            <span>{count(item.pending_orders)}</span>
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums">
-                            {item.work_items > 0 ? (
-                              <Badge
-                                variant="outline"
-                                className="tabular-nums hover:border-foreground/30"
-                                render={<Link to={`${base}/work-items`} />}
-                              >
-                                {count(item.work_items)}
-                              </Badge>
-                            ) : (
-                              <span className="text-muted-foreground">0</span>
-                            )}
-                          </TableCell>
-                          <TableCell className="pr-4 text-right font-medium tabular-nums">
-                            {amount}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-
-                <div className="divide-y overflow-hidden rounded-lg border bg-card lg:hidden">
-                  {siteRanking.map(({ item, base, shareLabel, amount }) => (
-                    <Link
-                      key={item.client_id}
-                      to={base}
-                      className="flex flex-col gap-2 px-4 py-3 transition-colors hover:bg-muted/45"
-                    >
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="truncate text-sm font-medium text-foreground">
-                          {item.name}
-                        </span>
-                        <span className="shrink-0 text-sm font-medium tabular-nums">
-                          {amount}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
-                        <span>{count(item.confirmed_count)} 笔 · 占比 {shareLabel}</span>
-                        {!item.accepting_orders && <span>已暂停</span>}
-                        {item.work_items > 0 && (
-                          <span className="ml-auto text-warning-foreground">待处理 {count(item.work_items)}</span>
-                        )}
-                      </div>
-                    </Link>
-                  ))}
-                </div>
-
-                {(totalSitesCount > siteRanking.length || siteOverview?.page.next_cursor) && (
-                  <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
-                    <span className="tabular-nums">
-                      仅展示收款前 {siteRanking.length} 个（共 {count(totalSitesCount)} 个在用网站）
-                    </span>
-                    <Link to="/sites" className="font-medium text-foreground hover:underline">
-                      查看全部网站 →
-                    </Link>
-                  </div>
-                )}
-              </>
+              <SiteRanking overview={siteOverview} range={range} />
             )}
           </TabsContent>
         )}
@@ -1038,81 +825,7 @@ export function OverviewPage() {
               选定周期内暂无每日数据。
             </div>
           ) : (
-            <div className="@container/daily rounded-lg border bg-card">
-              <Table
-                containerClassName="rounded-lg @min-[36rem]/daily:overflow-visible"
-                className="overview-daily max-sm:text-xs max-sm:[&_td]:px-1.5 max-sm:[&_th]:px-1.5"
-                containerLabel="每日汇总明细"
-              >
-                <TableHeader className="bg-muted [&_th]:sticky [&_th]:top-(--header-height) [&_th]:z-10 [&_th]:bg-muted [&_th]:shadow-[inset_0_-1px_0_var(--border)]">
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead className="pl-4">日期</TableHead>
-                    <TableHead className="text-right">创建</TableHead>
-                    <TableHead className="text-right">确认次数</TableHead>
-                    <TableHead className="text-right">确认金额</TableHead>
-                    <TableHead className="hidden pr-4 text-right sm:table-cell">
-                      通知（送达 / 失败）
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {dailyDesc.map((d) => {
-                    const isToday = d.date === todayIso;
-                    const peakRatio = d.confirmed_amount_cents / dailyStats.maxAmountCents;
-                    return (
-                      <TableRow key={d.date} className={cn("h-11", isToday && "bg-muted/30")}>
-                        <TableCell className="pl-4 font-mono text-xs text-muted-foreground tabular-nums">
-                          <span className="inline-flex items-center gap-1.5">
-                            <span className={cn("hidden sm:inline", isToday && "font-medium text-foreground")}>
-                              {d.date}
-                            </span>
-                            <time className="sm:hidden" dateTime={d.date}>
-                              {isToday ? "今日" : d.date.slice(5)}
-                            </time>
-                            {isToday && (
-                              <span className="hidden rounded bg-muted sm:inline px-1 py-0.5 font-sans text-[10px] text-foreground">
-                                今日
-                              </span>
-                            )}
-                          </span>
-                        </TableCell>
-                        <DailyCountCells created={d.orders_created} confirmed={d.confirmations} />
-                        <TableCell className="text-right font-medium tabular-nums">
-                          <div className="flex flex-col items-end gap-1">
-                            <span>{money(d.confirmed_amount_cents)}</span>
-                            <span className="hidden w-24 lg:block">
-                              <ShareBar ratio={peakRatio} height={4} />
-                            </span>
-                          </div>
-                        </TableCell>
-                        <DailyNotificationCell
-                          ack={d.notifications_acknowledged}
-                          failed={d.notifications_failed}
-                        />
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-                <TableFooter>
-                  <TableRow className="h-11 hover:bg-transparent">
-                    <TableCell className="pl-4 text-xs font-medium text-foreground">
-                      <span className="hidden sm:inline">近 {range} 天</span>合计
-                    </TableCell>
-                    <DailyCountCells
-                      created={dailyStats.totals.cumOrdersCreated}
-                      confirmed={dailyStats.totals.cumConfirmations}
-                    />
-                    <TableCell className="text-right font-semibold tabular-nums">
-                      {money(dailyStats.totals.cumAmountCents)}
-                    </TableCell>
-                    <DailyNotificationCell
-                      ack={dailyStats.totals.cumAck}
-                      failed={dailyStats.totals.cumFailed}
-                    />
-                  </TableRow>
-                </TableFooter>
-              </Table>
-            </div>
+            <DailyBreakdown dailyDesc={dailyDesc} dailyStats={dailyStats} todayIso={todayIso} range={range} />
           )}
         </TabsContent>
       </Tabs>
@@ -1140,6 +853,327 @@ export function OverviewPage() {
     </div>
   );
 }
+
+function RecentOrders({
+  rows, activeId, select,
+}: {
+  rows: readonly AdminOrderSummary[];
+  activeId: string | null;
+  select: (id: string) => void;
+}) {
+  const { siteId, siteName } = useWorkspace();
+  const [container, wide] = useWideLayout();
+  const orderSite = (row: AdminOrderSummary) => row.site_name ?? siteName(row.api_client_id);
+  return (
+    <div ref={container} className="overflow-hidden rounded-lg border bg-card @min-[56rem]/main:[--wide-layout:wide]">
+      {wide ? (
+        <Table containerLabel="近期订单">
+          <TableHeader className="bg-muted">
+            <TableRow className="hover:bg-transparent">
+              <TableHead className="pl-4">商品</TableHead>
+              <TableHead>商户单号</TableHead>
+              {!siteId && <TableHead>业务网站</TableHead>}
+              <TableHead>状态</TableHead>
+              <TableHead className="text-right">订单金额</TableHead>
+              <TableHead className="pr-4 text-right">创建时间</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((row) => {
+              const st = orderPrimaryStatus(row.payment.status, row.checkout.status);
+              const isLivePending =
+                row.payment.status === "UNPAID" && row.checkout.status === "OPEN";
+              const isActive = activeId === row.order_id;
+
+              return (
+                <TableRow
+                  key={row.order_id}
+                  data-state={isActive ? "selected" : undefined}
+                  onClick={(e) => {
+                    if (!isInteractiveTarget(e.target)) select(row.order_id);
+                  }}
+                  className="h-12 cursor-pointer"
+                >
+                  <TableCell className="max-w-[260px] pl-4 font-medium">
+                    <Button
+                      type="button"
+                      variant="link"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        select(row.order_id);
+                      }}
+                      className="h-auto max-w-full justify-start p-0 text-left font-medium text-foreground"
+                    >
+                      <span className="truncate">{row.product_name}</span>
+                    </Button>
+                  </TableCell>
+                  <TableCell className="max-w-[210px] text-muted-foreground">
+                    <CopyText
+                      subtle
+                      value={row.merchant_order_no}
+                      label="商户单号"
+                      className="max-w-full"
+                    />
+                  </TableCell>
+                  {!siteId && (
+                    <TableCell className="max-w-[160px] truncate text-sm text-muted-foreground">
+                      {orderSite(row)}
+                    </TableCell>
+                  )}
+                  <TableCell>
+                    <StatusPill spec={st} size="xs" pulse={isLivePending} />
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    <OrderAmount order={row} />
+                  </TableCell>
+                  <TableCell
+                    title={preciseDateTime(row.created_at)}
+                    className="pr-4 text-right text-xs text-muted-foreground tabular-nums"
+                  >
+                    {compactDateTime(row.created_at)}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      ) : (
+        <ul className="divide-y">
+          {rows.map((row) => (
+            <li key={row.order_id}>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => select(row.order_id)}
+                className="flex h-auto w-full flex-col items-stretch rounded-none border-0 px-3 py-3 text-left whitespace-normal hover:bg-muted/45 focus-visible:ring-2 focus-visible:ring-inset"
+              >
+                <MobileOrderSummary order={row} site={siteId ? undefined : orderSite(row)} />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+const SiteRanking = memo(function SiteRanking({ overview, range }: { overview: ListSiteOverviewResponse; range: RangeDays }) {
+  const navigate = useNavigate();
+  const wide = useMediaQuery("(width >= 64rem)");
+  const total = overview.total_confirmed_amount_cents ?? 0;
+  const siteRanking = overview.data.map(item => ({
+    item,
+    base: siteBasePath(item.client_id),
+    shareLabel: formatPercent(item.confirmed_amount_cents, total),
+    ratio: total > 0 ? item.confirmed_amount_cents / total : 0,
+    amount: money(item.confirmed_amount_cents),
+  }));
+  const totalSitesCount = overview.total_sites ?? siteRanking.length;
+  return (
+    <>
+      {wide ? (
+        <div className="overflow-hidden rounded-lg border bg-card">
+          <Table containerLabel="业务网站收款排行">
+            <TableHeader className="bg-muted">
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="pl-4">业务网站</TableHead>
+                <TableHead>状态</TableHead>
+                <TableHead className="w-48">在用站点占比</TableHead>
+                <TableHead className="text-right">确认 / 待付</TableHead>
+                <TableHead className="text-right">待处理</TableHead>
+                <TableHead className="pr-4 text-right">近 {range} 天收款</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {siteRanking.map(({ item, base, shareLabel, ratio, amount }) => (
+                <TableRow
+                  key={item.client_id}
+                  onClick={(e) => {
+                    if (!isInteractiveTarget(e.target)) void navigate(base);
+                  }}
+                  className="h-12 cursor-pointer"
+                >
+                  <TableCell className="pl-4 font-medium">
+                    <div className="flex items-center gap-2">
+                      <Link to={base} className="truncate hover:underline">
+                        {item.name}
+                      </Link>
+                      {!item.notifications_enabled && (
+                        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
+                          无回调
+                        </span>
+                      )}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <StatusPill
+                      size="xs"
+                      label={item.accepting_orders ? "接单中" : "已暂停"}
+                      tone={item.accepting_orders ? "success" : "muted"}
+                    />
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex items-center gap-2.5">
+                      <ShareBar ratio={ratio} height={6} className="flex-1" />
+                      <span className="w-10 shrink-0 text-right text-xs text-muted-foreground tabular-nums">
+                        {shareLabel}
+                      </span>
+                    </div>
+                  </TableCell>
+                  <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
+                    <span className="text-foreground">{count(item.confirmed_count)}</span>
+                    <span className="mx-1">/</span>
+                    <span>{count(item.pending_orders)}</span>
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {item.work_items > 0 ? (
+                      <Badge
+                        variant="outline"
+                        className="tabular-nums hover:border-foreground/30"
+                        render={<Link to={`${base}/work-items`} />}
+                      >
+                        {count(item.work_items)}
+                      </Badge>
+                    ) : (
+                      <span className="text-muted-foreground">0</span>
+                    )}
+                  </TableCell>
+                  <TableCell className="pr-4 text-right font-medium tabular-nums">
+                    {amount}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      ) : (
+        <div className="divide-y overflow-hidden rounded-lg border bg-card">
+          {siteRanking.map(({ item, base, shareLabel, amount }) => (
+            <Link
+              key={item.client_id}
+              to={base}
+              className="flex flex-col gap-2 px-4 py-3 transition-colors hover:bg-muted/45"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <span className="truncate text-sm font-medium text-foreground">
+                  {item.name}
+                </span>
+                <span className="shrink-0 text-sm font-medium tabular-nums">
+                  {amount}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
+                <span>{count(item.confirmed_count)} 笔 · 占比 {shareLabel}</span>
+                {!item.accepting_orders && <span>已暂停</span>}
+                {item.work_items > 0 && (
+                  <span className="ml-auto text-warning-foreground">待处理 {count(item.work_items)}</span>
+                )}
+              </div>
+            </Link>
+          ))}
+        </div>
+      )}
+
+      {(totalSitesCount > siteRanking.length || overview.page.next_cursor) && (
+        <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
+          <span className="tabular-nums">
+            仅展示收款前 {siteRanking.length} 个（共 {count(totalSitesCount)} 个在用网站）
+          </span>
+          <Link to="/sites" className="font-medium text-foreground hover:underline">
+            查看全部网站 →
+          </Link>
+        </div>
+      )}
+    </>
+  );
+});
+
+const DailyBreakdown = memo(function DailyBreakdown({
+  dailyDesc, dailyStats, todayIso, range,
+}: {
+  dailyDesc: readonly DailyPoint[];
+  dailyStats: DailyStats;
+  todayIso: string;
+  range: RangeDays;
+}) {
+  return (
+    <div className="@container/daily rounded-lg border bg-card">
+      <Table
+        containerClassName="rounded-lg @min-[36rem]/daily:overflow-visible"
+        className="overview-daily max-sm:text-xs max-sm:[&_td]:px-1.5 max-sm:[&_th]:px-1.5"
+        containerLabel="每日汇总明细"
+      >
+        <TableHeader className="bg-muted [&_th]:sticky [&_th]:top-(--header-height) [&_th]:z-10 [&_th]:bg-muted [&_th]:shadow-[inset_0_-1px_0_var(--border)]">
+          <TableRow className="hover:bg-transparent">
+            <TableHead className="pl-4">日期</TableHead>
+            <TableHead className="text-right">创建</TableHead>
+            <TableHead className="text-right">确认次数</TableHead>
+            <TableHead className="text-right">确认金额</TableHead>
+            <TableHead className="hidden pr-4 text-right sm:table-cell">
+              通知（送达 / 失败）
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {dailyDesc.map((d) => {
+            const isToday = d.date === todayIso;
+            const peakRatio = d.confirmed_amount_cents / dailyStats.maxAmountCents;
+            return (
+              <TableRow key={d.date} className={cn("h-11", isToday && "bg-muted/30")}>
+                <TableCell className="pl-4 font-mono text-xs text-muted-foreground tabular-nums">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className={cn("hidden sm:inline", isToday && "font-medium text-foreground")}>
+                      {d.date}
+                    </span>
+                    <time className="sm:hidden" dateTime={d.date}>
+                      {isToday ? "今日" : d.date.slice(5)}
+                    </time>
+                    {isToday && (
+                      <span className="hidden rounded bg-muted sm:inline px-1 py-0.5 font-sans text-[10px] text-foreground">
+                        今日
+                      </span>
+                    )}
+                  </span>
+                </TableCell>
+                <DailyCountCells created={d.orders_created} confirmed={d.confirmations} />
+                <TableCell className="text-right font-medium tabular-nums">
+                  <div className="flex flex-col items-end gap-1">
+                    <span>{money(d.confirmed_amount_cents)}</span>
+                    <span className="hidden w-24 lg:block">
+                      <ShareBar ratio={peakRatio} height={4} />
+                    </span>
+                  </div>
+                </TableCell>
+                <DailyNotificationCell
+                  ack={d.notifications_acknowledged}
+                  failed={d.notifications_failed}
+                />
+              </TableRow>
+            );
+          })}
+        </TableBody>
+        <TableFooter>
+          <TableRow className="h-11 hover:bg-transparent">
+            <TableCell className="pl-4 text-xs font-medium text-foreground">
+              <span className="hidden sm:inline">近 {range} 天</span>合计
+            </TableCell>
+            <DailyCountCells
+              created={dailyStats.totals.cumOrdersCreated}
+              confirmed={dailyStats.totals.cumConfirmations}
+            />
+            <TableCell className="text-right font-semibold tabular-nums">
+              {money(dailyStats.totals.cumAmountCents)}
+            </TableCell>
+            <DailyNotificationCell
+              ack={dailyStats.totals.cumAck}
+              failed={dailyStats.totals.cumFailed}
+            />
+          </TableRow>
+        </TableFooter>
+      </Table>
+    </div>
+  );
+});
 
 function SetupGuideCard() {
   const { session, demoReadOnly } = useAuth();

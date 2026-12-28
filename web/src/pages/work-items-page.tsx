@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { beijingDate } from "../../../src/shared/created-dates";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
@@ -66,6 +66,7 @@ import {
 } from "@/features/reconciliation/reconciliation-views";
 import { usePagedList } from "@/hooks/use-cursor-pagination";
 import { useListSearchParams } from "@/hooks/use-list-search-params";
+import { useWideLayout } from "@/hooks/use-mobile";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { compactDateTime, count, money, preciseDateTime } from "@/lib/format";
 import { settleBatch } from "@/lib/admin-batch";
@@ -178,27 +179,6 @@ function isEditableElement(target: EventTarget | null): boolean {
   );
 }
 
-// Read the same container query as the layout, including rem and sidebar changes.
-function useQueueLayout() {
-  const toolbar = useRef<HTMLDivElement>(null);
-  const [split, setSplit] = useState(false);
-  useLayoutEffect(() => {
-    const bar = toolbar.current!;
-    const update = () => setSplit(getComputedStyle(bar).getPropertyValue("--queue-layout").trim() === "split");
-    update();
-    if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", update);
-      return () => window.removeEventListener("resize", update);
-    }
-    const observer = new ResizeObserver(update);
-    observer.observe(bar);
-    const unit = document.getElementById("admin-rem");
-    if (unit) observer.observe(unit);
-    return () => observer.disconnect();
-  }, []);
-  return { toolbar, split };
-}
-
 const WORK_ITEM_PARAM_DEFAULTS = {
   type: "ALL",
   visibility: "ACTIVE",
@@ -251,7 +231,7 @@ export function WorkItemsPage() {
   const lastMobileIndexRef = useRef(0);
   const prevOwnerRef = useRef(cursorOwner);
 
-  const { toolbar, split: isDesktopSplit } = useQueueLayout();
+  const [toolbar, isDesktopSplit] = useWideLayout();
   // Preserve the rail across layout changes, but never across an empty result.
   const railScroll = useRef(0);
   const restoreRail = useCallback((node: HTMLDivElement | null) => {
@@ -791,7 +771,7 @@ export function WorkItemsPage() {
   return (
     <PageShell width="xl">
       {/* Type pill tabs paired with visibility toggle & ignore-all action */}
-      <div ref={toolbar} className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between @4xl/main:[--queue-layout:split]">
+      <div ref={toolbar} className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between @4xl/main:[--wide-layout:wide]">
         <Tabs
           value={effectiveTypeFilter}
           onValueChange={(next) => patchParams({ type: String(next) })}
