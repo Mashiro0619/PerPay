@@ -12,7 +12,8 @@ import type { ReconciliationStore } from "../src/reconciliation/store.ts";
 import type { SettingsAuditContext } from "../src/settings/store.ts";
 import type { SiteSnapshot } from "../src/sites/model.ts";
 import type { SiteStore } from "../src/sites/store.ts";
-import { previewDescription, previewLedgerNumber, previewOrderNumber, previewPayer, previewProductName, previewTradeNumber } from "./preview-identities.ts";
+import { recordPreviewCredit } from "./preview-ledger-scenarios.ts";
+import { previewDescription, previewOrderNumber, previewProductName } from "./preview-identities.ts";
 
 export interface NotificationScenarioContext {
   readonly orders: OrderService;
@@ -46,7 +47,6 @@ const ORDER_PRICES_CENTS = [
 ] as const;
 const DEMO_ADDRESS = "203.0.113.10";
 const fingerprint = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
-const beijing = (now: number) => new Date(now + 8 * 3_600_000).toISOString().slice(0, 19).replace("T", " ");
 
 /** Finalize only after other fixture deliveries have been claimed and completed. */
 export function seedNotificationScenarios(context: NotificationScenarioContext): {
@@ -98,35 +98,10 @@ export function seedNotificationScenarios(context: NotificationScenarioContext):
     })).order;
     scenarioOrders[key] = order.orderId;
     advance(8_000);
-    const now = context.getNow();
-    const occurredAt = beijing(now);
-    const amount = (order.payableAmountCents / 100).toFixed(2);
-    const id = previewLedgerNumber(now, number, 30);
-    const tradeNumber = previewTradeNumber(now, number, 30);
-    const payer = previewPayer(number);
-    const run = ledger.startIngestRun({ providerAccountKey, start: beijing(now - MINUTE), end: beijing(now + 1_000), pageSize: 1, now });
-    const recorded = ledger.recordPage({
-      ingestRunId: run.ingestRunId,
-      page: { pageNo: 1, pageSize: 1, totalSize: 1, hasMore: false, details: [{
-        raw: {
-          account_log_id: id, amount, direction: "CREDIT", occurred_at: occurredAt,
-          alipay_order_no: tradeNumber, merchant_order_no: order.merchantOrderNo,
-          trans_memo: order.productName, other_account: payer, synthetic: true,
-        },
-        accountLogId: id, occurredAt, amount, direction: "CREDIT",
-        alipayOrderNo: tradeNumber, merchantOrderNo: order.merchantOrderNo,
-        transMemo: order.productName, otherAccount: payer,
-      }] },
-      evidence: {
-        httpStatus: 200, headers: { "alipay-request-id": id },
-        body: JSON.stringify({ id, amount, occurredAt, synthetic: true }),
-        traceId: id, signatureVerified: true,
-      },
-      now: advance(10),
+    const entry = recordPreviewCredit(ledger, providerAccountKey, order, context.getNow(), {
+      series: 30, sequence: number, advance,
     });
-    const entry = recorded.normalized[0];
-    assert.ok(entry?.kind === "created", "Notification scenario must have its own receipt");
-    assert.equal(reconciliation.reconcileEntry(entry.entry.ledgerEntryId, advance(10)).kind, "auto_settled");
+    assert.equal(reconciliation.reconcileEntry(entry.ledgerEntryId, advance(10)).kind, "auto_settled");
     return order;
   }
 

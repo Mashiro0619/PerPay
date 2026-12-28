@@ -1,12 +1,54 @@
 // SPDX-License-Identifier: MIT
-// Synthetic source generations for the read-only ledger browser.
+// Synthetic payment receipts and source generations for the disposable preview.
 import assert from "node:assert/strict";
 import type { AccountLogDetail } from "../src/infrastructure/alipay/types.ts";
+import type { OrderProjection } from "../src/orders/model.ts";
 import type { LedgerStore } from "../src/ledger/store.ts";
 import { PRODUCTION_PROVIDER_ENDPOINT } from "../src/settings/model.ts";
 import { previewDescription, previewLedgerNumber, previewPayer, previewTradeNumber } from "./preview-identities.ts";
 
-const providerTime = (time: number) => new Date(time + 8 * 3_600_000).toISOString().slice(0, 19).replace("T", " ");
+export const providerTime = (time: number) => new Date(time + 8 * 3_600_000).toISOString().slice(0, 19).replace("T", " ");
+
+/** Paid history uses amount-only receipts. Callback cases add the merchant reference. */
+export function recordPreviewCredit(
+  ledger: LedgerStore,
+  providerAccountKey: string,
+  order: OrderProjection,
+  now: number,
+  receipt: { series: 10; sequence: number } | { series: 30; sequence: number; advance: (ms: number) => number },
+) {
+  const { series, sequence } = receipt;
+  const occurredAt = providerTime(now);
+  const amount = (order.payableAmountCents / 100).toFixed(2);
+  const id = previewLedgerNumber(now, sequence, series);
+  const trade = previewTradeNumber(now, sequence, series);
+  const payer = previewPayer(sequence);
+  const memo = order.productName;
+  const reference = series === 10
+    ? { other_account: payer, trans_memo: memo }
+    : { merchant_order_no: order.merchantOrderNo, trans_memo: memo, other_account: payer };
+  const run = ledger.startIngestRun({
+    providerAccountKey, start: providerTime(now - 60_000),
+    end: providerTime(now + 1_000 + (series === 10 ? sequence : 0)), pageSize: 1, now,
+  });
+  const result = ledger.recordPage({
+    ingestRunId: run.ingestRunId,
+    page: { pageNo: 1, pageSize: 1, totalSize: 1, hasMore: false, details: [{
+      raw: { account_log_id: id, amount, direction: "CREDIT", occurred_at: occurredAt,
+        alipay_order_no: trade, ...reference, synthetic: true },
+      accountLogId: id, occurredAt, amount, direction: "CREDIT", alipayOrderNo: trade,
+      merchantOrderNo: series === 10 ? null : order.merchantOrderNo, transMemo: memo, otherAccount: payer,
+    }] },
+    evidence: {
+      httpStatus: 200, headers: { "alipay-request-id": id },
+      body: JSON.stringify({ id, amount, occurredAt, synthetic: true }), traceId: id, signatureVerified: true,
+    },
+    now: series === 10 ? now + 1 : receipt.advance(10),
+  });
+  const entry = result.normalized[0];
+  assert.ok(entry?.kind === "created", "Each preview payment needs its own receipt");
+  return entry.entry;
+}
 
 function record(ledger: LedgerStore, providerAccountKey: string, details: AccountLogDetail[], now: number) {
   const times = details.map(detail => Date.parse(detail.occurredAt!));

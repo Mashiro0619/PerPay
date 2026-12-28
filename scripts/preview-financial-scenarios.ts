@@ -15,10 +15,10 @@ import type { FinancialExceptionType } from "../src/reconciliation/model.ts";
 import type { ReconciliationStore } from "../src/reconciliation/store.ts";
 import type { SettingsAuditContext } from "../src/settings/store.ts";
 import type { SiteSnapshot } from "../src/sites/model.ts";
+import { providerTime } from "./preview-ledger-scenarios.ts";
 import { previewDescription, previewLedgerNumber, previewOrderNumber, previewPayer, previewProductName, previewTradeNumber } from "./preview-identities.ts";
 
 const MINUTE = 60_000;
-const providerTime = (time: number) => new Date(time + 8 * 3_600_000).toISOString().slice(0, 19).replace("T", " ");
 
 export interface FinancialScenarioContext {
   readonly database: AppDatabase;

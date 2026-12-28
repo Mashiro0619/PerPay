@@ -35,8 +35,8 @@ import { APP_VERSION, DATABASE_COMPATIBILITY } from "../src/version.ts";
 import type { SiteSnapshot } from "../src/sites/model.ts";
 import { seedFinancialScenarios } from "./preview-financial-scenarios.ts";
 import { seedNotificationScenarios } from "./preview-notification-scenarios.ts";
-import { seedCurrentLedgerSourceCopies, seedHistoricalLedgerSource } from "./preview-ledger-scenarios.ts";
-import { previewDescription, previewLedgerNumber, previewOrderNumber, previewPayer, previewProductName, previewTradeNumber } from "./preview-identities.ts";
+import { recordPreviewCredit, seedCurrentLedgerSourceCopies, seedHistoricalLedgerSource } from "./preview-ledger-scenarios.ts";
+import { previewDescription, previewOrderNumber, previewProductName } from "./preview-identities.ts";
 
 export const DEMO_QR_TEXT = "PerPay documentation demo - NOT A PAYMENT CODE";
 const NATIVE_ACK = JSON.stringify({ ack: true });
@@ -58,7 +58,6 @@ const PRODUCT_MIX = [0, 1, 1, 2, 3, 3, 4, 4, 5, 6, 7, 7];
 const WEEKDAY_VOLUME = [0.84, 1.03, 1.08, 1.01, 1.13, 1.18, 0.92];
 const sample = (day: number, key: string) => createHash("sha256").update("perpay-preview-history:" + day + ":" + key)
   .digest().readUInt32BE(0) / 0x1_0000_0000;
-const beijing = (time: number) => new Date(time + 8 * 3_600_000).toISOString().slice(0, 19).replace("T", " ");
 
 export async function createPreviewDemo(options: { port?: number; now?: number; clock?: () => number; interactive?: boolean; updateChecker?: Pick<OfficialUpdateChecker, "check"> } = {}) {
   const port = options.port ?? 6192;
@@ -182,31 +181,6 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
       const ledger = new LedgerStore(database);
       const reconciliation = new ReconciliationStore(database);
       const webhooks = new WebhookStore(database);
-      function credit(cents: number, product: string) {
-        const n = ++ledgerSequence;
-        const occurredAt = beijing(now);
-        const amount = (cents / 100).toFixed(2);
-        const id = previewLedgerNumber(now, n, 10);
-        const tradeNumber = previewTradeNumber(now, n, 10);
-        const payer = previewPayer(n);
-        const run = ledger.startIngestRun({ providerAccountKey, start: beijing(now - MINUTE), end: beijing(now + 1000 + n), pageSize: 1, now });
-        const result = ledger.recordPage({
-          ingestRunId: run.ingestRunId,
-          page: { pageNo: 1, pageSize: 1, totalSize: 1, hasMore: false, details: [{
-            raw: { account_log_id: id, amount, direction: "CREDIT", occurred_at: occurredAt,
-              alipay_order_no: tradeNumber, other_account: payer, trans_memo: product, synthetic: true },
-            accountLogId: id, occurredAt, amount, direction: "CREDIT",
-            alipayOrderNo: tradeNumber,
-            merchantOrderNo: null, transMemo: product, otherAccount: payer,
-          }] },
-          // Synthetic evidence, not a provider response or a real signature verification.
-          evidence: { httpStatus: 200, headers: { "alipay-request-id": id }, body: JSON.stringify({ id, amount, occurredAt, synthetic: true }), traceId: id, signatureVerified: true },
-          now: now + 1,
-        });
-        const entry = result.normalized[0];
-        assert.ok(entry?.kind === "created");
-        return entry.entry;
-      }
       function deliver(clientId: string, outcome: CompleteWebhookAttemptInput["outcome"] = "ACKNOWLEDGED", maximumAttempts = 5, expectedOrderId?: string) {
         const claim = webhooks.claimNext({ clientId, siteRevision: sites.get(clientId)!.revision, now, leaseMilliseconds: 30_000, maximumAttempts });
         if (!claim) return false;
@@ -244,7 +218,7 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
         })).order;
         if (status === "paid") {
           now += 35_000 + (sequence % 5) * 12_000;
-          const entry = credit(order.payableAmountCents, product);
+          const entry = recordPreviewCredit(ledger, providerAccountKey, order, now, { series: 10, sequence: ++ledgerSequence });
           assert.equal(reconciliation.reconcileEntry(entry.ledgerEntryId, now + 2500).kind, "auto_settled");
           now += 3000;
           deliver(site.clientId, deliveryOutcome, deliveryOutcome === "PERMANENT_FAILURE" ? 1 : 5, notify ? order.orderId : undefined);
