@@ -16,3 +16,12 @@ export async function listenForFetch(server) {
     }
   }
 }
+
+// Commit another worker's result after the HTTP lookup, just before taking the write lock.
+export function beforeNextTransaction(store, write) {
+  store.transaction = action => {
+    delete store.transaction;
+    write();
+    return store.transaction(action);
+  };
+}

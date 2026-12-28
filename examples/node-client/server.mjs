@@ -160,12 +160,9 @@ export function createDemoServer({ config, client = createDemoClient(config), st
           const snapshot = epay ? result : orderSnapshot(result, config.url, config.siteId);
           if (snapshot.merchant_order_no !== no) throw new DemoError(502, 'PerPay 返回了另一笔业务订单。');
           if (context.superseded) return 'ignored_older_version';
-          if (!epay) {
-            const review = store.get(no).review_version;
-            if (review !== null && (create || review !== initial.review_version)) return 'needs_review';
-          }
+          if (!epay) return store.apply(snapshot, 'api', undefined, create ? null : initial.review_version);
           const url = savedUrl ?? snapshot.checkout_url;
-          if ((!create || recovery) && epay && snapshot.payment_status === 'UNPAID' && url &&
+          if ((!create || recovery) && snapshot.payment_status === 'UNPAID' && url &&
               !['CONFIRMED', 'DISPUTED'].includes(initial.snapshot?.payment_status)) {
             Object.assign(snapshot, await client.checkoutState(url, snapshot));
             if (context.superseded) return 'ignored_older_version';
@@ -227,11 +224,17 @@ export function createDemoServer({ config, client = createDemoClient(config), st
         if (local.request.amount_cents !== verified.moneyCents || (local.order_id && local.order_id !== tradeNo)) throw new DemoError(409, '通知与本机业务订单不一致。');
         const { snapshot, version } = await verifyTrade(tradeNo, local.snapshot?.version ?? 0);
         if (snapshot.order_id !== tradeNo || snapshot.merchant_order_no !== no || snapshot.payment_status !== 'CONFIRMED' || snapshot.requested_amount_cents !== verified.moneyCents) throw new DemoError(409, '服务端查询未确认这笔付款。');
-        const latest = store.get(no).snapshot;
-        if ((latest?.version ?? 0) !== version && latest?.payment_status !== 'CONFIRMED') throw new DemoError(503, '核实期间订单状态已变化，请稍后重试。');
-        if (returnEndpoint) store.apply(snapshot, 'return');
-        else store.receive({ digest: verified.digest, snapshot,
-          event: { event_id: verified.eventId, event_type: 'PAYMENT_CONFIRMED' } });
+        store.transaction(() => {
+          const latest = store.get(no).snapshot;
+          if ((latest?.version ?? 0) !== version && latest?.payment_status !== 'CONFIRMED') {
+            throw new DemoError(503, '核实期间订单状态已变化，请稍后重试。');
+          }
+          if (returnEndpoint) store.applyInsideTransaction(snapshot, 'return');
+          else store.receiveInsideTransaction({
+            digest: verified.digest, snapshot,
+            event: { event_id: verified.eventId, event_type: 'PAYMENT_CONFIRMED' },
+          }, 'webhook');
+        });
         // Even a repeated success can supersede a slow status=0 projection
         // when a reversal and reconfirmation occurred between manual reads.
         const manual = pending.get(no);

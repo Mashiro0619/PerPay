@@ -209,13 +209,17 @@ export class DemoStore {
     this.#write('UPDATE fulfillment_jobs SET state=?, updated_at=? WHERE merchant_order_no=? AND state=?',
       to, Date.now(), no, from);
   }
-  apply(snapshot, source, expectedVersion) { return this.transaction(() => this.applyInsideTransaction(snapshot, source, expectedVersion)); }
-  applyInsideTransaction(snapshot, source, expectedVersion) {
+  apply(snapshot, source, expectedVersion, expectedReview) {
+    return this.transaction(() => this.applyInsideTransaction(snapshot, source, expectedVersion, expectedReview));
+  }
+  applyInsideTransaction(snapshot, source, expectedVersion, expectedReview) {
     validateSnapshot(snapshot);
     if ((snapshot.payment_protocol ?? 'native') !== this.protocol) throw new DemoError(409, '订单协议与数据目录不一致。');
     if (this.protocol === 'native' && snapshot.site_id !== this.siteId) throw new DemoError(409, '订单网站与本地数据目录不一致。');
     const row = this.get(snapshot.merchant_order_no);
     if (!row) return 'ignored_unknown_order';
+    // Only a lookup that began with this review in sight may clear it.
+    if (expectedReview !== undefined && row.review_version !== null && row.review_version !== expectedReview) return 'needs_review';
     if ((row.order_id && row.order_id !== snapshot.order_id) || (row.review_id && row.review_id !== snapshot.order_id)) {
       throw new DemoError(409, '订单 ID 与本地业务订单不一致，未更新状态。');
     }

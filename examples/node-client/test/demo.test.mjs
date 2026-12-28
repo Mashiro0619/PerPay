@@ -10,7 +10,7 @@ import { describe, it } from 'node:test';
 import { DemoError, PerPayClient, checkKey, orderSnapshot, perpayOrigin, signRequest, verifyWebhook } from '../perpay.mjs';
 import { DemoStore } from '../store.mjs';
 import { createDemoServer, openDemoStore, orderPayload, readConfig } from '../server.mjs';
-import { listenForFetch } from './http-server.mjs';
+import { beforeNextTransaction, listenForFetch } from './http-server.mjs';
 
 const secret = 'pp_wh_' + Buffer.alloc(32, 0x51).toString('base64url');
 const operationId = randomUUID();
@@ -291,6 +291,19 @@ describe('standalone PerPay caller demo', () => {
     assert.equal((await query()).status, 200);
     assert.equal((await notify()).status, 200);
     assert.equal(state(), 'PENDING');
+  });
+  it('requires a fresh lookup when a review starts just before the write transaction', async t => {
+    const { store, base, headers } = await serverFixture(t, { client: { getOrder: async () => snapshot(4, 'CONFIRMED') } });
+    store.prepare(payload());
+    store.apply(snapshot(2, 'CONFIRMED'), 'api');
+    const signed = webhook({ version: 3, extra: { event_type: 'FUTURE_EVENT' } });
+    beforeNextTransaction(store, () => store.receive(verifyWebhook(signed.headers, signed.bytes, secret, config.siteId)));
+    const lookup = () => fetch(base + '/demo/orders/' + no + '/refresh', { method: 'POST', headers, body: '{}' });
+    assert.equal((await (await lookup()).json()).disposition, 'needs_review');
+    assert.equal(store.get(no).job_state, 'HELD');
+    assert.equal(store.get(no).review_version, 3);
+    assert.equal((await (await lookup()).json()).disposition, 'updated');
+    assert.equal(store.get(no).job_state, 'PENDING');
   });
   it('pauses only the affected order on a contradictory lookup, signed callback or event page', () => {
     for (const source of ['api', 'webhook', 'sync', 'price']) {

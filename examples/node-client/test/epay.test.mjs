@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { EpayClient, epayContent, readEpayConfig, signEpay, verifyEpay, verifyEpayNotification } from '../epay.mjs';
 import { readConfig, createDemoServer } from '../server.mjs';
 import { DemoStore } from '../store.mjs';
-import { listenForFetch } from './http-server.mjs';
+import { beforeNextTransaction, listenForFetch } from './http-server.mjs';
 
 const merchant = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const platform = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -125,6 +125,20 @@ for (const protocol of ['epay_v1', 'epay_v2']) {
     assert.equal((await f.action('retry')).status, 200);
     assert.equal(f.store.get('SHOP-1').snapshot.checkout_status, 'CLOSED');
     assert.equal(f.store.get('SHOP-1').snapshot.checkout_url, null);
+  });
+
+  test(protocol + ' refuses a stale confirmation when a dispute commits just before the callback write', async t => {
+    const f = await orderServerFixture(t, protocol);
+    await f.create();
+    const paid = f.store.get('SHOP-1').snapshot;
+    assert.equal(paid.payment_status, 'CONFIRMED');
+    beforeNextTransaction(f.store, () => f.store.apply({ ...paid, payment_status: 'UNPAID' }, 'api'));
+    assert.equal((await f.callback()).status, 503);
+    assert.equal(f.store.get('SHOP-1').snapshot.payment_status, 'DISPUTED');
+    assert.equal(f.store.events().length, 0);
+    assert.equal(await (await f.callback()).text(), 'success');
+    assert.equal(f.store.get('SHOP-1').snapshot.payment_status, 'CONFIRMED');
+    assert.equal(f.store.events().length, 1);
   });
 
   test(protocol + ' discards a late unpaid response and reprojects verified reconfirmations once', async t => {
