@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { DetailLink } from "@/components/detail-navigation";
 import { AlertTriangleIcon, ChevronRightIcon, Link2Icon } from "lucide-react";
@@ -38,24 +38,14 @@ import {
   type LabelSpec,
 } from "@/lib/labels";
 
-export function LedgerDetailView({
-  ledgerEntryId,
-  mode = "page",
-  backTo,
-}: {
+type LedgerDetailProps = {
   ledgerEntryId: string;
   mode?: "sheet" | "page";
   backTo?: string;
-}) {
-  const { demoReadOnly } = useAuth();
-  const [manualEntryId, setManualEntryId] = useState<string | null>(null);
-  const [jsonTarget, setJsonTarget] = useState<{ title: string; value: unknown } | null>(null);
+};
 
-  useEffect(() => {
-    setManualEntryId(null);
-    setJsonTarget(null);
-  }, [ledgerEntryId]);
-
+export function LedgerDetailView(props: LedgerDetailProps) {
+  const { ledgerEntryId, mode = "page", backTo } = props;
   const detailQuery = useQuery({
     queryKey: ["ledger-detail", ledgerEntryId],
     placeholderData: mode === "sheet" ? keepPreviousData : undefined,
@@ -96,10 +86,38 @@ export function LedgerDetailView({
     );
   }
 
-  const entry: AdminLedgerDetail = detailQuery.data.data;
+  // A placeholder can be inspected, but its dialogs must not follow the new record.
+  const placeholder = detailQuery.isPlaceholderData;
+  return (
+    <LedgerRecord
+      key={`${ledgerEntryId}:${placeholder}`}
+      {...props}
+      entry={detailQuery.data.data}
+      placeholder={placeholder}
+    />
+  );
+}
+
+function LinkOrder({ ledger }: { ledger: AdminLedgerDetail["sources"][number] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button size="sm" onClick={() => setOpen(true)}>
+        <Link2Icon data-icon="inline-start" aria-hidden="true" />
+        人工关联订单
+      </Button>
+      <ManualSettlementDialog open={open} onOpenChange={setOpen} source={{ ledger }} />
+    </>
+  );
+}
+
+function LedgerRecord({
+  ledgerEntryId, mode = "page", backTo, entry, placeholder,
+}: LedgerDetailProps & { entry: AdminLedgerDetail; placeholder: boolean }) {
+  const { demoReadOnly } = useAuth();
+  const [jsonTarget, setJsonTarget] = useState<{ title: string; value: unknown } | null>(null);
   const source = entry.sources.find((item) => item.ledger_entry_id === ledgerEntryId);
-  const staleEntry = detailQuery.isPlaceholderData || !source;
-  const canManualLink = !staleEntry && entry.manual_settlement_allowed;
+  const canManualLink = !placeholder && entry.manual_settlement_allowed && !demoReadOnly;
   const sourcesDisagree = new Set(entry.sources.map((item) => item.semantic_fingerprint)).size > 1;
   const pendingConflict = entry.conflicts.some((item) => item.status === "OPEN");
   // Resolved incoming variants remain in the group history. Show the retained ledger record.
@@ -130,12 +148,7 @@ export function LedgerDetailView({
 
   const actionControls = (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
-      {canManualLink && !demoReadOnly && (
-        <Button size="sm" onClick={() => setManualEntryId(ledgerEntryId)}>
-          <Link2Icon data-icon="inline-start" aria-hidden="true" />
-          人工关联订单
-        </Button>
-      )}
+      {source && canManualLink && <LinkOrder ledger={source} />}
       {firstSettledMatch && (
         <Button
           variant="outline"
@@ -499,14 +512,6 @@ export function LedgerDetailView({
           {conflictsSection}
           {sourcesSection}
         </div>
-      )}
-
-      {source && (
-        <ManualSettlementDialog
-          open={manualEntryId === ledgerEntryId && !staleEntry}
-          onOpenChange={(open) => setManualEntryId(open ? ledgerEntryId : null)}
-          source={{ ledger: source }}
-        />
       )}
 
       <JsonDialog

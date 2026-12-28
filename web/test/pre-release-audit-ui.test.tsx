@@ -225,6 +225,41 @@ function stubOrderDetailReads(detail: AdminOrderDetail) {
   vi.spyOn(siteApi, "fetchOrderDeliveries").mockResolvedValue({ data: [], page: { next_cursor: null } });
 }
 
+function makeLedger(id: string, ext: string): AdminLedgerDetail {
+  return {
+    ledger_entry_id: id,
+    external_event_id: ext,
+    direction: "CREDIT",
+    amount_cents: 1000,
+    currency: "CNY",
+    occurred_at: "2026-09-06T00:00:00.000Z",
+    states: ["UNALLOCATED"],
+    content_consistent: true,
+    active_match_count: 0,
+    has_conflicts: false,
+    provider_order_no: null,
+    merchant_order_no: null,
+    other_account: null,
+    memo: null,
+    manual_settlement_allowed: true,
+    sources: [{
+      ledger_entry_id: id,
+      external_event_id: ext,
+      direction: "CREDIT",
+      amount_cents: 1000,
+      currency: "CNY",
+      occurred_at: "2026-09-06T00:00:00.000Z",
+      state: "UNALLOCATED",
+      provider_order_no: null,
+      merchant_order_no: null,
+      other_account: null,
+      memo: null,
+    }],
+    matches: [],
+    conflicts: [],
+  } as unknown as AdminLedgerDetail;
+}
+
 function makeCreatedTestPayment() {
   return {
     ...baseOrder,
@@ -903,40 +938,6 @@ describe("pre-release audit UI regressions", () => {
   });
 
   it("hides manual settlement action in LedgerDetailView while displaying placeholder data for entry A", async () => {
-    const makeLedger = (id: string, ext: string): AdminLedgerDetail =>
-      ({
-        ledger_entry_id: id,
-        external_event_id: ext,
-        direction: "CREDIT",
-        amount_cents: 1000,
-        currency: "CNY",
-        occurred_at: "2026-09-06T00:00:00.000Z",
-        states: ["UNALLOCATED"],
-        content_consistent: true,
-        active_match_count: 0,
-        has_conflicts: false,
-        provider_order_no: null,
-        merchant_order_no: null,
-        other_account: null,
-        memo: null,
-        manual_settlement_allowed: true,
-        sources: [{
-          ledger_entry_id: id,
-          external_event_id: ext,
-          direction: "CREDIT",
-          amount_cents: 1000,
-          currency: "CNY",
-          occurred_at: "2026-09-06T00:00:00.000Z",
-          state: "UNALLOCATED",
-          provider_order_no: null,
-          merchant_order_no: null,
-          other_account: null,
-          memo: null,
-        }],
-        matches: [],
-        conflicts: [],
-      }) as unknown as AdminLedgerDetail;
-
     const pendingB = delayedRead<ReturnType<typeof apiOk<AdminLedgerDetail>>>();
     vi.spyOn(api, "getAdministratorLedgerEntry").mockImplementation((opts) => {
       const id = (opts as { path: { ledgerEntryId: string } }).path.ledgerEntryId;
@@ -973,6 +974,40 @@ describe("pre-release audit UI regressions", () => {
     rerender(<LedgerDetailView ledgerEntryId="led_A" mode="sheet" />);
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(lookup).toHaveBeenCalledOnce();
+  });
+
+  it("does not revive an old ledger review after a failed refresh or loss of eligibility", async () => {
+    const client = createIsolatedQueryClient();
+    const entry = makeLedger("led_A", "EXT-AAA");
+    const read = vi.spyOn(api, "getAdministratorLedgerEntry").mockResolvedValue(apiOk(entry));
+    const lookup = vi.spyOn(api, "listManualSettlementOrders").mockResolvedValue({
+      ...apiOk([]),
+      data: { data: [], page: { next_cursor: null } },
+    });
+    const refresh = () => client.invalidateQueries({ queryKey: ["ledger-detail", "led_A"] });
+    const open = async () => {
+      await userEvent.click(await screen.findByRole("button", { name: "人工关联订单" }));
+      await screen.findByRole("dialog", { name: "选择关联订单" });
+    };
+
+    renderInRouter(<LedgerDetailView ledgerEntryId="led_A" />, { client });
+    await open();
+    read.mockRejectedValueOnce(new Error("流水详情读取失败"));
+    await act(refresh);
+    await userEvent.click(await screen.findByRole("button", { name: "重试" }));
+    await screen.findByRole("button", { name: "人工关联订单" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(lookup).toHaveBeenCalledOnce();
+
+    await open();
+    read.mockResolvedValueOnce(apiOk({ ...entry, manual_settlement_allowed: false }));
+    await act(refresh);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "人工关联订单" })).not.toBeInTheDocument();
+    await act(refresh);
+    await screen.findByRole("button", { name: "人工关联订单" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(lookup).toHaveBeenCalledTimes(2);
   });
 
   it("keeps confirmed access rules after failed IP refresh, then clears them on denial", async () => {
