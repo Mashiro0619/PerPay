@@ -340,6 +340,25 @@ describe("Native v2 admin UI", () => {
     expect(await screen.findByRole("button", { name: label })).toBeInTheDocument();
   });
 
+  it("invalidates a pending secret view when the administrator edits the public ID", async () => {
+    const user = userEvent.setup();
+    const pending = Promise.withResolvers<ReturnType<typeof apiOk<{ secret: string; key_id: string }>>>();
+    const read = vi.spyOn(api, "viewSiteApiSecret").mockReturnValueOnce(pending.promise);
+    renderIntegration();
+    await user.click(screen.getAllByRole("button", { name: "查看" })[0]!);
+    const signal = read.mock.calls[0]![0].signal!;
+    expect(signal.aborted).toBe(false);
+    await user.click(screen.getByRole("button", { name: "修改 Client ID" }));
+    const edit = await screen.findByRole("dialog", { name: "修改公开 API Client ID" });
+    expect(signal.aborted).toBe(true);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(edit).not.toBeInTheDocument());
+    await act(async () => pending.resolve(apiOk({ secret: "late-synthetic-secret", key_id: "key-id" })));
+    expect(screen.queryByText("late-synthetic-secret")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(read).toHaveBeenCalledOnce();
+  });
+
   it("discards a late secret even when the request completes after returning to the page", async () => {
     const user = userEvent.setup();
     const pending = Promise.withResolvers<Awaited<ReturnType<typeof epayApi.viewEpaySecret>>>();

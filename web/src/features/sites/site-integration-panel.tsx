@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
@@ -250,18 +250,24 @@ export function SiteIntegrationPanel({
   onSiteUpdated: (updated: Site, previousRevision?: number) => void | Promise<void>;
 }) {
   const { demoReadOnly } = useAuth();
-  const { openTestPayment, accounts } = useWorkspace();
+  const { commandOpen, testPayment, openTestPayment, accounts } = useWorkspace();
   const getOpKey = useOperationKey();
 
   const [protocol, setProtocol] = useState<IntegrationProtocol>("native");
   const [secretModal, setSecretModal] = useState<SecretModalState | null>(null);
   const credentials = useRef<AbortController | null>(null);
+  const download = useRef<AbortController | null>(null);
   const credentialSignal = () => (credentials.current ??= new AbortController()).signal;
-  const clearCredentials = useCallback(() => {
+  const clearDisplay = useCallback(() => {
     credentials.current?.abort();
     credentials.current = null;
     setSecretModal(null);
   }, []);
+
+  const clearCredentials = useCallback(() => {
+    download.current?.abort();
+    clearDisplay();
+  }, [clearDisplay]);
 
   useEffect(() => {
     const onVisibilityChange = () => {
@@ -274,6 +280,7 @@ export function SiteIntegrationPanel({
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("pagehide", clearCredentials);
       window.removeEventListener("perpay:session-expired", clearCredentials);
+      download.current?.abort();
       credentials.current?.abort();
       credentials.current = null;
     };
@@ -292,6 +299,13 @@ export function SiteIntegrationPanel({
   const [nextApiClientId, setNextApiClientId] = useState(site.api_client_id ?? site.client_id);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
+
+  // Starting another task retires a pending reveal, even if its dialog closes
+  // before the reply arrives. An independently requested download can finish.
+  const covered = commandOpen || testPayment?.open || renameBaseRevision !== null;
+  useLayoutEffect(() => {
+    if (covered) clearDisplay();
+  }, [covered, clearDisplay]);
 
   const [notifyUrl, setNotifyUrl] = useState(
     site.configuration.notification_origin
@@ -504,7 +518,9 @@ export function SiteIntegrationPanel({
       toast.add({ title: "请填写业务网站异步通知地址", type: "warning" });
       return;
     }
-    const signal = credentialSignal();
+    const controller = new AbortController();
+    download.current = controller;
+    const { signal } = controller;
     setExporting(true);
     try {
       const blob = await exportSiteIntegration(
@@ -529,6 +545,7 @@ export function SiteIntegrationPanel({
         type: "error",
       });
     } finally {
+      download.current = null;
       setExporting(false);
     }
   };
