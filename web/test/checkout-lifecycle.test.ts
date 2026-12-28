@@ -384,6 +384,20 @@ describe("checkout payment layout", () => {
       screen.getAllByRole("status").some((status) => status.contains(timer)),
     ).toBe(false);
   });
+  it("keeps the header and enlarged QR on the same clock across the warning threshold", async () => {
+    pendingFetch();
+    const { container } = renderCheckout(initialWithExpiry(62000));
+    const timer = screen.getByRole("timer");
+    const badge = timer.closest('[data-slot="badge"]');
+    fireEvent.click(container.querySelector("[data-qr-trigger]")!);
+    const enlarged = within(screen.getByRole("dialog")).getByRole("timer");
+    for (const next of ["01:01", "01:00", "00:59", "00:58"]) {
+      await advance(1000);
+      expect(timer).toHaveTextContent("剩余 " + next);
+      expect(enlarged).toHaveTextContent(timer.textContent!);
+      expect(badge?.hasAttribute("data-countdown-urgent")).toBe(next.startsWith("00:"));
+    }
+  });
   it("keeps the hour segment for payment windows longer than one hour", () => {
     renderCheckout(initialWithExpiry(3661000));
     expect(screen.getByRole("timer")).toHaveTextContent("剩余 01:01:01");

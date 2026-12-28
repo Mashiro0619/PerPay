@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import { AlertCircle, Check, Copy, Download, X } from "lucide-react";
 import { Button } from "../components/ui/button";
 import {
@@ -57,7 +57,7 @@ export default function CheckoutQrDialog({
   saving?: boolean;
   merchantName: string | null;
   orderSuffix: string | null;
-  countdown: string | null;
+  countdown: ReactNode;
   pauseHeading: string;
   pauseMessage: string | null;
   actionMessage?: string;

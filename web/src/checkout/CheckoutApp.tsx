@@ -96,7 +96,7 @@ import {
   navigateToAlipayScheme,
   navigateToReturnUrl,
 } from "./alipay-launch";
-import { checkoutOrderLocale, createCheckoutController, initialSnapshot } from "./controller";
+import { checkoutCountdown, checkoutOrderLocale, createCheckoutController, initialSnapshot } from "./controller";
 import { useQrDownload } from "./use-qr-download";
 import { AlipayLogo } from "./AlipayLogo";
 import type { CheckoutStudioTarget } from "./studio-preview-protocol";
@@ -105,6 +105,18 @@ import "./checkout-layout.css";
 import CheckoutQrDialog from "./CheckoutQrDialog";
 
 const CHECKOUT_LOCALE_STORAGE_KEY = "perpay:checkout-locale";
+
+function countdownText(seconds: number) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return (hours ? pad(hours) + ":" : "") + pad(minutes) + ":" + pad(seconds % 60);
+}
+
+function PaymentCountdown({ controller }: { controller: ReturnType<typeof createCheckoutController> }) {
+  const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
+  return countdownText(checkoutCountdown(snapshot).seconds);
+}
 
 function LocaleControl({
   value,
@@ -209,10 +221,11 @@ export function CheckoutApp({
   const [controller] = useState(() => createCheckoutController(initial));
   const liveState = useSyncExternalStore(
     controller.subscribe,
-    controller.getSnapshot,
+    controller.getViewSnapshot,
     controller.getServerSnapshot,
   );
-  const state = isPreview ? initialSnapshot(initial, true) : liveState;
+  const preview = isPreview ? initialSnapshot(initial, true) : null;
+  const state = preview ?? liveState;
 
   const [expanded, setExpanded] = useState(false),
     [supportQrOpen, setSupportQrOpen] = useState(false),
@@ -543,19 +556,7 @@ export function CheckoutApp({
     : (adjustmentCents < 0 ? "-" : "") + checkoutMoney(Math.abs(adjustmentCents));
   const showAdjustmentDetails =
     canPay && adjustmentCents !== 0 && display.show_amount_adjustment;
-  const remaining = order
-    ? Math.max(
-        0,
-        Math.ceil((Date.parse(order.checkout.expires_at) - state.now) / 1000),
-      )
-    : 0;
-  const countdown =
-    (remaining >= 3600
-      ? String(Math.floor(remaining / 3600)).padStart(2, "0") + ":"
-      : "") +
-    String(Math.floor(remaining / 60) % 60).padStart(2, "0") +
-    ":" +
-    String(remaining % 60).padStart(2, "0");
+  const countdown = preview ? countdownText(checkoutCountdown(preview).seconds) : <PaymentCountdown controller={controller} />;
   const returnUrl = [
     "CONFIRMED",
     "CLOSED",
@@ -662,9 +663,7 @@ export function CheckoutApp({
               : copy.detail;
 
   const showStatusBadge = !order || awaitingStartup || state.suspended || (canPay && showCountdown);
-  const countdownUrgent = Boolean(
-    canPay && order && showCountdown && remaining > 0 && remaining < 60,
-  );
+  const countdownUrgent = canPay && showCountdown && checkoutCountdown(state).urgent;
   const statusBadge = showStatusBadge ? (
     <Badge
       className="checkout-status-badge h-auto min-h-6 max-w-full whitespace-normal px-2.5 py-1 leading-none"
@@ -1589,7 +1588,7 @@ export function CheckoutApp({
           saving={download.busy}
           merchantName={showBrand ? systemName : null}
           orderSuffix={hasOrderNumber ? shortOrderNo : null}
-          countdown={showCountdown ? messages.countdownPrefix + countdown : null}
+          countdown={showCountdown ? <>{messages.countdownPrefix}{countdown}</> : null}
           pauseMessage={paymentPaused ? state.message || messages.suspendedHeading : null}
           pauseHeading={messages.suspendedHeading}
           actionMessage={download.message}

@@ -28,6 +28,12 @@ export interface CheckoutSnapshot {
   retryAt: number;
   qrAvailable: boolean;
 }
+
+export function checkoutCountdown({ order, now, visual }: CheckoutSnapshot) {
+  const seconds = order ? Math.max(0, Math.ceil((Date.parse(order.checkout.expires_at) - now) / 1000)) : 0;
+  return { seconds, urgent: visual === "UNPAID" && seconds > 0 && seconds < 60 };
+}
+
 export function retryDelay(
   value: string | null,
   fallback: number,
@@ -83,6 +89,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
   const listeners = new Set<() => void>();
   let state = initialSnapshot(initial, false);
   const serverSnapshot = state;
+  let view = state;
   let events: AbortController | undefined;
   let pending: PendingRead | undefined;
   let failures = 0;
@@ -109,10 +116,16 @@ export function createCheckoutController(initial: CheckoutInitial) {
     ["UNPAID", "UNAVAILABLE", "RATE_LIMITED"].includes(state.visual) ? 2500 : 30000;
 
   // Publish time, availability and expiry together with the order they describe.
-  function emit(patch: Partial<CheckoutSnapshot>) {
+  function emit(patch?: Partial<CheckoutSnapshot>) {
     state = { ...state, ...patch, now: serverNow(), unavailable: unavailable() };
     state.suspended = state.visual === "UNPAID" &&
       (!state.order || Date.parse(state.order.checkout.expires_at) <= state.now);
+    // Keep the page snapshot stable between clock deadlines. Countdown text
+    // reads the full clock, and retries still check the browser's wall clock.
+    if (patch || state.retryAt || state.suspended !== view.suspended ||
+        state.unavailable !== view.unavailable || checkoutCountdown(state).urgent !== checkoutCountdown(view).urgent) {
+      view = state;
+    }
     for (const listener of listeners) listener();
   }
 
@@ -121,7 +134,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
       manualDeadline = 0;
       emit({ busy: false, feedback: copy().stillChecking });
     } else {
-      emit({});
+      emit();
     }
   }
 
@@ -383,6 +396,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
 
   return {
     getSnapshot: () => state,
+    getViewSnapshot: () => view,
     getServerSnapshot: () => serverSnapshot,
     subscribe(listener: () => void) {
       listeners.add(listener);
