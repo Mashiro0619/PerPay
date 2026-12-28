@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { lazy, Suspense, useMemo, type ReactNode } from "react";
 import { useAuth } from "@/context/auth";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router";
@@ -21,7 +21,7 @@ import {
   type SystemStatus,
 } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
-import { useDetailSelection } from "@/components/detail-navigation";
+import { useListDetailSheet } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
 import { ShareBar } from "@/components/micro-viz";
@@ -249,9 +249,6 @@ export function OverviewPage() {
   const tableTab: OverviewTab =
     rawTab === "daily" ? "daily" : rawTab === "sites" && !siteId ? "sites" : "orders";
 
-  const [activeOrderId, setActiveOrderId] = useDetailSelection();
-  const lastOrderRef = useRef<{ siteId: string | null; order: AdminOrderSummary } | null>(null);
-
   const updateParam = (key: string, val: string, defaultVal: string) => {
     setSearchParams(
       (prev) => {
@@ -267,10 +264,6 @@ export function OverviewPage() {
   const handleRangeChange = (next: unknown) => {
     if (isRange(next)) updateParam("range", next, "30");
   };
-
-  useEffect(() => {
-    lastOrderRef.current = null;
-  }, [siteId]);
 
   const rangeNum = Number(range) as 7 | 30 | 90;
   const chartParam = isChartType(rawChart) ? rawChart : rawChart === "LINE" ? "AREA" : null;
@@ -354,18 +347,11 @@ export function OverviewPage() {
   const periodPath = (path: "/orders" | "/notifications", filters: Record<string, string> = {}) =>
     `${scopedPath(path, siteId)}?${new URLSearchParams({ ...filters, from, to })}`;
   const orderSite = (row: AdminOrderSummary) => row.site_name ?? siteName(row.api_client_id);
-
-  const activeOrderIndex = activeOrderId
-    ? recentOrders.findIndex((o) => o.order_id === activeOrderId)
-    : -1;
-  const matchedOrder = activeOrderIndex >= 0 ? (recentOrders[activeOrderIndex] ?? null) : null;
-  if (matchedOrder) lastOrderRef.current = { siteId, order: matchedOrder };
-  const cachedOrder = lastOrderRef.current?.siteId === siteId ? lastOrderRef.current.order : null;
-  const activeOrder = matchedOrder ?? (cachedOrder?.order_id === activeOrderId ? cachedOrder : null);
-  const stepOrder = (delta: -1 | 1) => {
-    const next = recentOrders[activeOrderIndex + delta];
-    if (activeOrderIndex >= 0 && next) setActiveOrderId(next.order_id);
-  };
+  const orderSheet = useListDetailSheet({
+    rows: recentOrders,
+    getKey: (order) => order.order_id,
+    resetOn: siteId,
+  });
 
   const activeMetric = METRIC_ITEMS.find((item) => item.value === metric) ?? METRIC_ITEMS[0]!;
   const metricHeadline = `${activeMetric.headline}${isCumulative ? "累计" : "趋势"}`;
@@ -808,14 +794,14 @@ export function OverviewPage() {
                       const st = orderPrimaryStatus(row.payment.status, row.checkout.status);
                       const isLivePending =
                         row.payment.status === "UNPAID" && row.checkout.status === "OPEN";
-                      const isActive = activeOrderId === row.order_id;
+                      const isActive = orderSheet.activeId === row.order_id;
 
                       return (
                         <TableRow
                           key={row.order_id}
                           data-state={isActive ? "selected" : undefined}
                           onClick={(e) => {
-                            if (!isInteractiveTarget(e.target)) setActiveOrderId(row.order_id);
+                            if (!isInteractiveTarget(e.target)) orderSheet.setActive(row.order_id);
                           }}
                           className="h-12 cursor-pointer"
                         >
@@ -825,7 +811,7 @@ export function OverviewPage() {
                               variant="link"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setActiveOrderId(row.order_id);
+                                orderSheet.setActive(row.order_id);
                               }}
                               className="h-auto max-w-full justify-start p-0 text-left font-medium text-foreground"
                             >
@@ -870,7 +856,7 @@ export function OverviewPage() {
                     <Button
                       type="button"
                       variant="ghost"
-                      onClick={() => setActiveOrderId(row.order_id)}
+                      onClick={() => orderSheet.setActive(row.order_id)}
                       className="flex h-auto w-full flex-col items-stretch rounded-none border-0 px-3 py-3 text-left whitespace-normal hover:bg-muted/45 focus-visible:ring-2 focus-visible:ring-inset"
                     >
                       <MobileOrderSummary order={row} site={siteId ? undefined : orderSite(row)} />
@@ -1133,30 +1119,19 @@ export function OverviewPage() {
 
       {/* Quick Order Detail Sheet */}
       <DetailSheet
-        open={activeOrderId !== null}
-        onOpenChange={(open) => !open && setActiveOrderId(null)}
-        title={activeOrder?.product_name ?? shortId(activeOrderId)}
-        description={activeOrder?.merchant_order_no}
-        position={
-          activeOrderIndex >= 0
-            ? { current: activeOrderIndex + 1, total: recentOrders.length }
-            : null
-        }
+        {...orderSheet.sheetProps}
+        title={orderSheet.activeRow?.product_name ?? shortId(orderSheet.activeId)}
+        description={orderSheet.activeRow?.merchant_order_no}
         fullPageTo={
-          activeOrderId
-            ? scopedPath(`/orders/${encodeURIComponent(activeOrderId)}`, siteId)
+          orderSheet.activeId
+            ? scopedPath(`/orders/${encodeURIComponent(orderSheet.activeId)}`, siteId)
             : undefined
         }
-        scrollResetKey={activeOrderId}
-        hasPrev={activeOrderIndex > 0}
-        hasNext={activeOrderIndex >= 0 && activeOrderIndex < recentOrders.length - 1}
-        onPrev={() => stepOrder(-1)}
-        onNext={() => stepOrder(1)}
       >
-        {activeOrderId && (
+        {orderSheet.activeId && (
           <OrderDetailView
-            key={`${siteId ?? ""}:${activeOrderId}`}
-            orderId={activeOrderId}
+            key={`${siteId ?? ""}:${orderSheet.activeId}`}
+            orderId={orderSheet.activeId}
             siteId={siteId}
             mode="sheet"
           />
