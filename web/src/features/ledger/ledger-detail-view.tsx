@@ -124,7 +124,7 @@ function LedgerRecord({
   const firstSettledMatch = entry.matches.find((m) => m.status === "SETTLED") ?? entry.matches[0];
 
   const actionControls = (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       {source && canManualLink && <LinkOrder ledger={source} />}
       {firstSettledMatch && (
         <Button

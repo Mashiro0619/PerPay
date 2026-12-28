@@ -102,6 +102,29 @@ test("old links stay disabled and disputed orders never offer a payment action",
   }
 });
 
+test("detail titles and actions fit beside the sidebar at double text size", async ({ page, manifest }, info) => {
+  await login(page, manifest);
+  for (const [key, action] of [
+    ["notificationHttp", "关联订单"],
+    ["ledgerAssociated", "查看关联订单"],
+    ["orderLong", "人工确认收款"],
+  ] as const) {
+    const url = manifest.origin + "/admin" + manifest.details[key];
+    await showEditableControls(page, url);
+    await page.goto(url);
+    const header = page.locator("#main-content header");
+    const title = header.locator("h1");
+    await expect(title).toBeVisible();
+    await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+    for (const width of [1280, 768, 900]) {
+      await page.setViewportSize({ width, height: 930 });
+      await expect(title).toBeVisible();
+      await expect(header.getByRole("button", { name: action, exact: true })).toBeVisible();
+      await checkLabels(header.locator('[data-slot="button"]:visible'), info, `${key}-${width}`);
+    }
+  }
+});
+
 test("order details and recent orders reflow at double text size", async ({ page, manifest }, info) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await login(page, manifest);

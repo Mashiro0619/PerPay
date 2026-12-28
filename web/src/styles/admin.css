@@ -191,7 +191,7 @@ html:has([data-admin-auth], [data-checkout-studio]) {
 
 /* ── CSP-safe CSS variables & bottom bar coordination ────────────────────── */
 :root {
-  --admin-sidebar-width: calc(var(--spacing) * 64);
+  --admin-sidebar-width: min(50vw, calc(var(--spacing) * 64));
   --admin-sidebar-icon-width: 3rem;
   --admin-mobile-nav-height: 0px;
   --admin-sidebar-offset: 0px;

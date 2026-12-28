@@ -400,7 +400,7 @@ function OrderPane({
     canManualSettle && !demoReadOnly && isLivePending;
 
   const actionControls = (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       {canManualSettle && !demoReadOnly && (
         <Button
           variant={highlightManualSettle ? "default" : "secondary"}

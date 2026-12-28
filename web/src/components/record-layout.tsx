@@ -127,10 +127,7 @@ export function RecordLayout({
     <div className="flex flex-col gap-6">
       <header className="flex flex-col gap-3 border-b border-border/75 pb-5">
         <BackLink {...view} />
-        <div className={order
-          ? "flex flex-col gap-4 md:@min-[24rem]/main:flex-row md:@min-[24rem]/main:items-end md:@min-[24rem]/main:justify-between"
-          : "flex flex-col gap-4 md:flex-row md:items-end md:justify-between"}
-        >
+        <div className="flex flex-col gap-4 md:@min-[24rem]/main:flex-row md:@min-[24rem]/main:items-end md:@min-[24rem]/main:justify-between">
           <div className="flex min-w-0 flex-col gap-1.5">
             <p className={notification
               ? "flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
