@@ -1,5 +1,6 @@
 import { assertSiteOrder } from "../sites/admin-scope.ts";
 import { z } from "zod";
+import { withinCodePointLimit } from "../shared/text.ts";
 import type { AppDatabase } from "./database.ts";
 import { AdminOperationError, adminFingerprint, adminOperationIdSchema, adminOperationTime,
   recordAdminOperation, replayAdminOperation, type AdminOperationContext } from "./admin-operation-store.ts";
@@ -9,7 +10,7 @@ export const refundMarkRequestSchema = z.object({
   version: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER - 1),
   marked: z.boolean(),
   note: z.string().refine((s) => s.isWellFormed(), "must contain Unicode scalar values")
-    .refine((s) => Array.from(s).length <= 500, "must contain at most 500 characters")
+    .refine((s) => withinCodePointLimit(s, 500), "must contain at most 500 characters")
     .refine((s) => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(s), "must not contain non-whitespace control characters").trim().optional(),
 }).strict();
 export const reviewedRefundMarkRequestSchema = refundMarkRequestSchema.extend({

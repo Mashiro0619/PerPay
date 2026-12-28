@@ -4,6 +4,7 @@ import {
 } from "../sites/model.ts";
 import { assertSiteOrder } from "../sites/admin-scope.ts";
 import { amountCandidates, MAX_OFFSET_CENTS, type AmountOffsetMode } from "../shared/amount-allocation.ts";
+import { withinCodePointLimit } from "../shared/text.ts";
 import { findArchivedOrderForRequest, legacyOrderDigests } from "./archived-keys.ts";
 import { insertEpayOrder, readEpayOrder } from "../epay/store.ts";
 import type { EpayOrderCreation } from "../epay/order.ts";
@@ -102,7 +103,7 @@ export const adminCloseOrderRequestSchema = z
       .string()
       .refine((s) => s.isWellFormed(), "理由须包含有效 Unicode 字符")
       .transform((s) => s.trim())
-      .refine((s) => Array.from(s).length <= 500, "操作理由最多 500 个字符")
+      .refine((s) => withinCodePointLimit(s, 500), "操作理由最多 500 个字符")
       .refine(
         (s) => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(s),
         "操作理由不能包含控制字符",

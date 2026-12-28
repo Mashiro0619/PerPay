@@ -43,6 +43,10 @@ describe("query normalization and keyset contracts", () => {
     assert.equal(normalizeKeyword("  中文😀%_  "), "中文😀%_");
     assert.equal(Array.from(normalizeKeyword("😀".repeat(100))).length, 100);
     assert.throws(() => normalizeKeyword("😀".repeat(101)));
+    const mixed = "文".repeat(99) + "😀";
+    assert.equal(normalizeKeyword(mixed), mixed);
+    assert.throws(() => normalizeKeyword(mixed + "文"));
+    assert.throws(() => normalizeKeyword("😀".repeat(99) + "\ud800"));
     assert.throws(() => normalizeKeyword("x\0y"));
     for (const query of [
       "q=a&q=b",

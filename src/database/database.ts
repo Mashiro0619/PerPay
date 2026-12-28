@@ -3,6 +3,7 @@ import { HealthProbeCache } from "../infrastructure/health-probe-cache.ts";
 import { prepareWebhookBodyV2 } from "../orders/native.ts";
 import { webhookBodyFingerprint } from "../notifications/model.ts";
 import { inspectAdminAccess } from "../settings/admin-access.ts";
+import { withinCodePointLimit } from "../shared/text.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -2463,7 +2464,7 @@ function countOrderCryptographicDomainViolations(connection: DatabaseSync, mode:
     if (
       row.product_name === null ||
       row.product_name.trim() === "" ||
-      Array.from(row.product_name).length > MAX_ORDER_PRODUCT_NAME_CHARACTERS ||
+      !withinCodePointLimit(row.product_name, MAX_ORDER_PRODUCT_NAME_CHARACTERS) ||
       Buffer.byteLength(row.product_name, "utf8") > MAX_ORDER_PRODUCT_NAME_BYTES ||
       (row.note !== null && row.note !== row.note.trim()) ||
       row.note_fingerprint === null ||
