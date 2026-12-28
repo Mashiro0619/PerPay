@@ -10,7 +10,7 @@ import { insertEpayOrder, readEpayOrder } from "../epay/store.ts";
 import type { EpayOrderCreation } from "../epay/order.ts";
 import { assertSiteCanCreate, SiteError } from "../sites/store.ts";
 import { normalizeListQuery, isDefaultQuery, ORDER_SORT_FIELDS, type ListQuery, type OrderSort } from "../shared/list-query.ts";
-import { assertChangedOnce, statementFor } from "./statement.ts";
+import { assertChangedOnce, readByKey, statementFor } from "./statement.ts";
 import { listKeyset, listSearch, listCreatedDates } from "./list-query.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -269,24 +269,24 @@ export class OrderStore {
 
     const existingReadOnly = this.#database.read((connection) => {
       const now = this.#peekLogicalNow(connection);
-      const active = readCollectionProfile(connection, "active");
+      const active = readActiveProfile(connection);
       if (active?.profileFingerprint === input.profileFingerprint) {
         return unchanged(active, now, active.profileId);
       }
       if (input.activate !== false) return null;
-      const profile = readCollectionProfile(connection, { fingerprint: input.profileFingerprint });
+      const profile = profileByFingerprint(connection, input.profileFingerprint);
       return profile ? unchanged(profile, now, null) : null;
     });
     if (existingReadOnly) return existingReadOnly;
 
     return this.#database.write((connection) => {
       const now = this.#logicalNow(connection);
-      const active = readCollectionProfile(connection, "active");
+      const active = readActiveProfile(connection);
       if (active?.profileFingerprint === input.profileFingerprint) {
         return unchanged(active, now, active.profileId);
       }
 
-      let profile = readCollectionProfile(connection, { fingerprint: input.profileFingerprint });
+      let profile = profileByFingerprint(connection, input.profileFingerprint);
       let created = false;
       if (!profile) {
         const versionRow = connection
@@ -312,7 +312,7 @@ export class OrderStore {
           );
         assertChangedOnce(inserted.changes, "collection profile insert");
         linkCollectionProfileProvider(connection, profileId, providerAccountKey, now);
-        profile = readCollectionProfile(connection, { id: profileId });
+        profile = profileById(connection, profileId);
         if (!profile) throw new Error("inserted collection profile cannot be read");
         created = true;
       }
@@ -497,8 +497,8 @@ export class OrderStore {
       }
 
       const profiles = input.collectionProfileIds === undefined
-        ? [readCollectionProfile(connection, "active")]
-        : input.collectionProfileIds.map(id => readCollectionProfile(connection, { id }));
+        ? [readActiveProfile(connection)]
+        : input.collectionProfileIds.map(id => profileById(connection, id));
       if (profiles.length === 0 || profiles.some(profile => !profile)) {
         throw new Error("collection profile is not initialized");
       }
@@ -1922,21 +1922,17 @@ const PROFILE_SELECT = `
     FROM collection_profiles AS profile
     LEFT JOIN collection_profile_provider_accounts AS link ON link.profile_id = profile.profile_id`;
 
-function readCollectionProfile(
-  connection: DatabaseSync,
-  lookup: "active" | { id: string } | { fingerprint: string },
-): CollectionProfile | undefined {
-  let row;
-  if (lookup === "active") {
-    row = connection.prepare(`${PROFILE_SELECT}
-      JOIN active_collection_profile AS active ON active.profile_id = profile.profile_id
-      WHERE active.singleton_key = 1`).get();
-  } else if ("id" in lookup) {
-    row = connection.prepare(`${PROFILE_SELECT} WHERE profile.profile_id = ?`).get(lookup.id);
-  } else {
-    row = connection.prepare(`${PROFILE_SELECT} WHERE profile.profile_fingerprint = ?`).get(lookup.fingerprint);
-  }
-  return row ? mapCollectionProfile(row as unknown as CollectionProfileRow) : undefined;
+const profileById = readByKey(`${PROFILE_SELECT} WHERE profile.profile_id = ?`, mapCollectionProfile);
+const profileByFingerprint = readByKey(
+  `${PROFILE_SELECT} WHERE profile.profile_fingerprint = ?`, mapCollectionProfile,
+);
+const activeProfile = statementFor(`${PROFILE_SELECT}
+  JOIN active_collection_profile AS active ON active.profile_id = profile.profile_id
+  WHERE active.singleton_key = 1`);
+
+function readActiveProfile(connection: DatabaseSync) {
+  const row = activeProfile(connection).get();
+  return row ? mapCollectionProfile(row as unknown as CollectionProfileRow) : null;
 }
 
 interface CollectionProfileRow {
