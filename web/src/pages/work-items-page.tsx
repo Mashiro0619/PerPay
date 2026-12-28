@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { beijingDate } from "../../../src/shared/created-dates";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
@@ -198,51 +198,25 @@ function isEditableElement(target: EventTarget | null): boolean {
   );
 }
 
-/** Matches Tailwind v4 `@4xl/main` (`56rem`) honoring OS/browser root font-size scaling. */
-function splitMinPx(): number {
-  if (typeof document === "undefined") return 896;
-  const fs = parseFloat(window.getComputedStyle(document.documentElement).fontSize);
-  return (Number.isFinite(fs) && fs > 0 ? fs : 16) * 56;
-}
-
-function readMainContentWidth(): number | null {
-  if (typeof document === "undefined") return null;
-  const el = document.getElementById("main-content");
-  if (!el) return null;
-  const cs = window.getComputedStyle(el);
-  const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
-  return el.clientWidth - padX;
-}
-
-function useDesktopSplit(): boolean {
-  const [matches, setMatches] = useState(() => {
-    const w = readMainContentWidth();
-    if (w !== null) return w >= splitMinPx();
-    return typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(min-width: 1200px)").matches
-      : true;
-  });
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const el = document.getElementById("main-content");
-    if (el && typeof ResizeObserver !== "undefined") {
-      const update = () => {
-        const w = readMainContentWidth();
-        if (w !== null) setMatches(w >= splitMinPx());
-      };
-      update();
-      const ro = new ResizeObserver(update);
-      ro.observe(el);
-      return () => ro.disconnect();
+// Read the same container query as the layout, including rem and sidebar changes.
+function useQueueLayout() {
+  const toolbar = useRef<HTMLDivElement>(null);
+  const [split, setSplit] = useState(false);
+  useLayoutEffect(() => {
+    const bar = toolbar.current!;
+    const update = () => setSplit(getComputedStyle(bar).getPropertyValue("--queue-layout").trim() === "split");
+    update();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", update);
+      return () => window.removeEventListener("resize", update);
     }
-    if (typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(min-width: 1200px)");
-    const onChange = () => setMatches(mq.matches);
-    onChange();
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
+    const observer = new ResizeObserver(update);
+    observer.observe(bar);
+    const unit = document.getElementById("admin-rem");
+    if (unit) observer.observe(unit);
+    return () => observer.disconnect();
   }, []);
-  return matches;
+  return { toolbar, split };
 }
 
 const WORK_ITEM_PARAM_DEFAULTS = {
@@ -298,7 +272,14 @@ export function WorkItemsPage() {
   const lastMobileIndexRef = useRef(0);
   const prevOwnerRef = useRef(cursorOwner);
 
-  const isDesktopSplit = useDesktopSplit();
+  const { toolbar, split: isDesktopSplit } = useQueueLayout();
+  // Preserve the rail across layout changes, but never across an empty result.
+  const railScroll = useRef(0);
+  const restoreRail = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    node.scrollTop = railScroll.current;
+    return () => { railScroll.current = node.scrollTop; };
+  }, []);
   const queueRailRef = useRef<HTMLDivElement | null>(null);
   const inspectorBodyRef = useRef<HTMLDivElement | null>(null);
   const shouldScrollActiveRef = useRef(false);
@@ -363,15 +344,13 @@ export function WorkItemsPage() {
       row,
       key,
       enabled,
-      checked: enabled && selected.has(key),
       summary: itemSummary(row),
       refText: itemRefText(row),
       scopeLabel: itemScopeCaption(row, siteId, siteName),
       timestamp: preciseDateTime(time),
       timeLabel: compactDateTime(time),
     };
-  }), [rows, visibility, siteId, siteName, demoReadOnly, selected, today]);
-
+  }), [rows, visibility, siteId, siteName, demoReadOnly, today]);
   // Prune selected IDs removed by inline resolution or background refetch (prevents dead batch button).
   useEffect(() => {
     if (isPlaceholder || selected.size === 0) return;
@@ -394,6 +373,7 @@ export function WorkItemsPage() {
   const ready = !isPlaceholder && !query.isPending;
 
   useEffect(() => {
+    if (!resolvedKey) railScroll.current = 0;
     if (!ready || relatedOpen) return;
     if (!resolvedKey) {
       setSplitKey(null);
@@ -454,7 +434,7 @@ export function WorkItemsPage() {
 
   const selectableRows = queue.filter(entry => entry.enabled);
   const canSelect = selectableRows.length > 0;
-  const selectedRows = selectableRows.filter(entry => entry.checked).map(entry => entry.row);
+  const selectedRows = selectableRows.filter(entry => selected.has(entry.key)).map(entry => entry.row);
   const allSelected = canSelect && selectedRows.length === selectableRows.length;
   const someSelected = canSelect && selectedRows.length > 0 && !allSelected;
 
@@ -678,30 +658,215 @@ export function WorkItemsPage() {
   const dirty = (!siteId && siteFilters.length > 0) || q !== "";
   const showSiteFilter = !siteId && (siteOptions.length > 1 || siteFilters.length > 0);
   const mobileMenuCount = (!siteId ? siteFilters.length : 0) + (sortBy !== "priority" ? 1 : 0);
-  function selectionBox({ key, enabled, checked, summary, refText }: (typeof queue)[number]) {
-    return (
-      <Checkbox
-        checked={checked}
-        disabled={busy || isPlaceholder || !enabled}
-        onCheckedChange={() => enabled && toggleOne(key)}
-        aria-label={`选择 ${summary.title} ${refText}`}
-      />
-    );
-  }
-
   const pagination = cursorPagination(paging, nextCursor, query.isFetching, () => {
     setSelected(new Set());
-    setSplitKey(null);
+    if (isDesktopSplit || !rows.length) setSplitKey(null);
   });
-  const mobilePaging = cursorPagination(paging, nextCursor, query.isFetching, () => setSelected(new Set()));
   const { hasPrev, hasNext } = pagination;
   const ignoring = visibility === "ACTIVE";
   const ActionIcon = busy ? Spinner : ignoring ? EyeOffIcon : EyeIcon;
 
+  const pageControls = (hasPrev || hasNext) && (
+    <div className={cn(
+      "flex items-center justify-between text-xs text-muted-foreground",
+      isDesktopSplit ? "border-t border-border/70 px-3 py-2" : "px-1 pt-1",
+    )}>
+      <span className="tabular-nums">第 {paging.pageIndex} 页</span>
+      <div className={isDesktopSplit ? "flex items-center gap-1" : "flex items-center gap-1.5"}>
+        <Button
+          type="button"
+          variant={isDesktopSplit ? "ghost" : "outline"}
+          size={isDesktopSplit ? "icon-xs" : "sm"}
+          aria-label={isDesktopSplit ? "上一页" : undefined}
+          disabled={!hasPrev || query.isFetching}
+          onClick={pagination.onPrev}
+        >
+          <ChevronLeftIcon data-icon={isDesktopSplit ? undefined : "inline-start"} aria-hidden="true" />
+          {!isDesktopSplit && "上一页"}
+        </Button>
+        <Button
+          type="button"
+          variant={isDesktopSplit ? "ghost" : "outline"}
+          size={isDesktopSplit ? "icon-xs" : "sm"}
+          aria-label={isDesktopSplit ? "下一页" : undefined}
+          disabled={!hasNext || query.isFetching}
+          onClick={pagination.onNext}
+        >
+          {!isDesktopSplit && "下一页"}
+          <ChevronRightIcon data-icon={isDesktopSplit ? undefined : "inline-end"} aria-hidden="true" />
+        </Button>
+      </div>
+    </div>
+  );
+
+  const pageSelection = (
+    <Checkbox
+      checked={allSelected}
+      indeterminate={someSelected}
+      disabled={busy || query.isPending || isPlaceholder || !rows.length}
+      onCheckedChange={toggleAll}
+      aria-label="全选当前页"
+    />
+  );
+
+  function restoreButton(entry: (typeof queue)[number]) {
+    const Icon = busyKey === entry.key ? Spinner : EyeIcon;
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        disabled={busy || isPlaceholder}
+        onClick={() => void handleRestore(entry.row)}
+      >
+        <Icon data-icon="inline-start" aria-hidden="true" />
+        恢复提醒
+      </Button>
+    );
+  }
+
+  function renderQueue() {
+    if (query.isPending) {
+      return Array.from({ length: isDesktopSplit ? 7 : 4 }, (_, index) => (
+        <div key={index} className={cn("flex flex-col gap-2", isDesktopSplit ? "px-3.5 py-3" : "p-3")}>
+          <Skeleton className={isDesktopSplit ? "h-4 w-40" : "h-4 w-36"} />
+          <Skeleton className={isDesktopSplit ? "h-3 w-52" : "h-3.5 w-48"} />
+        </div>
+      ));
+    }
+    return queue.map((entry, index) => {
+      const { row, key, summary, refText, scopeLabel, enabled, timestamp, timeLabel } = entry;
+      const checked = enabled && selected.has(key);
+      const current = isDesktopSplit && resolvedKey === key;
+      const amount = row.order_summary?.payable_amount_cents;
+      const title = (
+        <span className={isDesktopSplit
+          ? "inline-flex min-w-0 items-center gap-1.5 text-sm font-medium text-foreground"
+          : "col-start-1 row-start-1 flex min-w-0 grow basis-[7rem] items-center gap-1.5 text-sm font-medium text-foreground"
+        }>
+          <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT_CLS[summary.tone])} />
+          <span className={isDesktopSplit ? "truncate" : "wrap-anywhere"}>{summary.title}</span>
+        </span>
+      );
+      const caption = [summary.diag, scopeLabel].filter(Boolean).join(" · ");
+      const content = (
+        <>
+          {canSelect && (
+            <div className={isDesktopSplit
+              ? "flex shrink-0 items-start pt-2.5 pr-2 pl-3"
+              : "flex w-9 shrink-0 items-start justify-center pt-3.5"
+            }>
+              <Checkbox
+                checked={checked}
+                disabled={busy || isPlaceholder || !enabled}
+                onCheckedChange={() => enabled && toggleOne(key)}
+                aria-label={`选择 ${summary.title} ${refText}`}
+              />
+            </div>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={isPlaceholder}
+            aria-current={current ? "true" : undefined}
+            onClick={() => {
+              if (isPlaceholder) return;
+              cancelPendingSearch();
+              if (isDesktopSplit) {
+                lastSplitIndexRef.current = index;
+                setSplitKey(key);
+              } else stepMobile(index);
+            }}
+            className={cn(
+              isDesktopSplit
+                ? "flex h-auto min-w-0 flex-1 flex-col items-stretch justify-start gap-0.5 rounded-none border-0 py-2.5 pr-3 text-left font-normal whitespace-normal hover:bg-transparent focus-visible:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                : "grid h-auto min-w-0 flex-1 grid-cols-1 items-center gap-x-2 gap-y-1 rounded-none border-0 py-3 pr-3 text-left text-xs font-normal whitespace-normal text-muted-foreground tabular-nums hover:bg-muted/35 active:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @min-[36rem]/main:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_auto] @min-[36rem]/main:gap-x-5",
+              canSelect ? "pl-0" : "pl-3",
+            )}
+          >
+            {isDesktopSplit ? (
+              <>
+                <span className="flex items-center justify-between gap-2">
+                  {title}
+                  {amount != null ? (
+                    <span className="shrink-0 text-xs font-semibold text-foreground tabular-nums">
+                      应付 {money(amount)}
+                    </span>
+                  ) : row.ended ? (
+                    <Badge variant="outline" className="h-4 px-1 text-[10px]">已结束</Badge>
+                  ) : null}
+                </span>
+                <span className="flex items-center justify-between gap-2 pl-3 text-xs text-muted-foreground tabular-nums">
+                  <CompactId value={refText} className="text-[11.5px]" />
+                  <span title={timestamp} className="shrink-0 text-[11px]">{timeLabel}</span>
+                </span>
+                {caption && <span className="truncate pl-3 text-[11px] text-muted-foreground">{caption}</span>}
+              </>
+            ) : (
+              <>
+                <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 @min-[36rem]/main:contents">
+                  {title}
+                  {amount != null && (
+                    <span className="col-start-3 row-start-1 ml-auto max-w-full text-right">
+                      应付 <span className="text-sm font-semibold whitespace-nowrap text-foreground">{money(amount)}</span>
+                    </span>
+                  )}
+                </span>
+                <span className="col-span-full row-start-2 flex min-w-0 items-center justify-between gap-2 @min-[36rem]/main:contents">
+                  <CompactId value={refText} className="col-start-1 row-start-2" />
+                  <span
+                    title={timestamp}
+                    className="col-start-3 row-start-2 shrink-0 text-right text-[11px] @min-[36rem]/main:text-xs"
+                  >
+                    {!ignoring && "忽略于 "}{timeLabel}
+                  </span>
+                </span>
+                {(scopeLabel || summary.diag || row.ended) && (
+                  <span className="col-span-full flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @min-[36rem]/main:col-span-1 @min-[36rem]/main:col-start-2 @min-[36rem]/main:row-span-2 @min-[36rem]/main:row-start-1 @min-[36rem]/main:flex-col @min-[36rem]/main:items-start">
+                    {scopeLabel && <span title={scopeLabel} className="max-w-full truncate">{scopeLabel}</span>}
+                    {summary.diag && <span className="wrap-anywhere">{summary.diag}</span>}
+                    {row.ended && <Badge variant="outline" className="text-xs">已结束</Badge>}
+                  </span>
+                )}
+              </>
+            )}
+          </Button>
+        </>
+      );
+
+      if (isDesktopSplit) {
+        return (
+          <div
+            key={key}
+            className={cn(
+              "flex items-stretch border-l-2 border-l-transparent transition-colors",
+              current ? "border-l-foreground bg-card dark:bg-muted/45" : "hover:bg-muted/40",
+            )}
+          >
+            {content}
+          </div>
+        );
+      }
+      return (
+        <div
+          key={key}
+          className={cn("flex flex-col transition-colors", checked && "bg-muted/50", isPlaceholder && "opacity-60")}
+        >
+          <div className="flex items-stretch">{content}</div>
+          {!isPlaceholder && !demoReadOnly && !ignoring && !row.ended && (
+            <div className="flex justify-end border-t border-border/70 px-3.5 py-2">
+              {restoreButton(entry)}
+            </div>
+          )}
+        </div>
+      );
+    });
+  }
+
   return (
     <PageShell width="xl">
       {/* Type pill tabs paired with visibility toggle & ignore-all action */}
-      <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between">
+      <div ref={toolbar} className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between @4xl/main:[--queue-layout:split]">
         <Tabs
           value={effectiveTypeFilter}
           onValueChange={(next) => patchParams({ type: String(next) })}
@@ -994,441 +1159,182 @@ export function WorkItemsPage() {
                 </Button>
               ) : null}
             </div>
-          ) : (
-            <>
-              {/* Linear-style 2-pane split triage workbench (sidebar-aware @4xl/main) */}
-              <div className="relative hidden min-h-[460px] overflow-hidden rounded-lg border bg-card @4xl/main:grid @4xl/main:grid-cols-[336px_minmax(0,1fr)] @5xl/main:grid-cols-[372px_minmax(0,1fr)]">
-                {query.isFetching && !query.isPending && (
-                  <div
-                    aria-hidden="true"
-                    className="admin-progress-line pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]"
-                  />
-                )}
-
-                {/* Left queue rail */}
+          ) : isDesktopSplit ? (
+            <div key="split" className="relative grid min-h-[460px] grid-cols-[336px_minmax(0,1fr)] overflow-hidden rounded-lg border bg-card @5xl/main:grid-cols-[372px_minmax(0,1fr)]">
+              {query.isFetching && !query.isPending && (
                 <div
-                  ref={queueRailRef}
-                  className="flex min-w-0 flex-col border-r border-border/75 bg-muted/15"
-                >
-                  <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 text-xs text-muted-foreground">
-                    {canSelect ? (
-                      <label className="inline-flex cursor-pointer items-center gap-2 select-none">
-                        <Checkbox
-                          checked={allSelected}
-                          indeterminate={someSelected}
-                          disabled={busy || query.isPending || isPlaceholder || rows.length === 0}
-                          onCheckedChange={toggleAll}
-                          aria-label="全选当前页"
-                        />
-                        <span className="tabular-nums">
-                          {selectedRows.length > 0
-                            ? `已选 ${selectedRows.length} 项`
-                            : `当前 ${rows.length} 条`}
-                        </span>
-                      </label>
-                    ) : (
-                      <span className="tabular-nums">当前 {rows.length} 条</span>
-                    )}
-                  </div>
+                  aria-hidden="true"
+                  className="admin-progress-line pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]"
+                />
+              )}
 
-                  <div className="work-items-scroll max-h-[calc(100dvh-16rem)] min-h-[420px] flex-1 divide-y divide-border/70 overflow-y-auto">
-                    {query.isPending
-                      ? Array.from({ length: 7 }).map((_, idx) => (
-                          <div key={`wsk-${idx}`} className="flex flex-col gap-2 px-3.5 py-3">
-                            <Skeleton className="h-4 w-40" />
-                            <Skeleton className="h-3 w-52" />
-                          </div>
-                        ))
-                      : queue.map((entry, idx) => {
-                          const { row, key, summary, refText, scopeLabel } = entry;
-                          const isCurrent = resolvedKey === key;
-                          const secondaryLeft = [summary.diag, scopeLabel]
-                            .filter(Boolean)
-                            .join(" · ");
-
-                          return (
-                            <div
-                              key={key}
-                              className={cn(
-                                "flex items-stretch border-l-2 border-l-transparent transition-colors",
-                                isCurrent
-                                  ? "border-l-foreground bg-card dark:bg-muted/45"
-                                  : "hover:bg-muted/40",
-                              )}
-                            >
-                              {canSelect && (
-                                <div className="flex shrink-0 items-start pt-2.5 pr-2 pl-3">
-                                  {selectionBox(entry)}
-                                </div>
-                              )}
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                disabled={isPlaceholder}
-                                aria-current={isCurrent ? "true" : undefined}
-                                onClick={() => {
-                                  if (isPlaceholder) return;
-                                  cancelPendingSearch();
-                                  lastSplitIndexRef.current = idx;
-                                  setSplitKey(key);
-                                }}
-                                className={cn(
-                                  "flex h-auto min-w-0 flex-1 flex-col items-stretch justify-start gap-0.5 rounded-none border-0 py-2.5 pr-3 text-left font-normal whitespace-normal hover:bg-transparent focus-visible:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                                  canSelect ? "pl-0" : "pl-3",
-                                )}
-                              >
-                                <span className="flex items-center justify-between gap-2">
-                                  <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-medium text-foreground">
-                                    <span
-                                      aria-hidden="true"
-                                      className={cn(
-                                        "size-1.5 shrink-0 rounded-full",
-                                        TONE_DOT_CLS[summary.tone],
-                                      )}
-                                    />
-                                    <span className="truncate">{summary.title}</span>
-                                  </span>
-                                  {row.order_summary ? (
-                                    <span className="shrink-0 text-xs font-semibold text-foreground tabular-nums">
-                                      应付 {money(row.order_summary.payable_amount_cents)}
-                                    </span>
-                                  ) : row.ended ? (
-                                    <Badge variant="outline" className="h-4 px-1 text-[10px]">
-                                      已结束
-                                    </Badge>
-                                  ) : null}
-                                </span>
-                                <span className="flex items-center justify-between gap-2 pl-3 text-xs text-muted-foreground tabular-nums">
-                                  <CompactId value={refText} className="text-[11.5px]" />
-                                  <span title={entry.timestamp} className="shrink-0 text-[11px]">
-                                    {entry.timeLabel}
-                                  </span>
-                                </span>
-                                {secondaryLeft && (
-                                  <span className="truncate pl-3 text-[11px] text-muted-foreground">
-                                    {secondaryLeft}
-                                  </span>
-                                )}
-                              </Button>
-                            </div>
-                          );
-                        })}
-                  </div>
-
-                  {(hasPrev || hasNext) && (
-                    <div className="flex items-center justify-between border-t border-border/70 px-3 py-2 text-xs text-muted-foreground">
-                      <span className="tabular-nums">第 {paging.pageIndex} 页</span>
-                      <div className="flex items-center gap-1">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label="上一页"
-                          disabled={!hasPrev || query.isFetching}
-                          onClick={pagination.onPrev}
-                        >
-                          <ChevronLeftIcon aria-hidden="true" />
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label="下一页"
-                          disabled={!hasNext || query.isFetching}
-                          onClick={pagination.onNext}
-                        >
-                          <ChevronRightIcon aria-hidden="true" />
-                        </Button>
-                      </div>
-                    </div>
+              {/* Left queue rail */}
+              <div
+                ref={queueRailRef}
+                className="flex min-w-0 flex-col border-r border-border/75 bg-muted/15"
+              >
+                <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 text-xs text-muted-foreground">
+                  {canSelect ? (
+                    <label className="inline-flex cursor-pointer items-center gap-2 select-none">
+                      {pageSelection}
+                      <span className="tabular-nums">
+                        {selectedRows.length > 0
+                          ? `已选 ${selectedRows.length} 项`
+                          : `当前 ${rows.length} 条`}
+                      </span>
+                    </label>
+                  ) : (
+                    <span className="tabular-nums">当前 {rows.length} 条</span>
                   )}
                 </div>
 
-                {/* Right live inspector pane (`@container` enables side-by-side Order ⇄ Ledger cards!) */}
-                <div className="@container flex min-w-0 flex-col bg-card">
-                  {split ? (
-                    <>
-                      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <StatusPill
-                            label={WORK_ITEM_TYPE_LABEL[split.row.type] ?? split.row.type}
-                            tone={split.summary.tone}
-                            size="xs"
-                          />
-                          <CompactId value={split.refText} className="text-xs text-muted-foreground" />
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          {activeIndex >= 0 && (
-                            <span className="mr-1 text-xs text-muted-foreground tabular-nums">
-                              {activeIndex + 1} / {rows.length}
-                            </span>
-                          )}
-                          {[
-                            { label: "上一条", key: "K", Icon: ChevronUpIcon, index: activeIndex - 1 },
-                            { label: "下一条", key: "J", Icon: ChevronDownIcon, index: activeIndex + 1 },
-                          ].map(({ label, key, Icon, index }) => (
-                            <Tooltip key={key}>
-                              <TooltipTrigger
-                                render={
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    aria-label={label}
-                                    disabled={isPlaceholder || !rows[index]}
-                                    onClick={() => stepSplit(index)}
-                                  />
-                                }
-                              >
-                                <Icon aria-hidden="true" />
-                              </TooltipTrigger>
-                              <TooltipContent className="inline-flex items-center gap-1.5">
-                                <span>{label}</span>
-                                <Kbd>{key}</Kbd>
-                              </TooltipContent>
-                            </Tooltip>
-                          ))}
-                          {!demoReadOnly && visibility === "ACTIVE" && !split.row.ended && (
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="xs"
-                                    disabled={busy || isPlaceholder}
-                                    onClick={() => void handleIgnore(split.row)}
-                                    className="text-muted-foreground hover:text-foreground"
-                                  />
-                                }
-                              >
-                                {busyKey === split.key ? (
-                                  <Spinner data-icon="inline-start" aria-hidden="true" />
-                                ) : (
-                                  <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
-                                )}
-                                忽略提醒
-                              </TooltipTrigger>
-                              <TooltipContent className="inline-flex items-center gap-1.5">
-                                <span>忽略提醒并切下一条</span>
-                                <Kbd>I</Kbd>
-                              </TooltipContent>
-                            </Tooltip>
-                          )}
-                          {!demoReadOnly && visibility === "IGNORED" && !split.row.ended && (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="xs"
-                              disabled={busy || isPlaceholder}
-                              onClick={() => void handleRestore(split.row)}
+                <div ref={restoreRail} className="work-items-scroll max-h-[calc(100dvh-16rem)] min-h-[420px] flex-1 divide-y divide-border/70 overflow-y-auto">
+                  {renderQueue()}
+                </div>
+                {pageControls}
+              </div>
+
+              {/* Right live inspector pane (`@container` enables side-by-side Order ⇄ Ledger cards!) */}
+              <div className="@container flex min-w-0 flex-col bg-card">
+                {split ? (
+                  <>
+                    <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <StatusPill
+                          label={WORK_ITEM_TYPE_LABEL[split.row.type] ?? split.row.type}
+                          tone={split.summary.tone}
+                          size="xs"
+                        />
+                        <CompactId value={split.refText} className="text-xs text-muted-foreground" />
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {activeIndex >= 0 && (
+                          <span className="mr-1 text-xs text-muted-foreground tabular-nums">
+                            {activeIndex + 1} / {rows.length}
+                          </span>
+                        )}
+                        {[
+                          { label: "上一条", key: "K", Icon: ChevronUpIcon, index: activeIndex - 1 },
+                          { label: "下一条", key: "J", Icon: ChevronDownIcon, index: activeIndex + 1 },
+                        ].map(({ label, key, Icon, index }) => (
+                          <Tooltip key={key}>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label={label}
+                                  disabled={isPlaceholder || !rows[index]}
+                                  onClick={() => stepSplit(index)}
+                                />
+                              }
+                            >
+                              <Icon aria-hidden="true" />
+                            </TooltipTrigger>
+                            <TooltipContent className="inline-flex items-center gap-1.5">
+                              <span>{label}</span>
+                              <Kbd>{key}</Kbd>
+                            </TooltipContent>
+                          </Tooltip>
+                        ))}
+                        {!demoReadOnly && visibility === "ACTIVE" && !split.row.ended && (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="xs"
+                                  disabled={busy || isPlaceholder}
+                                  onClick={() => void handleIgnore(split.row)}
+                                  className="text-muted-foreground hover:text-foreground"
+                                />
+                              }
                             >
                               {busyKey === split.key ? (
                                 <Spinner data-icon="inline-start" aria-hidden="true" />
                               ) : (
-                                <EyeIcon data-icon="inline-start" aria-hidden="true" />
+                                <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
                               )}
-                              恢复提醒
-                            </Button>
-                          )}
-                          {!isPlaceholder && (
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <Button
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    aria-label="在独立页面打开"
-                                    className="text-muted-foreground hover:text-foreground"
-                                    render={
-                                      <Link
-                                        to={workItemDetailPath(split.row, siteId)}
-                                        state={{ from: "work-items" }}
-                                      />
-                                    }
-                                    nativeButton={false}
-                                  />
-                                }
-                              >
-                                <ArrowUpRightIcon aria-hidden="true" />
-                              </TooltipTrigger>
-                              <TooltipContent className="inline-flex items-center gap-1.5">
-                                <span>在独立页面打开</span>
-                                <Kbd>O</Kbd>
-                              </TooltipContent>
-                            </Tooltip>
-                          )}
-                        </div>
-                      </div>
-                      <div
-                        ref={inspectorBodyRef}
-                        className="work-items-scroll max-h-[calc(100dvh-16rem)] flex-1 overflow-y-auto p-5"
-                      >
-                        {isPlaceholder ? (
-                          <div className="flex flex-1 items-center justify-center py-12 text-muted-foreground">
-                            <Spinner aria-hidden="true" />
-                          </div>
-                        ) : (
-                          <DetailLinks.Provider value={{ root: detailPath, depth: 0 }}>
-                            {renderDetailContent(split.row)}
-                          </DetailLinks.Provider>
+                              忽略提醒
+                            </TooltipTrigger>
+                            <TooltipContent className="inline-flex items-center gap-1.5">
+                              <span>忽略提醒并切下一条</span>
+                              <Kbd>I</Kbd>
+                            </TooltipContent>
+                          </Tooltip>
+                        )}
+                        {!demoReadOnly && !ignoring && !split.row.ended && restoreButton(split)}
+                        {!isPlaceholder && (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label="在独立页面打开"
+                                  className="text-muted-foreground hover:text-foreground"
+                                  render={
+                                    <Link
+                                      to={workItemDetailPath(split.row, siteId)}
+                                      state={{ from: "work-items" }}
+                                    />
+                                  }
+                                  nativeButton={false}
+                                />
+                              }
+                            >
+                              <ArrowUpRightIcon aria-hidden="true" />
+                            </TooltipTrigger>
+                            <TooltipContent className="inline-flex items-center gap-1.5">
+                              <span>在独立页面打开</span>
+                              <Kbd>O</Kbd>
+                            </TooltipContent>
+                          </Tooltip>
                         )}
                       </div>
-                    </>
-                  ) : (
-                    <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-muted-foreground">
-                      {(query.isPending || isPlaceholder) && <Spinner aria-hidden="true" />}
                     </div>
+                    <div
+                      ref={inspectorBodyRef}
+                      className="work-items-scroll max-h-[calc(100dvh-16rem)] flex-1 overflow-y-auto p-5"
+                    >
+                      {isPlaceholder ? (
+                        <div className="flex flex-1 items-center justify-center py-12 text-muted-foreground">
+                          <Spinner aria-hidden="true" />
+                        </div>
+                      ) : (
+                        <DetailLinks.Provider value={{ root: detailPath, depth: 0 }}>
+                          {renderDetailContent(split.row)}
+                        </DetailLinks.Provider>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-muted-foreground">
+                    {(query.isPending || isPlaceholder) && <Spinner aria-hidden="true" />}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div key="stack" className="flex flex-col divide-y overflow-hidden rounded-lg border bg-card">
+              {!query.isPending && canSelect && rows.length > 0 && (
+                <div className="flex items-center justify-between gap-2 bg-muted/30 px-2.5 text-xs text-muted-foreground">
+                  <label className="inline-flex cursor-pointer items-center gap-2 py-2 select-none">
+                    {pageSelection}
+                    <span className="tabular-nums">全选当前页（{selectableRows.length}）</span>
+                  </label>
+                  {selectedRows.length > 0 && (
+                    <span className="font-medium text-foreground tabular-nums">
+                      已选 {selectedRows.length} 项
+                    </span>
                   )}
                 </div>
-              </div>
-
-              {/* Mobile & narrower tablet card stack (< @4xl/main) */}
-              <div className="flex flex-col divide-y overflow-hidden rounded-lg border bg-card @4xl/main:hidden">
-                {!query.isPending && canSelect && rows.length > 0 && (
-                  <div className="flex items-center justify-between gap-2 bg-muted/30 px-2.5 text-xs text-muted-foreground">
-                    <label className="inline-flex cursor-pointer items-center gap-2 py-2 select-none">
-                      <Checkbox
-                        checked={allSelected}
-                        indeterminate={someSelected}
-                        disabled={busy || isPlaceholder}
-                        onCheckedChange={toggleAll}
-                        aria-label="全选当前页"
-                      />
-                      <span className="tabular-nums">全选当前页（{selectableRows.length}）</span>
-                    </label>
-                    {selectedRows.length > 0 && (
-                      <span className="font-medium text-foreground tabular-nums">
-                        已选 {selectedRows.length} 项
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {query.isPending
-                  ? Array.from({ length: 4 }).map((_, idx) => (
-                      <div
-                        key={`mwsk-${idx}`}
-                        className="flex flex-col gap-2 p-3"
-                      >
-                        <Skeleton className="h-4 w-36" />
-                        <Skeleton className="h-3.5 w-48" />
-                      </div>
-                    ))
-                  : queue.map((entry, idx) => {
-                      const { row, key, summary: s, refText, scopeLabel, checked } = entry;
-                      const amountCents = row.order_summary?.payable_amount_cents ?? null;
-                      const canRestoreRow =
-                        !isPlaceholder && !demoReadOnly && visibility === "IGNORED" && !row.ended;
-                      return (
-                        <div
-                          key={key}
-                          className={cn(
-                            "flex flex-col transition-colors",
-                            checked && "bg-muted/50",
-                            isPlaceholder && "opacity-60",
-                          )}
-                        >
-                          <div className="flex items-stretch">
-                            {canSelect && (
-                              <div className="flex w-9 shrink-0 items-start justify-center pt-3.5">
-                              {selectionBox(entry)}
-                              </div>
-                            )}
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              disabled={isPlaceholder}
-                              onClick={() => {
-                                if (isPlaceholder) return;
-                                cancelPendingSearch();
-                                stepMobile(idx);
-                              }}
-                              className={cn(
-                                "grid h-auto min-w-0 flex-1 grid-cols-1 items-center gap-x-2 gap-y-1 rounded-none border-0 py-3 pr-3 text-left text-xs font-normal whitespace-normal text-muted-foreground tabular-nums hover:bg-muted/35 active:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @min-[36rem]/main:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_auto] @min-[36rem]/main:gap-x-5",
-                                canSelect ? "pl-0" : "pl-3",
-                              )}
-                            >
-                              <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 @min-[36rem]/main:contents">
-                                <span className="col-start-1 row-start-1 flex min-w-0 grow basis-[7rem] items-center gap-1.5 text-sm font-medium text-foreground">
-                                  <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT_CLS[s.tone])} />
-                                  <span className="wrap-anywhere">{s.title}</span>
-                                </span>
-                                {amountCents !== null && (
-                                  <span className="col-start-3 row-start-1 ml-auto max-w-full text-right">
-                                    应付 <span className="text-sm font-semibold whitespace-nowrap text-foreground">{money(amountCents)}</span>
-                                  </span>
-                                )}
-                              </span>
-                              <span className="col-span-full row-start-2 flex min-w-0 items-center justify-between gap-2 @min-[36rem]/main:contents">
-                                <CompactId value={refText} className="col-start-1 row-start-2" />
-                                <span
-                                  title={entry.timestamp}
-                                  className="col-start-3 row-start-2 shrink-0 text-right text-[11px] @min-[36rem]/main:text-xs"
-                                >
-                                  {visibility === "IGNORED" && "忽略于 "}{entry.timeLabel}
-                                </span>
-                              </span>
-                              {(scopeLabel || s.diag || row.ended) && (
-                                <span className="col-span-full flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @min-[36rem]/main:col-span-1 @min-[36rem]/main:col-start-2 @min-[36rem]/main:row-span-2 @min-[36rem]/main:row-start-1 @min-[36rem]/main:flex-col @min-[36rem]/main:items-start">
-                                  {scopeLabel && <span title={scopeLabel} className="max-w-full truncate">{scopeLabel}</span>}
-                                  {s.diag && <span className="wrap-anywhere">{s.diag}</span>}
-                                  {row.ended && <Badge variant="outline" className="text-xs">已结束</Badge>}
-                                </span>
-                              )}
-                            </Button>
-                          </div>
-                          {canRestoreRow && (
-                            <div className="flex justify-end border-t border-border/70 px-3.5 py-2">
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="xs"
-                                disabled={busy}
-                                onClick={() => void handleRestore(row)}
-                              >
-                                {busyKey === key ? (
-                                  <Spinner data-icon="inline-start" aria-hidden="true" />
-                                ) : (
-                                  <EyeIcon data-icon="inline-start" aria-hidden="true" />
-                                )}
-                                恢复提醒
-                              </Button>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-
-                {(hasPrev || hasNext) && (
-                  <div className="flex items-center justify-between px-1 pt-1 text-xs text-muted-foreground">
-                    <span className="tabular-nums">第 {paging.pageIndex} 页</span>
-                    <div className="flex items-center gap-1.5">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={!hasPrev || query.isFetching}
-                        onClick={mobilePaging.onPrev}
-                      >
-                        <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
-                        上一页
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={!hasNext || query.isFetching}
-                        onClick={mobilePaging.onNext}
-                      >
-                        下一页
-                        <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
-                      </Button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </>
+              )}
+              {renderQueue()}
+              {pageControls}
+            </div>
           )}
         </>
       )}
