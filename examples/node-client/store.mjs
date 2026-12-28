@@ -65,8 +65,7 @@ function readOrder(row) {
 }
 
 export class DemoStore {
-  #byNumber;
-  #recent;
+  #statements = new Map();
 
   constructor(filename, origin, siteId, protocol = 'native') {
     if (!['native', 'epay_v1', 'epay_v2'].includes(protocol)) throw new Error('支付协议无效。');
@@ -95,21 +94,26 @@ export class DemoStore {
         if (!this.db.prepare('PRAGMA table_info(payment_reviews)').all().some(column => column.name === 'known_snapshot_json')) {
           this.db.exec('ALTER TABLE payment_reviews ADD COLUMN known_snapshot_json TEXT');
         }
-        const existing = this.db.prepare('SELECT value FROM meta WHERE name = ?').get('perpay_origin');
+        const existing = this.#statement('SELECT value FROM meta WHERE name = ?').get('perpay_origin');
         // Keep the metadata key for older databases. Its value is the stable website identity.
-        const website = this.db.prepare('SELECT value FROM meta WHERE name = ?').get('perpay_client_id');
-        const savedProtocol = this.db.prepare('SELECT value FROM meta WHERE name = ?').get('payment_protocol');
-        const historical = this.db.prepare('SELECT 1 FROM orders LIMIT 1').get();
+        const website = this.#statement('SELECT value FROM meta WHERE name = ?').get('perpay_client_id');
+        const savedProtocol = this.#statement('SELECT value FROM meta WHERE name = ?').get('payment_protocol');
+        const historical = this.#statement('SELECT 1 FROM orders LIMIT 1').get();
         const originalProtocol = savedProtocol?.value ?? (existing ? 'native' : protocol);
         if ((existing && existing.value !== origin) || (website && website.value !== siteId) ||
             originalProtocol !== protocol || (!website && historical && siteId !== 'default')) {
           throw new Error(`数据目录已绑定其他实例、网站或协议（原协议 ${originalProtocol}，当前 ${protocol}）。请保留原目录，改用新的 DEMO_DATA_DIR。`);
         }
-        this.db.prepare('INSERT OR IGNORE INTO meta VALUES (?, ?)').run('perpay_origin', origin);
-        this.db.prepare('INSERT OR IGNORE INTO meta VALUES (?, ?)').run('perpay_client_id', siteId);
-        this.db.prepare('INSERT OR IGNORE INTO meta VALUES (?, ?)').run('payment_protocol', protocol);
+        this.#statement('INSERT OR IGNORE INTO meta VALUES (?, ?)').run('perpay_origin', origin);
+        this.#statement('INSERT OR IGNORE INTO meta VALUES (?, ?)').run('perpay_client_id', siteId);
+        this.#statement('INSERT OR IGNORE INTO meta VALUES (?, ?)').run('payment_protocol', protocol);
       });
     } catch (error) { this.db.close(); throw error; }
+  }
+  // Only fixed SQL from this class is cached. Order, event and cursor values are bound separately.
+  #statement(sql) {
+    if (!this.#statements.has(sql)) this.#statements.set(sql, this.db.prepare(sql));
+    return this.#statements.get(sql);
   }
   transaction(action) {
     this.db.exec('BEGIN IMMEDIATE');
@@ -132,8 +136,7 @@ export class DemoStore {
     }
   }
   get(no) {
-    this.#byNumber ??= this.db.prepare(`${orderRows} WHERE o.merchant_order_no = ?`);
-    return readOrder(this.#byNumber.get(no));
+    return readOrder(this.#statement(`${orderRows} WHERE o.merchant_order_no = ?`).get(no));
   }
   prepare(payload) {
     return this.transaction(() => {
@@ -143,13 +146,13 @@ export class DemoStore {
         if (existing.request_json !== serialized) throw new DemoError(409, '同一业务单号的参数已固定。重试请用原订单；修改金额或商品时新建业务单号。');
         return existing;
       }
-      this.db.prepare('INSERT INTO orders (merchant_order_no, request_json, created_at, updated_at) VALUES (?, ?, ?, ?)')
+      this.#statement('INSERT INTO orders (merchant_order_no, request_json, created_at, updated_at) VALUES (?, ?, ?, ?)')
         .run(payload.merchant_order_no, serialized, Date.now(), Date.now());
       return this.get(payload.merchant_order_no);
     });
   }
   failure(no, message) {
-    this.db.prepare('UPDATE orders SET last_error = ?, updated_at = ? WHERE merchant_order_no = ?').run(message.slice(0, 500), Date.now(), no);
+    this.#statement('UPDATE orders SET last_error = ?, updated_at = ? WHERE merchant_order_no = ?').run(message.slice(0, 500), Date.now(), no);
   }
   saveCheckout(no, created) {
     const url = new URL(created.checkout_url);
@@ -160,7 +163,7 @@ export class DemoStore {
       const row = this.get(no);
       if (!row) throw new DemoError(404, '本地没有这个业务订单。');
       if (row.order_id && row.order_id !== created.order_id) throw new DemoError(409, '创建响应的订单 ID 与本地业务订单不一致。');
-      this.db.prepare('UPDATE orders SET order_id = ?, checkout_url = ?, updated_at = ? WHERE merchant_order_no = ?')
+      this.#statement('UPDATE orders SET order_id = ?, checkout_url = ?, updated_at = ? WHERE merchant_order_no = ?')
         .run(created.order_id, url.href, Date.now(), no);
     });
   }
@@ -181,10 +184,10 @@ export class DemoStore {
       throw new DemoError(409, '待核对的收款与本地订单不一致。');
     }
     if (fact.order_version < Math.max(row.snapshot?.version ?? 0, row.review_version ?? 0)) return 'ignored_older_version';
-    this.db.prepare(`INSERT INTO payment_reviews(merchant_order_no, order_id, order_version, resume_state) VALUES (?, ?, ?, ?)
+    this.#statement(`INSERT INTO payment_reviews(merchant_order_no, order_id, order_version, resume_state) VALUES (?, ?, ?, ?)
       ON CONFLICT(merchant_order_no) DO UPDATE SET order_version=excluded.order_version`).run(no, fact.order_id, fact.order_version, row.job_state);
-    this.db.prepare("UPDATE fulfillment_jobs SET state='HELD', updated_at=? WHERE merchant_order_no=? AND state!='DONE'").run(Date.now(), no);
-    this.db.prepare('UPDATE orders SET updated_at=? WHERE merchant_order_no=?').run(Date.now(), no);
+    this.#statement("UPDATE fulfillment_jobs SET state='HELD', updated_at=? WHERE merchant_order_no=? AND state!='DONE'").run(Date.now(), no);
+    this.#statement('UPDATE orders SET updated_at=? WHERE merchant_order_no=?').run(Date.now(), no);
     return 'needs_review';
   }
   apply(snapshot, source, expectedVersion) { return this.transaction(() => this.applyInsideTransaction(snapshot, source, expectedVersion)); }
@@ -224,7 +227,7 @@ export class DemoStore {
       const known = row.known_snapshot_json ? JSON.parse(row.known_snapshot_json) : previous;
       checkSameVersion(known, snapshot);
       if (source !== 'api') {
-        this.db.prepare('UPDATE payment_reviews SET order_version=?, known_snapshot_json=? WHERE merchant_order_no=?')
+        this.#statement('UPDATE payment_reviews SET order_version=?, known_snapshot_json=? WHERE merchant_order_no=?')
           .run(snapshot.version, JSON.stringify(snapshot), snapshot.merchant_order_no);
         return 'needs_review';
       }
@@ -234,9 +237,9 @@ export class DemoStore {
       // Restore only work that this review paused. An older recovery hold or a
       // completed entitlement must survive a successful lookup.
       if (['PENDING', 'SYNCING'].includes(row.resume_state)) {
-        this.db.prepare("UPDATE fulfillment_jobs SET state=? WHERE merchant_order_no=? AND state='HELD'").run(row.resume_state, snapshot.merchant_order_no);
+        this.#statement("UPDATE fulfillment_jobs SET state=? WHERE merchant_order_no=? AND state='HELD'").run(row.resume_state, snapshot.merchant_order_no);
       }
-      this.db.prepare('DELETE FROM payment_reviews WHERE merchant_order_no=?').run(snapshot.merchant_order_no);
+      this.#statement('DELETE FROM payment_reviews WHERE merchant_order_no=?').run(snapshot.merchant_order_no);
     }
     const next = { ...previous, ...snapshot, source };
     let reviewError = null;
@@ -250,19 +253,19 @@ export class DemoStore {
       if (previous?.payment_status === 'CONFIRMED' && previous.refund_status === 'NONE' &&
           snapshot.payment_status === 'CONFIRMED' && snapshot.refund_status === 'NONE' &&
           (!previous.confirmed_by_operation_id || previous.confirmed_by_operation_id === snapshot.confirmed_by_operation_id) &&
-          this.db.prepare("SELECT 1 FROM fulfillment_jobs WHERE merchant_order_no=? AND state='HELD'").get(snapshot.merchant_order_no)) {
+          this.#statement("SELECT 1 FROM fulfillment_jobs WHERE merchant_order_no=? AND state='HELD'").get(snapshot.merchant_order_no)) {
         reviewError = recoveryWarning;
       }
       const hold = reviewError !== null || snapshot.payment_status === 'DISPUTED' || snapshot.refund_status !== 'NONE';
       const syncing = source === 'sync' || this.pulling();
       const state = hold ? 'HELD' : syncing ? 'SYNCING' : 'PENDING';
       if (!previous || previous.payment_status === 'UNPAID') {
-        this.db.prepare('INSERT INTO fulfillment_jobs VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
+        this.#statement('INSERT INTO fulfillment_jobs VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
           .run(snapshot.merchant_order_no, state, Date.now());
       } else {
         // A delayed lookup must not release a confirmation before the last
         // page of this pull. A newer dispute can still put the task on hold.
-        this.db.prepare(`UPDATE fulfillment_jobs SET state=?, updated_at=?
+        this.#statement(`UPDATE fulfillment_jobs SET state=?, updated_at=?
           WHERE merchant_order_no=? AND state NOT IN ('DONE', ?)
             AND NOT (state='SYNCING' AND ?='PENDING')
             AND NOT (state='VERIFYING' AND ?)`)
@@ -271,7 +274,7 @@ export class DemoStore {
     }
     if (source === 'return') next.return_received_at = Date.now();
     if (source === 'webhook') next.notification_received_at = Date.now();
-    this.db.prepare('UPDATE orders SET order_id = ?, snapshot_json = ?, last_error = ?, updated_at = ? WHERE merchant_order_no = ?').run(snapshot.order_id, JSON.stringify(next), reviewError, Date.now(), snapshot.merchant_order_no);
+    this.#statement('UPDATE orders SET order_id = ?, snapshot_json = ?, last_error = ?, updated_at = ? WHERE merchant_order_no = ?').run(snapshot.order_id, JSON.stringify(next), reviewError, Date.now(), snapshot.merchant_order_no);
     return previous && snapshot.version === previous.version ? 'same_version' : 'updated';
   }
   receive(verified) {
@@ -279,21 +282,21 @@ export class DemoStore {
     return this.transaction(() => this.receiveInsideTransaction(verified, 'webhook'));
   }
   cursor() {
-    return this.db.prepare("SELECT value FROM meta WHERE name='events_cursor'").get()?.value ?? null;
+    return this.#statement("SELECT value FROM meta WHERE name='events_cursor'").get()?.value ?? null;
   }
   recovery() {
-    return this.db.prepare("SELECT value FROM meta WHERE name='events_recovery'").get()?.value ?? null;
+    return this.#statement("SELECT value FROM meta WHERE name='events_recovery'").get()?.value ?? null;
   }
   pulling() {
-    return !!this.db.prepare("SELECT 1 FROM meta WHERE name IN ('events_more', 'events_recovery')").get();
+    return !!this.#statement("SELECT 1 FROM meta WHERE name IN ('events_more', 'events_recovery')").get();
   }
   expireCursor(cursor) {
     this.transaction(() => {
       if (!cursor || this.cursor() !== cursor) return;
-      this.db.prepare("INSERT OR REPLACE INTO meta VALUES ('events_previous_cursor', ?)").run(cursor);
+      this.#statement("INSERT OR REPLACE INTO meta VALUES ('events_previous_cursor', ?)").run(cursor);
       this.db.exec("DELETE FROM meta WHERE name='events_cursor'; INSERT OR REPLACE INTO meta VALUES ('events_recovery','start')");
       // An empty restored feed cannot vouch for a previously confirmed payment.
-      this.db.prepare("UPDATE fulfillment_jobs SET state='VERIFYING', updated_at=? WHERE state IN ('SYNCING','PENDING')").run(Date.now());
+      this.#statement("UPDATE fulfillment_jobs SET state='VERIFYING', updated_at=? WHERE state IN ('SYNCING','PENDING')").run(Date.now());
       this.db.exec("UPDATE payment_reviews SET resume_state='HELD' WHERE resume_state IN ('SYNCING','PENDING')");
     });
   }
@@ -315,7 +318,7 @@ export class DemoStore {
       // Commit the gate, existing jobs and cursor together, including on restart.
       if (page.has_more) {
         this.db.exec("INSERT OR IGNORE INTO meta VALUES ('events_more','1')");
-        this.db.prepare("UPDATE fulfillment_jobs SET state='SYNCING', updated_at=? WHERE state='PENDING'").run(Date.now());
+        this.#statement("UPDATE fulfillment_jobs SET state='SYNCING', updated_at=? WHERE state='PENDING'").run(Date.now());
       } else {
         this.db.exec("DELETE FROM meta WHERE name='events_more'");
       }
@@ -325,16 +328,16 @@ export class DemoStore {
       if (recovery && recovery !== 'catchup') {
         const start = recovery === 'start' ? anchor : recovery;
         if (!page.has_more) next = start;
-        this.db.prepare("UPDATE meta SET value=? WHERE name='events_recovery'").run(page.has_more ? start : 'catchup');
+        this.#statement("UPDATE meta SET value=? WHERE name='events_recovery'").run(page.has_more ? start : 'catchup');
       } else if (!page.has_more) {
         if (recovery) {
           this.db.exec("DELETE FROM meta WHERE name='events_recovery'");
-          this.db.prepare("UPDATE fulfillment_jobs SET state='HELD',updated_at=? WHERE state='VERIFYING'").run(Date.now());
+          this.#statement("UPDATE fulfillment_jobs SET state='HELD',updated_at=? WHERE state='VERIFYING'").run(Date.now());
         }
-        this.db.prepare("UPDATE fulfillment_jobs SET state='PENDING',updated_at=? WHERE state='SYNCING'").run(Date.now());
+        this.#statement("UPDATE fulfillment_jobs SET state='PENDING',updated_at=? WHERE state='SYNCING'").run(Date.now());
         this.db.exec("UPDATE payment_reviews SET resume_state='PENDING' WHERE resume_state='SYNCING'");
       }
-      const pending = this.db.prepare(`WITH disputes AS (
+      const pending = this.#statement(`WITH disputes AS (
         SELECT merchant_order_no FROM fulfillment_jobs JOIN orders USING (merchant_order_no)
           WHERE state='DONE' AND json_extract(snapshot_json,'$.payment_status')='DISPUTED'
       ) SELECT count(*) AS total, (SELECT count(*) FROM disputes) AS fulfilled FROM (
@@ -344,7 +347,7 @@ export class DemoStore {
           WHERE state='HELD' AND json_extract(snapshot_json,'$.payment_status')='CONFIRMED'
             AND json_extract(snapshot_json,'$.refund_status')='NONE'
       )`).get();
-      this.db.prepare("INSERT OR REPLACE INTO meta VALUES ('events_cursor', ?)").run(next);
+      this.#statement("INSERT OR REPLACE INTO meta VALUES ('events_cursor', ?)").run(next);
       return { count: data.length, more: page.has_more || Boolean(this.recovery()), review: pending.total,
         ...(pending.fulfilled ? { fulfilled_disputes: pending.fulfilled } : {}) };
     });
@@ -355,16 +358,19 @@ export class DemoStore {
     if (!samePayment(current, snapshot)) return;
     if (source === 'webhook' && !current.notification_received_at) {
       const now = Date.now();
-      this.db.prepare('UPDATE orders SET snapshot_json=?, updated_at=? WHERE merchant_order_no=?')
+      this.#statement('UPDATE orders SET snapshot_json=?, updated_at=? WHERE merchant_order_no=?')
         .run(JSON.stringify({ ...current, source, notification_received_at: now }), now, no);
     }
     if (source === 'sync' && current.payment_status === 'CONFIRMED' && current.refund_status === 'NONE') {
-      this.db.prepare("UPDATE fulfillment_jobs SET state='SYNCING',updated_at=? WHERE merchant_order_no=? AND state='VERIFYING'")
+      this.#statement("UPDATE fulfillment_jobs SET state='SYNCING',updated_at=? WHERE merchant_order_no=? AND state='VERIFYING'")
         .run(Date.now(), no);
     }
   }
   receiveInsideTransaction({ event, snapshot, digest, needsReview }, source) {
-    const existing = this.db.prepare('SELECT * FROM received_events WHERE event_id = ?').get(event.event_id);
+    const existing = this.#statement(`SELECT e.merchant_order_no, e.order_version, e.event_type, e.body_sha256,
+        f.facts_json, f.event_json
+      FROM received_events e LEFT JOIN event_facts f USING (event_id)
+      WHERE e.event_id = ?`).get(event.event_id);
     const native = this.protocol === 'native';
     if (native) {
       if (event.site_id !== this.siteId) throw new DemoError(409, '事件网站与本地数据目录不一致。');
@@ -374,12 +380,12 @@ export class DemoStore {
         event.currency, event.requested_amount_cents, event.payable_amount_cents, event.received_amount_cents,
         event.payment_status, event.refund_status]);
       if (existing) {
-        const prior = this.db.prepare('SELECT facts_json, event_json FROM event_facts WHERE event_id=?').get(event.event_id);
+        const prior = existing.event_json !== null;
         // Keep the persisted facts array readable by earlier clients. The full
         // receipt already contains the basis, including for pre-upgrade events.
-        const saved = prior && JSON.parse(prior.event_json);
+        const saved = prior && JSON.parse(existing.event_json);
         const conflict = prior
-          ? prior.facts_json !== facts || saved.payment_basis !== event.payment_basis || saved.payment_channel !== event.payment_channel
+          ? existing.facts_json !== facts || saved.payment_basis !== event.payment_basis || saved.payment_channel !== event.payment_channel
           : existing.merchant_order_no !== event.merchant_order_no || existing.order_version !== event.order_version || existing.event_type !== event.event_type;
         if (conflict) {
           const message = '同一事件号的业务信息不一致，请查单核对。';
@@ -389,7 +395,7 @@ export class DemoStore {
         if (snapshot && prior) this.recordPaymentEvidence(snapshot, source);
         return 'duplicate';
       }
-      this.db.prepare('INSERT INTO event_facts VALUES (?, ?, ?)').run(event.event_id, facts, JSON.stringify(event));
+      this.#statement('INSERT INTO event_facts VALUES (?, ?, ?)').run(event.event_id, facts, JSON.stringify(event));
     } else if (existing) {
       if (existing.body_sha256 !== digest) throw new DemoError(409, '相同通知编号对应不同内容。');
       // EasyPay reuses a success ID after a dispute. Apply the verified new confirmation.
@@ -402,20 +408,19 @@ export class DemoStore {
     const merchantNo = snapshot?.merchant_order_no ?? (typeof event.merchant_order_no === 'string' ? event.merchant_order_no : 'unknown');
     const version = native ? (Number.isSafeInteger(event.order_version) ? event.order_version : 0) : this.get(merchantNo).snapshot.version;
     if (existing) {
-      this.db.prepare('UPDATE received_events SET order_version = ?, disposition = ?, received_at = ? WHERE event_id = ?')
+      this.#statement('UPDATE received_events SET order_version = ?, disposition = ?, received_at = ? WHERE event_id = ?')
         .run(version, version > existing.order_version ? 'reconfirmed' : disposition, Date.now(), event.event_id);
     } else {
-      this.db.prepare('INSERT INTO received_events VALUES (?, ?, ?, ?, ?, ?, ?)').run(event.event_id, digest, merchantNo, event.event_type, version, disposition, Date.now());
+      this.#statement('INSERT INTO received_events VALUES (?, ?, ?, ?, ?, ?, ?)').run(event.event_id, digest, merchantNo, event.event_type, version, disposition, Date.now());
     }
     return disposition;
   }
   list() {
     // Limit first so older orders do not need review or job lookups.
-    this.#recent ??= this.db.prepare(`${orderRows}
+    return this.#statement(`${orderRows}
       JOIN (SELECT merchant_order_no FROM orders ORDER BY created_at DESC LIMIT 30)
         USING (merchant_order_no)
-      ORDER BY o.created_at DESC`);
-    return this.#recent.all().map(item => {
+      ORDER BY o.created_at DESC`).all().map(item => {
       const row = readOrder(item);
       return {
         merchant_order_no: row.merchant_order_no,
@@ -434,10 +439,13 @@ export class DemoStore {
   events() {
     // Old EasyPay releases also wrote signed browser returns into this table.
     // Only count receipts that the asynchronous route can substantiate.
-    return this.db.prepare(`SELECT event_id, merchant_order_no, event_type, order_version, disposition, received_at
+    return this.#statement(`SELECT event_id, merchant_order_no, event_type, order_version, disposition, received_at
       FROM received_events ${this.protocol === 'native' ? '' : `JOIN orders USING (merchant_order_no)
         WHERE json_extract(snapshot_json, '$.notification_received_at') IS NOT NULL`}
       ORDER BY received_at DESC LIMIT 30`).all();
   }
-  close() { this.db.close(); }
+  close() {
+    this.db.close();
+    this.#statements.clear();
+  }
 }
