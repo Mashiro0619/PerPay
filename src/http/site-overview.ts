@@ -6,8 +6,6 @@ import {
   warmConfirmedTotalsIndex,
 } from "../database/confirmed-totals-index.ts";
 import {
-  ACTIVE_WORK_ITEMS_RUNTIME_CTES,
-  activeWorkItemLivePredicate,
   ensureWorkItemsIndex,
   targetOriginRequirement,
   workItemsRequirement,
@@ -15,7 +13,7 @@ import {
 } from "../database/work-items-index.ts";
 import { siteConfigurationSchema } from "../sites/model.ts";
 import { ListQueryError } from "../shared/list-query.ts";
-import { workItemsCte } from "./admin-work-items.ts";
+import { indexedWorkItemCounts, workItemsCte } from "./admin-work-items.ts";
 import { decodeListCursor, encodeListCursor } from "./list-cursor.ts";
 
 const CONFIRMATION_TOTALS_SQL = `
@@ -41,26 +39,16 @@ function confirmationTotals(indexed: boolean, pageOnly = false) {
 }
 
 function workTotals(indexed: boolean, hasTargetOrigin: boolean, pageOnly: boolean) {
-    const source = indexed ? `
-        ${ACTIVE_WORK_ITEMS_RUNTIME_CTES}, indexed_work_grouped AS (
-            SELECT site_id, kind, target_site_id, allowed_origin, target_profile_id, COUNT(*) AS n
-              FROM active_work_items
-             WHERE site_id ${pageOnly ? `IN (${PAGE_SITE_IDS})` : "IS NOT NULL"}
-             GROUP BY site_id, kind, target_site_id, allowed_origin, target_profile_id
-        )` : workItemsCte(hasTargetOrigin, true);
+    const scope = pageOnly ? `IN (${PAGE_SITE_IDS})` : "IS NOT NULL";
     const counts = indexed ? `
-        SELECT g.site_id AS api_client_id, SUM(g.n) AS n
-          FROM indexed_work_grouped AS g
-          LEFT JOIN active_wi_site_origins AS s
-            ON g.kind = 'NOTIFICATION_FAILURE' AND s.client_id = g.target_site_id
-         WHERE ${activeWorkItemLivePredicate("g", "s")}
-         GROUP BY g.site_id` : `
-        SELECT o.api_client_id, count(*) AS n
-          FROM work_items w JOIN payment_orders o ON o.order_id = w.order_id
-         WHERE w.ignored = 0 AND w.actionable = 1
-           ${pageOnly ? `AND o.api_client_id IN (${PAGE_SITE_IDS})` : ""}
+        SELECT site_id AS api_client_id, SUM(n) AS n
+          FROM (${indexedWorkItemCounts("site_id " + scope)}) GROUP BY site_id` : `
+        ${workItemsCte(hasTargetOrigin, true)}
+        SELECT o.api_client_id, COUNT(*) AS n FROM work_items w
+          JOIN payment_orders o ON o.order_id = w.order_id
+         WHERE w.ignored = 0 AND w.actionable = 1 AND o.api_client_id ${scope}
          GROUP BY o.api_client_id`;
-    return pageOnly ? `${source} ${counts}` : `${source}, work_totals AS (${counts})`;
+    return pageOnly ? counts : `WITH work_totals AS (${counts})`;
 }
 
 export async function warmSiteOverviewIndexes(database: AppDatabase): Promise<void> {

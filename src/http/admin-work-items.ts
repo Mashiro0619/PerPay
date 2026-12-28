@@ -276,6 +276,21 @@ export interface AdminWorkItemSummary {
   readonly notification_failures: number;
 }
 
+// Group by the covering index first. Site and sandbox eligibility can change without a delivery update.
+export function indexedWorkItemCounts(siteFilter?: string) {
+  const filter = siteFilter ? "WHERE " + siteFilter : "";
+  return `
+    ${ACTIVE_WORK_ITEMS_RUNTIME_CTES},
+    grouped AS (
+      SELECT site_id, kind, target_site_id, allowed_origin, target_profile_id, COUNT(*) AS n
+        FROM active_work_items ${filter}
+       GROUP BY site_id, kind, target_site_id, allowed_origin, target_profile_id
+    )
+    SELECT g.site_id, g.kind, g.n FROM grouped g
+    LEFT JOIN active_wi_site_origins s ON g.kind = 'NOTIFICATION_FAILURE' AND s.client_id = g.target_site_id
+    WHERE ${activeWorkItemLivePredicate("g", "s")}`;
+}
+
 /** Same ACTIVE view as the list, optionally scoped by one or more websites, without search or pagination. */
 export function adminWorkItemSummary(
   database: AppDatabase,
@@ -287,35 +302,20 @@ export function adminWorkItemSummary(
       : typeof clientScope === "string"
         ? normalizeSiteClientIds(clientScope)
         : normalizeSiteClientIds(undefined, clientScope.length > 0 ? clientScope : undefined);
-  const siteFilter = buildSiteInClause("api_client_id", clientIds);
-  const indexedSiteFilter = buildSiteInClause("site_id", clientIds);
-  return database.read((connection) => {
-    const row = (ensureWorkItemsIndex(connection)
-      ? connection.prepare(`
-          ${ACTIVE_WORK_ITEMS_RUNTIME_CTES},
-          grouped AS (
-            SELECT site_id, kind, target_site_id, allowed_origin, target_profile_id, COUNT(*) AS n
-              FROM active_work_items
-             ${indexedSiteFilter ? `WHERE ${indexedSiteFilter.where}` : ""}
-             GROUP BY site_id, kind, target_site_id, allowed_origin, target_profile_id
-          )
-          SELECT COALESCE(SUM(g.n), 0) AS total,
-            COALESCE(SUM(CASE WHEN g.kind = 'FINANCIAL_EXCEPTION' THEN g.n ELSE 0 END), 0) AS financial_exceptions,
-            COALESCE(SUM(CASE WHEN g.kind = 'LEDGER_CONFLICT' THEN g.n ELSE 0 END), 0) AS ledger_conflicts,
-            COALESCE(SUM(CASE WHEN g.kind = 'NOTIFICATION_FAILURE' THEN g.n ELSE 0 END), 0) AS notification_failures
-          FROM grouped AS g
-          LEFT JOIN active_wi_site_origins AS s
-            ON g.kind = 'NOTIFICATION_FAILURE' AND s.client_id = g.target_site_id
-         WHERE ${activeWorkItemLivePredicate("g", "s")}
-        `).get(...(indexedSiteFilter ? indexedSiteFilter.parameters : []))
-      : connection.prepare(workItemsCteFor(connection, true) + `
-          SELECT COUNT(*) AS total,
-            COALESCE(SUM(kind = 'FINANCIAL_EXCEPTION'), 0) AS financial_exceptions,
-            COALESCE(SUM(kind = 'LEDGER_CONFLICT'), 0) AS ledger_conflicts,
-            COALESCE(SUM(kind = 'NOTIFICATION_FAILURE'), 0) AS notification_failures
-          FROM work_items WHERE ${ACTIVE_WORK_ITEMS}
-            ${siteFilter ? `AND order_id IN (SELECT order_id FROM payment_orders WHERE ${siteFilter.where})` : ""}
-        `).get(...(siteFilter ? siteFilter.parameters : []))) as Record<keyof AdminWorkItemSummary, number | bigint>;
+  return database.read(connection => {
+    const indexed = ensureWorkItemsIndex(connection);
+    const filter = buildSiteInClause(indexed ? "site_id" : "api_client_id", clientIds);
+    const counts = indexed ? indexedWorkItemCounts(filter?.where) : `
+      ${workItemsCteFor(connection, true)}
+      SELECT kind, 1 AS n FROM work_items WHERE ${ACTIVE_WORK_ITEMS}
+        ${filter ? `AND order_id IN (SELECT order_id FROM payment_orders WHERE ${filter.where})` : ""}`;
+    const row = connection.prepare(`
+      SELECT COALESCE(SUM(n), 0) AS total,
+             COALESCE(SUM(n) FILTER (WHERE kind = 'FINANCIAL_EXCEPTION'), 0) AS financial_exceptions,
+             COALESCE(SUM(n) FILTER (WHERE kind = 'LEDGER_CONFLICT'), 0) AS ledger_conflicts,
+             COALESCE(SUM(n) FILTER (WHERE kind = 'NOTIFICATION_FAILURE'), 0) AS notification_failures
+        FROM (${counts})
+    `).get(...(filter?.parameters ?? [])) as Record<keyof AdminWorkItemSummary, number | bigint>;
     return Object.freeze({
       total: safeInteger(row.total),
       financial_exceptions: safeInteger(row.financial_exceptions),
