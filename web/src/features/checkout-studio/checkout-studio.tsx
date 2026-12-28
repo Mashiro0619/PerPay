@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertCircleIcon,
@@ -205,6 +205,14 @@ const DESIGNER_HEX_SWATCHES: ReadonlyArray<{ readonly hex: string; readonly labe
 
 const MAX_HISTORY = 40;
 const HISTORY_COALESCE_MS = 600;
+
+interface EditHistory {
+  past: SiteCheckoutDisplay[];
+  future: SiteCheckoutDisplay[];
+  typing?: { at: number; keys: string };
+}
+
+const EMPTY_HISTORY: EditHistory = { past: [], future: [] };
 
 function isHexInputInvalid(raw: string): boolean {
   const trimmed = raw.trim();
@@ -697,7 +705,6 @@ export function CheckoutStudio({
   const railButtonRefs = useRef<Partial<Record<StudioRailTab, HTMLButtonElement | null>>>({});
   const scrollTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
-  const lastCommitRef = useRef<{ at: number; keys: string } | null>(null);
 
   const effectiveAssetOwner = useMemo<{
     readonly ownerType: CheckoutAssetOwnerType;
@@ -749,11 +756,9 @@ export function CheckoutStudio({
   };
   const [dockAutoFocus, setDockAutoFocus] = useState(0);
   const [highlightedSection, setHighlightedSection] = useState<string | null>(null);
-  const [logoBusy, setLogoBusy] = useState(false);
-
-  // Undo / Redo local studio history
-  const [past, setPast] = useState<SiteCheckoutDisplay[]>([]);
-  const [future, setFuture] = useState<SiteCheckoutDisplay[]>([]);
+  const [logoFile, setLogoFile] = useState<File | null>(null);
+  const [history, setHistory] = useState(EMPTY_HISTORY);
+  const { past, future, typing } = history;
 
   // Keep partial inputs across tab changes without putting them into saved settings.
   const [colorDrafts, setColorDrafts] = useState<Partial<Record<ColorFieldKey, string>>>({});
@@ -766,15 +771,14 @@ export function CheckoutStudio({
   }, []);
 
   // Reset history, selection, and local input drafts whenever switching site/owner.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (lastOwnerKeyRef.current === ownerKey) return;
     lastOwnerKeyRef.current = ownerKey;
     setLastPreset(null);
     setDiscardOpen(false);
-    setPast([]);
-    setFuture([]);
+    setHistory(EMPTY_HISTORY);
+    setLogoFile(null);
     setActiveTarget(null);
-    lastCommitRef.current = null;
     syncAllDrafts(display);
   }, [ownerKey, display, syncAllDrafts]);
 
@@ -824,130 +828,66 @@ export function CheckoutStudio({
 
   useEffect(() => () => onValidationChange?.(false), [onValidationChange]);
 
-  const commitChange = useCallback(
-    (next: SiteCheckoutDisplay, options?: { readonly coalesce?: boolean }) => {
-      const changedKeys = diffDisplayKeys(display, next);
-      if (!changedKeys) return;
-      const now = Date.now();
-      const canCoalesce =
-        options?.coalesce !== false &&
-        lastCommitRef.current !== null &&
-        lastCommitRef.current.keys === changedKeys &&
-        now - lastCommitRef.current.at < HISTORY_COALESCE_MS;
-      if (canCoalesce) {
-        lastCommitRef.current = { at: now, keys: changedKeys };
-      } else {
-        setPast((prev) => [...prev.slice(-(MAX_HISTORY - 1)), display]);
-        lastCommitRef.current =
-          options?.coalesce === false ? null : { at: now, keys: changedKeys };
-      }
-      setFuture([]);
-      onChange(next);
-    },
-    [display, onChange],
-  );
+  function commitChange(next: SiteCheckoutDisplay, { coalesce = true } = {}) {
+    const keys = diffDisplayKeys(display, next);
+    if (!keys) return;
 
-  const patch = useCallback(
-    (updates: Partial<SiteCheckoutDisplay>, options?: { readonly coalesce?: boolean }) => {
-      commitChange({ ...display, ...updates }, options);
-    },
-    [commitChange, display],
-  );
+    const at = Date.now();
+    const group = coalesce && typing?.keys === keys && at - typing.at < HISTORY_COALESCE_MS;
+    setHistory({
+      past: group ? past : [...past.slice(1 - MAX_HISTORY), display],
+      future: [],
+      typing: coalesce ? { at, keys } : undefined,
+    });
+    onChange(next);
+  }
 
-  const handleUndo = useCallback(() => {
-    if (disabled || past.length === 0) return;
-    const previous = past[past.length - 1]!;
-    lastCommitRef.current = null;
-    setPast((prev) => prev.slice(0, -1));
-    setFuture((prev) => [display, ...prev.slice(0, MAX_HISTORY - 1)]);
-    syncAllDrafts(previous);
-    onChange(previous);
-  }, [disabled, past, display, onChange, syncAllDrafts]);
+  function patch(updates: Partial<SiteCheckoutDisplay>, options?: { coalesce?: boolean }) {
+    commitChange({ ...display, ...updates }, options);
+  }
 
-  const handleRedo = useCallback(() => {
-    if (disabled || future.length === 0) return;
-    const next = future[0]!;
-    lastCommitRef.current = null;
-    setFuture((prev) => prev.slice(1));
-    setPast((prev) => [...prev.slice(-(MAX_HISTORY - 1)), display]);
+  // Both stacks end with their nearest edit. Moving between them preserves the history limit.
+  function stepHistory(action: "undo" | "redo") {
+    const undo = action === "undo";
+    const from = undo ? past : future;
+    const next = from.at(-1);
+    if (disabled || !next) return false;
+    setHistory(undo
+      ? { past: from.slice(0, -1), future: [...future, display] }
+      : { past: [...past, display], future: from.slice(0, -1) });
     syncAllDrafts(next);
     onChange(next);
-  }, [disabled, future, display, onChange, syncAllDrafts]);
+    return true;
+  }
 
-  const handlePreviewShortcut = useCallback(
-    (shortcut: "undo" | "redo" | "save") => {
-      if (disabled) return;
-      if (shortcut === "undo") {
-        handleUndo();
-      } else if (shortcut === "redo") {
-        handleRedo();
-      } else if (shortcut === "save") {
-        if (hasInvalidDraft) {
-          toast.add({
-            title: "请先修正 CSS 或颜色格式",
-            type: "warning",
-          });
-          return;
-        }
-        if (onSave && dirty && !saving) {
-          onSave();
-        }
-      }
-    },
-    [disabled, handleUndo, handleRedo, hasInvalidDraft, onSave, dirty, saving],
-  );
+  function handlePreviewShortcut(shortcut: "undo" | "redo" | "save") {
+    if (disabled) return;
+    if (shortcut !== "save") {
+      stepHistory(shortcut);
+    } else if (hasInvalidDraft) {
+      toast.add({ title: "请先修正 CSS 或颜色格式", type: "warning" });
+    } else if (dirty && !saving) {
+      onSave?.();
+    }
+  }
 
-  // Keyboard shortcuts: Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z or Ctrl+Y redo
+  const onHistoryKey = useEffectEvent((event: KeyboardEvent) => {
+    if (disabled || fullscreenOpen || themeLibraryOpen || event.altKey || event.isComposing) return;
+    if (!event.ctrlKey && !event.metaKey) return;
+    const key = event.key.toLowerCase();
+    if (key !== "z" && (key !== "y" || event.shiftKey)) return;
+
+    const target = event.target as HTMLElement | null;
+    if (target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.isContentEditable) return;
+    if (document.querySelector('[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]')) return;
+
+    if (stepHistory(key === "z" && !event.shiftKey ? "undo" : "redo")) event.preventDefault();
+  });
+
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (disabled || event.altKey || event.isComposing) return;
-      if (fullscreenOpen || themeLibraryOpen) return;
-      const openModals = document.querySelectorAll(
-        '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]',
-      ).length;
-      if (openModals > 0) return;
-
-      const mod = event.ctrlKey || event.metaKey;
-      if (!mod) return;
-      const key = event.key.toLowerCase();
-
-      const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (key === "z") {
-        if (event.shiftKey) {
-          if (future.length > 0) {
-            event.preventDefault();
-            handleRedo();
-          }
-        } else if (past.length > 0) {
-          event.preventDefault();
-          handleUndo();
-        }
-      } else if (key === "y" && !event.shiftKey) {
-        if (future.length > 0) {
-          event.preventDefault();
-          handleRedo();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    disabled,
-    fullscreenOpen,
-    themeLibraryOpen,
-    past.length,
-    future.length,
-    handleUndo,
-    handleRedo,
-  ]);
+    window.addEventListener("keydown", onHistoryKey);
+    return () => window.removeEventListener("keydown", onHistoryKey);
+  }, []);
 
   const assetsQuery = useQuery({
     queryKey: [
@@ -1085,24 +1025,31 @@ export function CheckoutStudio({
     [jumpToTargetInspector],
   );
 
-  const handleLogoUpload = async (file: File | undefined) => {
-    if (!file) return;
-    setLogoBusy(true);
-    try {
-      const base64 = await processCheckoutLogoFile(file);
-      patch({ checkout_logo_png_base64: base64 }, { coalesce: false });
-      toast.add({ title: "已载入商户 Logo，保存后生效", type: "success" });
-    } catch (err) {
-      toast.add({
-        title: "Logo 处理失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setLogoBusy(false);
-      if (logoInputRef.current) logoInputRef.current.value = "";
-    }
-  };
+  // Decoding can outlive an inspector tab. Merge just the logo into the latest edit.
+  const applyLogo = useEffectEvent((base64: string) => {
+    patch({ checkout_logo_png_base64: base64 }, { coalesce: false });
+    toast.add({ title: "已载入商户 Logo，保存后生效", type: "success" });
+  });
+
+  useLayoutEffect(() => {
+    if (!logoFile) return;
+    let active = true;
+    void processCheckoutLogoFile(logoFile).then(
+      (base64) => {
+        if (active) applyLogo(base64);
+      },
+      (err) => {
+        if (active) toast.add({
+          title: "Logo 处理失败",
+          description: err instanceof Error ? err.message : undefined,
+          type: "error",
+        });
+      },
+    ).finally(() => {
+      if (active) setLogoFile(null);
+    });
+    return () => { active = false; };
+  }, [logoFile]);
 
   const applySnapshot = (next: SiteCheckoutDisplay) => {
     commitChange(next, { coalesce: false });
@@ -1278,7 +1225,7 @@ export function CheckoutStudio({
                   disabled={disabled || past.length === 0}
                   aria-label="撤销更改"
                   title="撤销 (Ctrl+Z)"
-                  onClick={handleUndo}
+                  onClick={() => stepHistory("undo")}
                 >
                   <Undo2Icon className="size-3.5" aria-hidden="true" />
                 </Button>
@@ -1290,7 +1237,7 @@ export function CheckoutStudio({
                   disabled={disabled || future.length === 0}
                   aria-label="重做更改"
                   title="重做 (Ctrl+Shift+Z)"
-                  onClick={handleRedo}
+                  onClick={() => stepHistory("redo")}
                 >
                   <Redo2Icon className="size-3.5" aria-hidden="true" />
                 </Button>
@@ -2098,18 +2045,22 @@ export function CheckoutStudio({
                             tabIndex={-1}
                             aria-label="上传商户 Logo 图片文件"
                             hidden
-                            disabled={disabled || logoBusy}
-                            onChange={(e) => void handleLogoUpload(e.target.files?.[0])}
+                            disabled={disabled || !!logoFile}
+                            onChange={({ currentTarget }) => {
+                              const file = currentTarget.files?.[0];
+                              currentTarget.value = "";
+                              if (file && !disabled && !logoFile) setLogoFile(file);
+                            }}
                           />
                           <Button
                             type="button"
                             variant="outline"
                             size="xs"
-                            disabled={disabled || logoBusy}
+                            disabled={disabled || !!logoFile}
                             onClick={() => logoInputRef.current?.click()}
                           >
                             <UploadIcon data-icon="inline-start" aria-hidden="true" />
-                            <ButtonBusyContent pending={logoBusy}>
+                            <ButtonBusyContent pending={!!logoFile}>
                               {display.checkout_logo_png_base64 ? "更换" : "上传"}
                             </ButtonBusyContent>
                           </Button>
@@ -2119,7 +2070,10 @@ export function CheckoutStudio({
                               variant="ghost"
                               size="icon-xs"
                               aria-label="移除商户 Logo"
-                              onClick={() => patch({ checkout_logo_png_base64: null })}
+                              onClick={() => {
+                                setLogoFile(null);
+                                patch({ checkout_logo_png_base64: null });
+                              }}
                             >
                               <Trash2Icon className="size-3.5 text-muted-foreground" aria-hidden="true" />
                             </Button>
@@ -2825,9 +2779,8 @@ export function CheckoutStudio({
         confirmDisabled={disabled || saving}
         onConfirm={() => {
           setDiscardOpen(false);
-          lastCommitRef.current = null;
-          setPast([]);
-          setFuture([]);
+          setHistory(EMPTY_HISTORY);
+          setLogoFile(null);
           syncAllDrafts(display);
           setLastPreset(null);
           onReset?.();

@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, queryClient, type SitePolicy } from "../src/api/client";
+import * as logo from "../src/lib/logo-png";
 import { DirtyBar } from "../src/components/dirty-bar";
 import { CheckoutStudio } from "../src/features/checkout-studio/checkout-studio";
 import { normalizeSiteDisplay } from "../src/features/checkout-studio/normalize-display";
@@ -24,10 +25,12 @@ vi.mock("../src/context/workspace", () => ({
 }));
 
 function StudioHarness({
+  siteId,
   initial,
   orderPolicy,
   onSave,
 }: {
+  siteId?: string;
   initial?: Partial<SiteCheckoutDisplay>;
   orderPolicy?: SitePolicy["orders"];
   onSave?: () => void;
@@ -43,6 +46,7 @@ function StudioHarness({
   return (
     <QueryClientProvider client={queryClient}>
       <CheckoutStudio
+        siteId={siteId}
         value={display}
         orderPolicy={orderPolicy}
         onChange={setDisplay}
@@ -290,6 +294,38 @@ describe("CheckoutStudio 1:1 workbench", () => {
     expect(screen.getByRole("button", { name: "移动快捷栏" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "已付款" }));
     expect(container.querySelector("[data-studio-canvas-dock]")).toBeNull();
+  });
+
+  it("merges a late logo into the current edit and abandons conversions on site change", async () => {
+    const user = userEvent.setup();
+    const pending = Promise.withResolvers<string>();
+    const abandoned = Promise.withResolvers<string>();
+    vi.spyOn(logo, "processCheckoutLogoFile")
+      .mockReturnValueOnce(pending.promise)
+      .mockReturnValueOnce(abandoned.promise);
+    const { rerender } = render(<StudioHarness siteId="a" />);
+    const select = async () => {
+      await user.click(screen.getByRole("tab", { name: "素材" }));
+      fireEvent.change(screen.getByLabelText("上传商户 Logo 图片文件"), {
+        target: { files: [new File(["test"], "logo.png")] },
+      });
+    };
+    await select();
+    await user.click(screen.getByRole("tab", { name: "内容" }));
+    const input = screen.getByLabelText("收银台品牌名");
+    fireEvent.change(input, { target: { value: "新名称" } });
+    await act(async () => pending.resolve("iVBORw0KGgoAAAANSUhEUg=="));
+    expect(input).toHaveValue("新名称");
+    await user.click(screen.getByRole("button", { name: "撤销更改" }));
+    expect(input).toHaveValue("新名称");
+    expect(screen.getByRole("button", { name: "重做更改" })).toBeEnabled();
+
+    await select();
+    rerender(<StudioHarness siteId="b" />);
+    expect(screen.getByLabelText("上传商户 Logo 图片文件")).toBeEnabled();
+    await act(async () => abandoned.resolve("iVBORw0KGgoAAAANSUhEUg=="));
+    expect(screen.getByText("默认图标")).toBeVisible();
+    expect(screen.getByRole("button", { name: "撤销更改" })).toBeDisabled();
   });
 
   it("isolates undo history across site switches, blocks Ctrl+S on invalid CSS, clears stale drafts on discard/blur, and coalesces rapid edits", async () => {
