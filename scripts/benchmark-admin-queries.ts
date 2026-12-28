@@ -2,7 +2,7 @@ import { exportOrders } from "../src/http/order-export.ts";
 import { beijingDate } from "../src/shared/created-dates.ts";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import type { SQLInputValue } from "node:sqlite";
+import { loadReadProjections } from "./benchmark-fixture.ts";
 import { withHttpFixture, login } from "../test/reconciliation-http-fixture.ts";
 import { configureTestSiteNotifications } from "../test/site-notification-fixture.ts";
 
@@ -27,7 +27,7 @@ await withHttpFixture(async (f) => {
     },
   );
   const seed = performance.now();
-  const template = f.createSettlement(
+  f.createSettlement(
     "bench-template",
     2000,
     "https://bench.example.test/notify/template",
@@ -54,120 +54,65 @@ await withHttpFixture(async (f) => {
       errorCode: "benchmark_timeout",
     });
   }
-  // A read-query benchmark, NOT a financial-write benchmark. Clone one validated synthetic
-  // projection in this disposable fixture; omit write triggers only during bulk snapshot loading.
-  // Correctness/security tests use the complete production schema and real operations instead.
-  f.database.write((db) => {
-    const triggers = db
-      .prepare("SELECT name, sql FROM sqlite_master WHERE type='trigger'")
-      .all() as { name: string; sql: string }[];
-    for (const trigger of triggers)
-      db.exec('DROP TRIGGER "' + trigger.name.replaceAll('"', '""') + '"');
-    const tables = [
-      "provider_raw_events",
-      "ledger_entries",
-      "payment_orders",
-      "checkout_sessions",
-      "webhook_targets",
-      "financial_operations",
-      "payment_matches",
-      "outbox_events",
-      "webhook_deliveries",
-    ];
-    const clones = tables.map((table) => {
-      const original = db
-        .prepare("SELECT * FROM " + table + " LIMIT 1")
-        .get() as Record<string, SQLInputValue>;
-      const columns = Object.keys(original);
-      return {
-        table,
-        original,
-        columns,
-        insert: db.prepare(
-          "INSERT INTO " +
-            table +
-            " (" +
-            columns.join(",") +
-            ") VALUES (" +
-            columns.map(() => "?").join(",") +
-            ")",
-        ),
-      };
-    });
+  loadReadProjections(f, clone => {
+    const events = clone("provider_raw_events");
+    const entries = clone("ledger_entries");
+    const orders = clone("payment_orders");
+    const sessions = clone("checkout_sessions");
+    const targets = clone("webhook_targets");
+    const operations = clone("financial_operations");
+    const matches = clone("payment_matches");
+    const outbox = clone("outbox_events");
+    const deliveries = clone("webhook_deliveries");
+
     for (let i = 1; i < count; i++) {
-      const rawEventId = randomUUID(),
-        ledgerEntryId = randomUUID(),
-        orderId = randomUUID(),
-        eventId = randomUUID(),
-        targetId = randomUUID(),
-        operationId = randomUUID();
-      for (const item of clones) {
-        const row = { ...item.original };
-        const digest = createHash("sha256").update(orderId).digest("hex");
-        if (item.table === "provider_raw_events")
-          Object.assign(row, {
-            raw_event_id: rawEventId,
-            ordinal: i,
-            external_event_id: "bench-ext-" + String(i).padStart(5, "0"),
-          });
-        if (item.table === "ledger_entries")
-          Object.assign(row, {
-            ledger_entry_id: ledgerEntryId,
-            raw_event_id: rawEventId,
-            external_event_id: "bench-ext-" + String(i).padStart(5, "0"),
-          });
-        if (item.table === "payment_orders")
-          Object.assign(row, {
-            order_id: orderId,
-            merchant_order_no: "bench-" + String(i).padStart(5, "0"),
-            idempotency_key_digest: digest,
-            product_name: "基准中文项目 " + i,
-            requested_amount_cents: 2000 + i,
-            payable_amount_cents: 2001 + i,
-            received_amount_cents: 2001 + i,
-          });
-        if (item.table === "checkout_sessions")
-          Object.assign(row, {
-            checkout_id: randomUUID(),
-            order_id: orderId,
-            token_digest: digest,
-          });
-        if (item.table === "webhook_targets")
-          Object.assign(row, { target_id: targetId, order_id: orderId });
-        if (item.table === "financial_operations")
-          Object.assign(row, {
-            financial_operation_id: operationId,
-            order_id: orderId,
-            ledger_entry_id: ledgerEntryId,
-            operation_key: operationId,
-          });
-        if (item.table === "payment_matches")
-          Object.assign(row, {
-            payment_match_id: randomUUID(),
-            ledger_entry_id: ledgerEntryId,
-            order_id: orderId,
-            candidate_id: null,
-            created_by_operation_id: operationId,
-            resolved_by_operation_id: row.resolved_by_operation_id ? operationId : null,
-          });
-        if (item.table === "outbox_events")
-          Object.assign(row, {
-            outbox_event_id: eventId,
-            aggregate_id: orderId,
-            financial_operation_id: operationId,
-          });
-        if (item.table === "webhook_deliveries")
-          Object.assign(row, {
-            delivery_id: randomUUID(),
-            outbox_event_id: eventId,
-            target_id: targetId,
-            request_key: randomUUID(),
-          });
-        item.insert.run(...item.columns.map((column) => row[column]!));
-      }
+      const rawEventId = randomUUID();
+      const ledgerEntryId = randomUUID();
+      const orderId = randomUUID();
+      const eventId = randomUUID();
+      const targetId = randomUUID();
+      const operationId = randomUUID();
+      const digest = createHash("sha256").update(orderId).digest("hex");
+      const suffix = String(i).padStart(5, "0");
+      const externalId = "bench-ext-" + suffix;
+
+      events.insert({ raw_event_id: rawEventId, ordinal: i, external_event_id: externalId });
+      entries.insert({ ledger_entry_id: ledgerEntryId, raw_event_id: rawEventId, external_event_id: externalId });
+      orders.insert({
+        order_id: orderId,
+        merchant_order_no: "bench-" + suffix,
+        idempotency_key_digest: digest,
+        product_name: "基准中文项目 " + i,
+        requested_amount_cents: 2000 + i,
+        payable_amount_cents: 2001 + i,
+        received_amount_cents: 2001 + i,
+      });
+      sessions.insert({ checkout_id: randomUUID(), order_id: orderId, token_digest: digest });
+      targets.insert({ target_id: targetId, order_id: orderId });
+      operations.insert({
+        financial_operation_id: operationId,
+        order_id: orderId,
+        ledger_entry_id: ledgerEntryId,
+        operation_key: operationId,
+      });
+      matches.insert({
+        payment_match_id: randomUUID(),
+        ledger_entry_id: ledgerEntryId,
+        order_id: orderId,
+        candidate_id: null,
+        created_by_operation_id: operationId,
+        resolved_by_operation_id: matches.template.resolved_by_operation_id ? operationId : null,
+      });
+      outbox.insert({ outbox_event_id: eventId, aggregate_id: orderId, financial_operation_id: operationId });
+      deliveries.insert({
+        delivery_id: randomUUID(),
+        outbox_event_id: eventId,
+        target_id: targetId,
+        request_key: randomUUID(),
+      });
     }
-    for (const trigger of triggers) db.exec(trigger.sql);
   });
+  const seedMs = Number((performance.now() - seed).toFixed(1));
   const auth = await login(f.app);
   const rows: Array<{
     resource: string;
@@ -266,7 +211,7 @@ await withHttpFixture(async (f) => {
         count,
         fixture:
           "bulk synthetic read projections; all write triggers restored before measurement",
-        seedMs: Number((performance.now() - seed).toFixed(1)),
+        seedMs,
         rows,
         indexes,
       },

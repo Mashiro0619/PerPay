@@ -1,90 +1,56 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import type { SQLInputValue } from "node:sqlite";
+import { loadReadProjections } from "./benchmark-fixture.ts";
 import { withHttpFixture, login } from "../test/reconciliation-http-fixture.ts";
 const count = Number(process.argv[2] ?? 10000);
 assert.ok(Number.isSafeInteger(count) && count >= 100 && count <= 20000);
 await withHttpFixture(async (f) => {
   const order = f.createOrder("manual-benchmark", 9999);
   const entry = f.recordCredit("manual-benchmark", order.payableAmountCents, 1);
-  // Only disposable read projections. Financial correctness uses complete-schema HTTP tests.
-  // Triggers are restored before any measured query; no scheduler or real provider runs here.
-  f.database.write((db) => {
-    const triggers = db
-      .prepare("SELECT name, sql FROM sqlite_master WHERE type='trigger'")
-      .all() as { name: string; sql: string }[];
-    for (const trigger of triggers)
-      db.exec('DROP TRIGGER "' + trigger.name.replaceAll('"', '""') + '"');
-    const clones = [
-      "payment_orders",
-      "amount_slots",
-      "provider_raw_events",
-      "ledger_entries",
-    ].map((table) => {
-      const original = db
-        .prepare("SELECT * FROM " + table + " LIMIT 1")
-        .get() as Record<string, SQLInputValue>;
-      assert.ok(original, table);
-      const columns = Object.keys(original);
-      return {
-        table,
-        original,
-        columns,
-        insert: db.prepare(
-          "INSERT INTO " +
-            table +
-            " (" +
-            columns.join(",") +
-            ") VALUES (" +
-            columns.map(() => "?").join(",") +
-            ")",
-        ),
-      };
-    });
+  loadReadProjections(f, clone => {
+    const orders = clone("payment_orders");
+    const slots = clone("amount_slots");
+    const events = clone("provider_raw_events");
+    const entries = clone("ledger_entries");
+    const closedAt = f.baseTime + 120000;
+
     for (let i = 1; i < count; i++) {
-      const oid = randomUUID(),
-        lid = randomUUID(),
-        rawId = randomUUID();
-      const digest = createHash("sha256").update(oid).digest("hex");
-      for (const item of clones) {
-        const row = { ...item.original };
-        if (item.table === "payment_orders")
-          Object.assign(row, {
-            order_id: oid,
-            merchant_order_no: "manual-" + String(i).padStart(5, "0"),
-            idempotency_key_digest: digest,
-            product_name: "人工选择基准中文 " + i,
-            checkout_status: "CLOSED",
-            closed_at: f.baseTime + 120000,
-          });
-        if (item.table === "amount_slots")
-          Object.assign(row, {
-            slot_id: randomUUID(),
-            order_id: oid,
-            generation: i + 1,
-            released_at: f.baseTime + 120000,
-            release_reason: "CLOSED",
-          });
-        if (item.table === "provider_raw_events")
-          Object.assign(row, {
-            raw_event_id: rawId,
-            ordinal: i + 1,
-            external_event_id: "manual-ledger-" + i,
-            payload_fingerprint: digest,
-          });
-        if (item.table === "ledger_entries")
-          Object.assign(row, {
-            ledger_entry_id: lid,
-            raw_event_id: rawId,
-            external_event_id: "manual-ledger-" + String(i).padStart(5, "0"),
-            occurred_at: f.baseTime + i * 1000,
-            semantic_fingerprint: digest,
-            other_account: "基准交易方 " + i,
-          });
-        item.insert.run(...item.columns.map((k) => row[k]!));
-      }
+      const orderId = randomUUID();
+      const ledgerEntryId = randomUUID();
+      const rawEventId = randomUUID();
+      const digest = createHash("sha256").update(orderId).digest("hex");
+      const suffix = String(i).padStart(5, "0");
+
+      orders.insert({
+        order_id: orderId,
+        merchant_order_no: "manual-" + suffix,
+        idempotency_key_digest: digest,
+        product_name: "人工选择基准中文 " + i,
+        checkout_status: "CLOSED",
+        closed_at: closedAt,
+      });
+      slots.insert({
+        slot_id: randomUUID(),
+        order_id: orderId,
+        generation: i + 1,
+        released_at: closedAt,
+        release_reason: "CLOSED",
+      });
+      events.insert({
+        raw_event_id: rawEventId,
+        ordinal: i + 1,
+        external_event_id: "manual-ledger-" + i,
+        payload_fingerprint: digest,
+      });
+      entries.insert({
+        ledger_entry_id: ledgerEntryId,
+        raw_event_id: rawEventId,
+        external_event_id: "manual-ledger-" + suffix,
+        occurred_at: f.baseTime + i * 1000,
+        semantic_fingerprint: digest,
+        other_account: "基准交易方 " + i,
+      });
     }
-    for (const trigger of triggers) db.exec(trigger.sql);
   });
   const auth = await login(f.app);
   const base = "/api/admin/v1/reconciliation/settlements/manual/";
