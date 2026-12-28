@@ -90,6 +90,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
   let state = initialSnapshot(initial, false);
   const serverSnapshot = state;
   let view = state;
+  let returnSeconds: number | null = null;
   let events: AbortController | undefined;
   let pending: PendingRead | undefined;
   let failures = 0;
@@ -115,6 +116,10 @@ export function createCheckoutController(initial: CheckoutInitial) {
   const interval = () =>
     ["UNPAID", "UNAVAILABLE", "RATE_LIMITED"].includes(state.visual) ? 2500 : 30000;
 
+  function notify() {
+    for (const listener of listeners) listener();
+  }
+
   // Publish time, availability and expiry together with the order they describe.
   function emit(patch?: Partial<CheckoutSnapshot>) {
     state = { ...state, ...patch, now: serverNow(), unavailable: unavailable() };
@@ -126,7 +131,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
         state.unavailable !== view.unavailable || checkoutCountdown(state).urgent !== checkoutCountdown(view).urgent) {
       view = state;
     }
-    for (const listener of listeners) listener();
+    notify();
   }
 
   function changed(patch: Partial<CheckoutSnapshot>) {
@@ -421,9 +426,27 @@ export function createCheckoutController(initial: CheckoutInitial) {
         ? state.order?.payment_instructions
         : null;
     },
-    canAutoReturn() {
-      return !pending && state.initialized && !unavailable() &&
-        !state.revalidatingAfterRestore && state.visual === "CONFIRMED" && !state.message;
+    getReturnSeconds: () => returnSeconds,
+    startAutoReturn(seconds: number, onElapsed: () => void) {
+      returnSeconds = seconds;
+      notify();
+      const interval = window.setInterval(() => {
+        if (unavailable()) return;
+        // The final second can coincide with the scheduled 30s payment check.
+        if (seconds === 1) {
+          if (pending || !state.initialized || state.revalidatingAfterRestore ||
+              state.visual !== "CONFIRMED" || state.message) return;
+          window.clearInterval(interval);
+          onElapsed();
+          return;
+        }
+        returnSeconds = --seconds;
+        notify();
+      }, 1000);
+      return () => {
+        window.clearInterval(interval);
+        returnSeconds = null;
+      };
     },
     returnToPayment() {
       tick();

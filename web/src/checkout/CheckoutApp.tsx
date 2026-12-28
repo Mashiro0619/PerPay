@@ -111,13 +111,24 @@ function countdownText(seconds: number) {
   return (hours ? pad(hours) + ":" : "") + pad(minutes) + ":" + pad(seconds % 60);
 }
 
-function PaymentCountdown({ controller }: { controller: ReturnType<typeof createCheckoutController> }) {
+type Controller = ReturnType<typeof createCheckoutController>;
+
+function PaymentCountdown({ controller }: { controller: Controller }) {
   const seconds = useSyncExternalStore(
     controller.subscribe,
     () => checkoutCountdown(controller.getSnapshot()).seconds,
     () => checkoutCountdown(controller.getServerSnapshot()).seconds,
   );
   return countdownText(seconds);
+}
+
+function ReturnCountdown({ controller, seconds, format }: {
+  controller: Controller;
+  seconds: number;
+  format: (seconds: number) => string;
+}) {
+  const left = useSyncExternalStore(controller.subscribe, controller.getReturnSeconds, () => null);
+  return format(left ?? seconds);
 }
 
 function LocaleControl({
@@ -296,7 +307,6 @@ export function CheckoutApp({
       value: string;
       message: string;
     } | null>(null),
-    [autoReturnLeft, setAutoReturnLeft] = useState<number | null>(null),
     [autoReturnCancelled, setAutoReturnCancelled] = useState(false),
     [manualLocale, setManualLocale] = useState<ResolvedCheckoutLocale | null>(null);
   const qrImage = useRef<HTMLImageElement>(null),
@@ -601,29 +611,12 @@ export function CheckoutApp({
     }
   }, [state.visual]);
   useEffect(() => {
-    if (isPreview || !returnUrl || autoReturnSeconds === null) {
-      setAutoReturnLeft(null);
-      return;
-    }
-    let seconds = autoReturnSeconds;
-    setAutoReturnLeft(seconds);
-    const timer = window.setInterval(() => {
-      // The 30s countdown can finish while the scheduled status read is pending.
-      if (document.hidden || !navigator.onLine || (seconds === 1 && !controller.canAutoReturn())) return;
-      seconds -= 1;
-      setAutoReturnLeft(seconds);
-      if (!seconds) {
-        window.clearInterval(timer);
-        setAutoReturnCancelled(true);
-        navigateToReturnUrl(returnUrl);
-      }
-    }, 1000);
-    return () => window.clearInterval(timer);
+    if (isPreview || !returnUrl || autoReturnSeconds === null) return;
+    return controller.startAutoReturn(autoReturnSeconds, () => {
+      setAutoReturnCancelled(true);
+      navigateToReturnUrl(returnUrl);
+    });
   }, [controller, isPreview, returnUrl, autoReturnSeconds]);
-
-  const returnCountdown = isPreview || autoReturnSeconds === null
-    ? autoReturnSeconds
-    : autoReturnLeft || null;
 
   const helpUrl = checkoutHelpUrl(display.help_url);
   const retryAllowed = status.query !== null;
@@ -860,13 +853,15 @@ export function CheckoutApp({
             }}
           >
             <ArrowLeft aria-hidden="true" data-icon="inline-start" />
-            {state.visual === "CONFIRMED"
-              ? returnCountdown !== null
-                ? messages.actions.returnMerchantCountdown(returnCountdown)
-                : messages.actions.returnMerchant
-              : messages.actions.returnMerchantResolve}
+            {autoReturnSeconds !== null ? (
+              <ReturnCountdown
+                controller={controller}
+                seconds={autoReturnSeconds}
+                format={messages.actions.returnMerchantCountdown}
+              />
+            ) : state.visual === "CONFIRMED" ? messages.actions.returnMerchant : messages.actions.returnMerchantResolve}
           </a>
-          {returnCountdown !== null && (
+          {autoReturnSeconds !== null && (
             <Button
               type="button"
               variant="ghost"
