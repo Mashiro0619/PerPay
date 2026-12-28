@@ -14,6 +14,7 @@ import {
   OrderClockError,
   OrderStore,
   type AdminCloseOrderInput,
+  type CreateStoredOrderInput,
   type StoredAdminOrder,
   type StoredAdminOrderDetail,
   type StoredOrderAggregate,
@@ -25,7 +26,6 @@ import { prepareReturnUrl, ReturnUrlError, type ReturnUrlErrorCode } from "./ret
 import {
   prepareWebhookTarget,
   WebhookTargetError,
-  type PreparedWebhookTarget,
   type WebhookTargetErrorCode,
   type WebhookTargetFormat,
 } from "../notifications/model.ts";
@@ -72,9 +72,7 @@ export type OrderErrorCode =
   | "order_clock_unavailable"
   | "system_not_configured"
   | "alipay_accounts_unavailable"
-  | "webhook_disabled"
-  | "webhook_target_invalid"
-  | "webhook_target_not_allowed"
+  | WebhookTargetErrorCode
   | ReturnUrlErrorCode;
 
 export class OrderError extends Error {
@@ -94,21 +92,10 @@ export interface CreateOrderResult {
   readonly order: OrderProjection;
 }
 
-interface WebhookTargetDecision {
-  readonly target: PreparedWebhookTarget | null;
-  readonly rejection?: {
-    readonly url: string;
-    readonly code: WebhookTargetErrorCode;
-    readonly format: WebhookTargetFormat;
-  } | undefined;
-}
-
-interface ReturnUrlDecision {
-  readonly url: string | null;
-  readonly rejection?: {
-    readonly url: string;
-    readonly code: ReturnUrlErrorCode;
-  } | undefined;
+interface OrderNotificationPolicy {
+  readonly enabled: boolean;
+  readonly allowedOrigin: string | null;
+  readonly hasSecret: boolean;
 }
 
 export interface OrderAccountOptions {
@@ -180,28 +167,24 @@ export class OrderService {
   }
 
   syncCollectionProfile(
-    collection: Pick<CollectionSettings, "codePayload">,
+    { codePayload }: Pick<CollectionSettings, "codePayload">,
     providerAccountKey: string,
   ): SyncCollectionProfileResult {
-    const { payloadFingerprint, profileFingerprint } = fingerprintCollectionCodeProfile(
-      collection.codePayload,
+    return this.#runStoreOperation(() => this.#store.syncCollectionProfile({
+      codePayload,
       providerAccountKey,
-    );
-    return this.#runStoreOperation(() =>
-      this.#store.syncCollectionProfile({
-        providerAccountKey,
-        codePayload: collection.codePayload,
-        payloadFingerprint,
-        profileFingerprint,
-      }),
-    );
+      ...fingerprintCollectionCodeProfile(codePayload, providerAccountKey),
+    }));
   }
 
-  syncAccountCollectionProfile(account: AlipayAccountSnapshot): SyncCollectionProfileResult {
-    if (!account.codePayload || !account.providerAccountKey) throw new OrderError("system_not_configured", "支付宝账号还未完成配置。");
+  syncAccountCollectionProfile({ id, codePayload, providerAccountKey }: AlipayAccountSnapshot): SyncCollectionProfileResult {
+    if (!codePayload || !providerAccountKey) throw new OrderError("system_not_configured", "支付宝账号还未完成配置。");
     return this.#runStoreOperation(() => this.#store.syncCollectionProfile({
-      alipayAccountId: account.id, providerAccountKey: account.providerAccountKey!, codePayload: account.codePayload!,
-      ...fingerprintCollectionCodeProfile(account.codePayload!, account.providerAccountKey!), activate: false,
+      alipayAccountId: id,
+      codePayload,
+      providerAccountKey,
+      ...fingerprintCollectionCodeProfile(codePayload, providerAccountKey),
+      activate: false,
     }));
   }
 
@@ -212,16 +195,15 @@ export class OrderService {
   ): CreateOrderResult {
     const epay = source === "ADMIN_TEST" ? undefined : source;
     const site = this.#site();
-    const settings = this.#configuredSettings(site);
+    const { collection, providerAccountKey, webhook, advanced } = this.#orderPolicy(site);
     const clientId = site?.clientId ?? API_CLIENT_ID;
-    const webhook = settings.webhook;
     const candidates = this.#accounts && site ? collectionCandidates(site.configuration.collection,
       this.#accounts.accounts(), this.#accounts.available ?? (() => true), this.#accounts.random) : null;
     const collectionProfileIds = candidates?.map(account => this.syncAccountCollectionProfile(account).profile.profileId);
-    if (candidates === null) this.syncCollectionProfile(settings.collection, settings.providerAccountKey);
+    if (candidates === null) this.syncCollectionProfile(collection, providerAccountKey);
     const format = epay ? epay.protocol === "epay_v1" ? "EPAY_V1" : "EPAY_V2" : "NATIVE_JSON_V2";
-    const webhookTarget = this.#prepareWebhookTarget(request, webhook, format);
-    const returnUrl = this.#prepareReturnUrl(request, site ? site.configuration.return_origin : webhook.allowedOrigin);
+    const webhookTarget = prepareOrderWebhook(request.notify_url, webhook, format);
+    const returnUrl = prepareOrderReturnUrl(request.return_url, site ? site.configuration.return_origin : webhook.allowedOrigin);
     const result = this.#runStoreOperation(() =>
       this.#store.createOrder(
         {
@@ -233,19 +215,15 @@ export class OrderService {
           adminTest: source === "ADMIN_TEST",
           idempotencyKeyDigest: digestIdempotencyKey(clientId, request.idempotency_key),
           requestFingerprint: fingerprintCreateOrderRequest(request, epay ? 1 : 2),
-          ttlMilliseconds: (request.expires_in_seconds ?? settings.collection.orderTtlSeconds) * 1000,
-          allowZeroAmountOffset: settings.collection.allowZeroAmountOffset === true,
-          amountOffsetMode: settings.collection.amountOffsetMode ?? "INCREASE",
-          amountOffsetMaximumCents: settings.collection.amountOffsetMaximumCents,
-          amountReuseCooldownSeconds: settings.collection.amountReuseCooldownSeconds,
-          checkoutKeyRotationMilliseconds: settings.advanced.checkoutKeyRotationDays *
-            24 * 60 * 60 * 1_000,
-          checkoutTerminalObservationMilliseconds: settings.advanced
-            .checkoutTerminalObservationSeconds * 1_000,
-          webhookTarget: webhookTarget.target,
-          webhookTargetRejection: webhookTarget.rejection,
-          returnUrl: returnUrl.url,
-          returnUrlRejection: returnUrl.rejection,
+          ttlMilliseconds: (request.expires_in_seconds ?? collection.orderTtlSeconds) * 1000,
+          allowZeroAmountOffset: collection.allowZeroAmountOffset === true,
+          amountOffsetMode: collection.amountOffsetMode ?? "INCREASE",
+          amountOffsetMaximumCents: collection.amountOffsetMaximumCents,
+          amountReuseCooldownSeconds: collection.amountReuseCooldownSeconds,
+          checkoutKeyRotationMilliseconds: advanced.checkoutKeyRotationDays * 24 * 60 * 60 * 1_000,
+          checkoutTerminalObservationMilliseconds: advanced.checkoutTerminalObservationSeconds * 1_000,
+          ...webhookTarget,
+          ...returnUrl,
         },
         () => {
           beforeCreate?.();
@@ -255,9 +233,8 @@ export class OrderService {
     );
     switch (result.kind) {
       case "created":
-        return { created: true, order: this.#projectOrder(result.aggregate) };
       case "existing":
-        return { created: false, order: this.#projectOrder(result.aggregate) };
+        return { created: result.kind === "created", order: this.#projectOrder(result.aggregate) };
       case "archived_order":
         throw new OrderError(
           "order_archived",
@@ -274,9 +251,8 @@ export class OrderService {
           "商户订单号已经存在",
         );
       case "webhook_target_rejected":
-        throw webhookTargetOrderError(result.code);
       case "return_url_rejected":
-        throw returnUrlOrderError(result.code);
+        throw new OrderError(result.code, urlRejectionMessages[result.code]);
       case "no_eligible_amount":
         throw new OrderError("no_eligible_amount", "按本站调价规则无法生成有效的应付金额，请检查原价和调价方式。");
       case "amount_slots_exhausted":
@@ -496,128 +472,88 @@ export class OrderService {
     }
   }
 
-  #configuredSettings(site: SiteSnapshot | null): {
-    readonly collection: CollectionSettings;
-    readonly providerAccountKey: string;
-    readonly webhook: RuntimeSettingsSnapshot["webhook"];
-    readonly advanced: RuntimeSettingsSnapshot["advanced"];
-  } {
+  #orderPolicy(site: SiteSnapshot | null) {
     const settings = this.#settings();
     if (!this.#accounts && (
       settings.collection === null ||
       !isProductionProvider(settings.provider) ||
       settings.activeProviderAccountKey === null
     )) {
-      throw new OrderError(
-        "system_not_configured",
-        "收款配置未完成",
-      );
+      throw new OrderError("system_not_configured", "收款配置未完成");
     }
-    const policy = site?.configuration.policy;
+
     let collection: CollectionSettings;
-    if (policy) {
+    let webhook: OrderNotificationPolicy;
+    if (site) {
+      const { orders } = site.configuration.policy;
       collection = {
         codePayload: settings.collection?.codePayload ?? "",
-        orderTtlSeconds: policy.orders.order_ttl_seconds,
-        allowZeroAmountOffset: policy.orders.allow_zero_amount_offset,
-        amountOffsetMode: policy.orders.amount_offset_mode,
-        amountOffsetMaximumCents: policy.orders.amount_offset_maximum_cents,
-        amountReuseCooldownSeconds: policy.orders.amount_reuse_cooldown_seconds,
+        orderTtlSeconds: orders.order_ttl_seconds,
+        allowZeroAmountOffset: orders.allow_zero_amount_offset,
+        amountOffsetMode: orders.amount_offset_mode,
+        amountOffsetMaximumCents: orders.amount_offset_maximum_cents,
+        amountReuseCooldownSeconds: orders.amount_reuse_cooldown_seconds,
       };
-    } else if ("webhook" in settings) {
-      if (!settings.collection) throw new OrderError("system_not_configured", "收款配置未完成");
-      collection = settings.collection;
+      webhook = {
+        enabled: site.configuration.notifications_enabled,
+        allowedOrigin: site.configuration.notification_origin,
+        // Verify the encrypted record even for a request without a callback. Do not retain the key.
+        hasSecret: this.#sites!.notificationSecret(site.clientId) !== null,
+      };
     } else {
-      throw new Error("website order policy is required");
+      if (!("webhook" in settings)) throw new Error("website order policy is required");
+      if (!settings.collection) throw new OrderError("system_not_configured", "收款配置未完成");
+      if (!settings.webhook) throw new Error("website notification policy is required");
+      collection = settings.collection;
+      const { enabled, allowedOrigin, secret } = settings.webhook;
+      webhook = { enabled, allowedOrigin, hasSecret: secret !== null };
     }
-    const webhook = site && policy ? {
-      enabled: site.configuration.notifications_enabled, allowedOrigin: site.configuration.notification_origin,
-      secret: this.#sites!.notificationSecret(site.clientId), signingKeyFingerprint: null,
-      timeoutMilliseconds: policy.notification_delivery.timeout_milliseconds, maximumAttempts: policy.notification_delivery.maximum_attempts,
-      retryBaseMilliseconds: policy.notification_delivery.retry_base_seconds * 1000, retryMaximumMilliseconds: policy.notification_delivery.retry_maximum_seconds * 1000,
-    } : "webhook" in settings ? settings.webhook : null;
-    if (!webhook) throw new Error("website notification policy is required");
-    return {
-      collection,
-      providerAccountKey: settings.activeProviderAccountKey ?? "primary",
-      webhook,
-      advanced: settings.advanced,
-    };
-  }
-
-  #prepareWebhookTarget(
-    request: CreateOrderRequest,
-    webhook: RuntimeSettingsSnapshot["webhook"],
-    format: WebhookTargetFormat,
-  ): WebhookTargetDecision {
-    if (request.notify_url === undefined) return { target: null };
-    if (!webhook.enabled) {
-      return {
-        target: null,
-        rejection: { url: request.notify_url, code: "webhook_disabled", format },
-      };
-    }
-    if (webhook.allowedOrigin === null || (format === "NATIVE_JSON_V2" && webhook.secret === null)) {
-      throw new OrderError(
-        "system_not_configured",
-        "通知功能尚未完成配置",
-      );
-    }
-    try {
-      return {
-        target: prepareWebhookTarget(request.notify_url, webhook.allowedOrigin, format),
-      };
-    } catch (error) {
-      if (!(error instanceof WebhookTargetError)) throw error;
-      return {
-        target: null,
-        rejection: { url: request.notify_url, code: error.code, format },
-      };
-    }
-  }
-
-  #prepareReturnUrl(
-    request: CreateOrderRequest,
-    allowedOrigin: string | null,
-  ): ReturnUrlDecision {
-    if (request.return_url === undefined) return { url: null };
-    try {
-      return { url: prepareReturnUrl(request.return_url, allowedOrigin) };
-    } catch (error) {
-      if (!(error instanceof ReturnUrlError)) throw error;
-      return {
-        url: null,
-        rejection: { url: request.return_url, code: error.code },
-      };
-    }
+    const providerAccountKey = settings.activeProviderAccountKey ?? "primary";
+    return { collection, providerAccountKey, webhook, advanced: settings.advanced };
   }
 }
 
-function webhookTargetOrderError(code: WebhookTargetErrorCode): OrderError {
-  switch (code) {
-    case "webhook_disabled":
-      return new OrderError(
-        code,
-        "通知功能未启用，不能为新订单设置 notify_url",
-      );
-    case "webhook_target_not_allowed":
-      return new OrderError(
-        code,
-        "notify_url 必须位于部署配置允许的 HTTPS origin",
-      );
-    case "webhook_target_invalid":
-      return new OrderError(code, "notify_url 格式无效");
+// The store must check for a matching replay before rejecting a URL under a changed policy.
+function prepareOrderWebhook(
+  url: string | undefined,
+  policy: OrderNotificationPolicy,
+  format: WebhookTargetFormat,
+): Pick<CreateStoredOrderInput, "webhookTarget" | "webhookTargetRejection"> {
+  if (url === undefined) return { webhookTarget: null };
+  if (!policy.enabled) {
+    return { webhookTargetRejection: { url, code: "webhook_disabled", format } };
+  }
+  if (policy.allowedOrigin === null || (format === "NATIVE_JSON_V2" && !policy.hasSecret)) {
+    throw new OrderError("system_not_configured", "通知功能尚未完成配置");
+  }
+  try {
+    return { webhookTarget: prepareWebhookTarget(url, policy.allowedOrigin, format) };
+  } catch (error) {
+    if (!(error instanceof WebhookTargetError)) throw error;
+    return { webhookTargetRejection: { url, code: error.code, format } };
   }
 }
 
-function returnUrlOrderError(code: ReturnUrlErrorCode): OrderError {
-  switch (code) {
-    case "return_url_invalid":
-      return new OrderError(code, "return_url 格式无效");
-    case "return_url_not_allowed":
-      return new OrderError(code, "return_url 必须位于后台配置允许的 HTTPS origin");
+function prepareOrderReturnUrl(
+  url: string | undefined,
+  allowedOrigin: string | null,
+): Pick<CreateStoredOrderInput, "returnUrl" | "returnUrlRejection"> {
+  if (url === undefined) return { returnUrl: null };
+  try {
+    return { returnUrl: prepareReturnUrl(url, allowedOrigin) };
+  } catch (error) {
+    if (!(error instanceof ReturnUrlError)) throw error;
+    return { returnUrlRejection: { url, code: error.code } };
   }
 }
+
+const urlRejectionMessages: Record<WebhookTargetErrorCode | ReturnUrlErrorCode, string> = {
+  webhook_disabled: "通知功能未启用，不能为新订单设置 notify_url",
+  webhook_target_not_allowed: "notify_url 必须位于部署配置允许的 HTTPS origin",
+  webhook_target_invalid: "notify_url 格式无效",
+  return_url_invalid: "return_url 格式无效",
+  return_url_not_allowed: "return_url 必须位于后台配置允许的 HTTPS origin",
+};
 
 function checkoutLogo(base64: string | null) {
   if (!base64) return null;
