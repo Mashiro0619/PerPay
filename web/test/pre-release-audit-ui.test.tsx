@@ -832,6 +832,18 @@ describe("pre-release audit UI regressions", () => {
 
     pendingB.resolve(apiOk(makeLedger("led_B", "EXT-BBB")));
     await screen.findByRole("button", { name: /人工关联订单/ });
+
+    // Returning to a cached entry has no placeholder phase to hide the old dialog.
+    const lookup = vi.spyOn(api, "listManualSettlementOrders").mockResolvedValue({
+      ...apiOk([]),
+      data: { data: [], page: { next_cursor: null } },
+    });
+    await userEvent.click(screen.getByRole("button", { name: /人工关联订单/ }));
+    await screen.findByRole("dialog", { name: "选择关联订单" });
+    expect(lookup.mock.calls[0]?.[0]?.query?.ledger_entry_id).toBe("led_B");
+    rerender(<LedgerDetailView ledgerEntryId="led_A" mode="sheet" />);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(lookup).toHaveBeenCalledOnce();
   });
 
   it("keeps confirmed access rules after failed IP refresh, then clears them on denial", async () => {

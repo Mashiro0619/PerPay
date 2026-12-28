@@ -134,6 +134,10 @@ export function ManualSettlementDialog({ open, onOpenChange, siteId = null, sour
   source: Source;
 }) {
   const [submitting, setSubmitting] = useState(false);
+  // Keep the outgoing form during the exit animation. Reopening starts a new review
+  // even if the previous content is still mounted. The write lock survives both.
+  const [visit, setVisit] = useState({ open, id: 0 });
+  if (visit.open !== open) setVisit({ open, id: open ? visit.id + 1 : visit.id });
   const target = "order" in source
     ? [siteId, source.order.order_id, source.relatedLedgerId]
     : [siteId, null, source.ledger.ledger_entry_id];
@@ -144,7 +148,8 @@ export function ManualSettlementDialog({ open, onOpenChange, siteId = null, sour
         showCloseButton={!submitting}
       >
         <SettlementForm
-          key={JSON.stringify(target)}
+          key={JSON.stringify([visit.id, ...target])}
+          open={open}
           source={source}
           siteId={siteId}
           submitting={submitting}
@@ -156,7 +161,8 @@ export function ManualSettlementDialog({ open, onOpenChange, siteId = null, sour
   );
 }
 
-function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: {
+function SettlementForm({ open, source, siteId, submitting, setSubmitting, onClose }: {
+  open: boolean;
   source: Source;
   siteId: string | null;
   submitting: boolean;
@@ -180,13 +186,14 @@ function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: 
   );
 
   useEffect(() => {
-    if (q.trim() === debouncedQ) return;
+    if (!open || q.trim() === debouncedQ) return;
     const timer = window.setTimeout(() => setDebouncedQ(q.trim()), 250);
     return () => window.clearTimeout(timer);
-  }, [q, debouncedQ]);
+  }, [open, q, debouncedQ]);
 
   const candidates = useQuery({
     queryKey: paging.queryKey,
+    enabled: open,
     staleTime: 0,
     refetchOnWindowFocus: false,
     queryFn: ({ signal }): Promise<{ data: Candidate[]; page: ManualSettlementPageInfo }> => {
@@ -225,7 +232,7 @@ function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: 
     (fixedOrder?.version !== undefined && fixedOrder.version !== facts?.order_version)
   );
   const reason = review?.reason.trim() || null;
-  const ready = candidates.isSuccess && !submitting && !waiting && !stale && (!reasonRequired || reason !== null);
+  const ready = open && candidates.isSuccess && !submitting && !waiting && !stale && (!reasonRequired || reason !== null);
   const payload = ready && facts && order && ledger && delta !== null
     ? {
         order_id: order.order_id,
@@ -237,7 +244,7 @@ function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: 
       }
     : null;
 
-  const handleConfirm = async () => {
+  const handleConfirm = async (button: HTMLButtonElement) => {
     if (!payload || !review) return;
     setSubmitting(true);
     setReview({ ...review, error: undefined });
@@ -245,7 +252,8 @@ function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: 
       await submitManualSettlement(siteId, { ...payload, financial_operation_id: getOpKey(payload) });
       toast.add({ title: disputed ? "已重新确认收款" : "已人工确认收款", type: "success" });
       getOpKey.reset();
-      onClose();
+      // The keyed form may already belong to a different review.
+      if (button.isConnected) onClose();
       void refreshOperationalData();
     } catch (err) {
       setReview({ ...review, error: err instanceof Error ? err.message : "人工关联失败，请核对后重试。" });
@@ -427,7 +435,7 @@ function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: 
 
       <DialogFooter className="shrink-0">
         <Button variant="outline" disabled={submitting} onClick={onClose}>取消</Button>
-        <Button disabled={!payload} onClick={() => void handleConfirm()}>
+        <Button disabled={!payload} onClick={(event) => void handleConfirm(event.currentTarget)}>
           {submitting ? (
             <Spinner data-icon="inline-start" aria-hidden="true" />
           ) : (

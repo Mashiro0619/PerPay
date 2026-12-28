@@ -22,10 +22,10 @@ function candidates(version = order.version) {
   });
 }
 
-function review(client: QueryClient, relatedLedgerId = ledgerId) {
+function review(client: QueryClient, relatedLedgerId = ledgerId, open = true, onOpenChange = () => {}) {
   return (
     <QueryClientProvider client={client}>
-      <ManualSettlementDialog open onOpenChange={() => {}} source={{ order, relatedLedgerId }} />
+      <ManualSettlementDialog open={open} onOpenChange={onOpenChange} source={{ order, relatedLedgerId }} />
     </QueryClientProvider>
   );
 }
@@ -79,6 +79,59 @@ it("keeps the reviewed snapshot stale instead of silently submitting a refreshed
   await waitFor(() => expect(screen.getByText(/订单或流水已变化/)).toBeVisible());
   expect(screen.getByRole("button", { name: "确认已收款" })).toBeDisabled();
   expect(fetch).toHaveBeenCalledTimes(2);
+  view.unmount();
+  client.clear();
+});
+
+it("only queries a new target once its dialog opens", async () => {
+  const client = new QueryClient();
+  const fetch = vi.fn().mockResolvedValueOnce(candidates())
+    .mockResolvedValueOnce(json({ data: [], page: { next_cursor: null } }));
+  vi.stubGlobal("fetch", fetch);
+  const view = render(review(client));
+  await screen.findByText("金额一致");
+  const next = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  view.rerender(review(client, next, false));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(fetch).toHaveBeenCalledOnce();
+  view.rerender(review(client, next));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  expect(new URL((fetch.mock.calls[1]![0] as Request).url).searchParams.get("q")).toBe(next);
+  view.unmount();
+  client.clear();
+});
+
+it("clears a note when reopening before the previous dialog finishes closing", async () => {
+  const client = new QueryClient();
+  vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => candidates()));
+  const view = render(review(client));
+  await userEvent.type(await screen.findByLabelText("备注（可选）"), "旧备注");
+  view.rerender(review(client, ledgerId, false));
+  view.rerender(review(client));
+  expect(await screen.findByLabelText("备注（可选）")).toHaveValue("");
+  view.unmount();
+  client.clear();
+});
+
+it("does not dismiss the next review when a previous submission finishes", async () => {
+  const client = new QueryClient();
+  const submit = Promise.withResolvers<Response>();
+  const fetch = vi.fn().mockResolvedValueOnce(candidates()).mockReturnValueOnce(submit.promise)
+    .mockResolvedValueOnce(json({ data: [], page: { next_cursor: null } }));
+  vi.stubGlobal("fetch", fetch);
+  const change = vi.fn();
+  const view = render(review(client, ledgerId, true, change));
+  await screen.findByText("金额一致");
+  await userEvent.click(screen.getByRole("button", { name: "确认已收款" }));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  expect((fetch.mock.calls[1]![0] as Request).method).toBe("POST");
+  view.rerender(review(client, "cccccccc-cccc-4ccc-8ccc-cccccccccccc", true, change));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+  expect(screen.getByRole("button", { name: "取消" })).toBeDisabled();
+  await act(async () => submit.resolve(json({ data: {} })));
+  await waitFor(() => expect(screen.getByRole("button", { name: "取消" })).toBeEnabled());
+  expect(change).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "确认已收款" })).toBeDisabled();
   view.unmount();
   client.clear();
 });

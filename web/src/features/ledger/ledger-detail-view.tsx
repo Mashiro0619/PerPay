@@ -48,11 +48,11 @@ export function LedgerDetailView({
   backTo?: string;
 }) {
   const { demoReadOnly } = useAuth();
-  const [manualOpen, setManualOpen] = useState(false);
+  const [manualEntryId, setManualEntryId] = useState<string | null>(null);
   const [jsonTarget, setJsonTarget] = useState<{ title: string; value: unknown } | null>(null);
 
   useEffect(() => {
-    setManualOpen(false);
+    setManualEntryId(null);
     setJsonTarget(null);
   }, [ledgerEntryId]);
 
@@ -131,7 +131,7 @@ export function LedgerDetailView({
   const actionControls = (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       {canManualLink && !demoReadOnly && (
-        <Button size="sm" onClick={() => setManualOpen(true)}>
+        <Button size="sm" onClick={() => setManualEntryId(ledgerEntryId)}>
           <Link2Icon data-icon="inline-start" aria-hidden="true" />
           人工关联订单
         </Button>
@@ -503,8 +503,8 @@ export function LedgerDetailView({
 
       {source && (
         <ManualSettlementDialog
-          open={manualOpen && !staleEntry}
-          onOpenChange={setManualOpen}
+          open={manualEntryId === ledgerEntryId && !staleEntry}
+          onOpenChange={(open) => setManualEntryId(open ? ledgerEntryId : null)}
           source={{ ledger: source }}
         />
       )}
