@@ -9,6 +9,7 @@ button.primary { background: #2563eb; color: #fff; border-color: #2563eb; }
 :focus-visible { outline: 3px solid #2563eb; outline-offset: 3px; }
 a { color: #1d4ed8; text-underline-offset: 3px; }
 .page-heading, .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.page-heading button { flex-shrink: 0; }
 .page-heading { margin-bottom: 24px; } .page-heading p, .muted, .hint { color: #626978; }
 .page-heading p { font-size: 13px; overflow-wrap: anywhere; } .hint { font-size: 12px; }
 .notice { background: #fcf5e7; color: #724506; padding: 16px 20px; border-radius: 8px; margin-bottom: 12px; }
