@@ -7,6 +7,8 @@ import { api, getSessionRequestGeneration, invalidateSessionRequests, queryClien
 import { AuthProvider, useAuth } from "../src/context/auth";
 import { App } from "../src/App";
 import { exportOrdersCsv } from "../src/lib/site-api";
+import type { AdminLoginEnvelope, ErrorEnvelope } from "../src/api/generated/types.gen";
+import { apiOk, json } from "./fixtures";
 
 function setMeta(name: string, content: string) {
   let meta = document.querySelector<HTMLMetaElement>(`meta[name="${name}"]`);
@@ -28,10 +30,58 @@ function renderAuth() {
   });
 }
 
+function renderAdminApp(path: string) {
+  window.history.replaceState({}, "", path);
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <App basename="/admin" />
+    </QueryClientProvider>,
+  );
+}
+
+function loginSession(csrfToken: string): AdminLoginEnvelope["data"] {
+  return {
+    username: "admin",
+    csrf_token: csrfToken,
+    idle_expires_at: "2026-12-06T12:00:00Z",
+    absolute_expires_at: "2026-12-07T00:00:00Z",
+  };
+}
+
+function stubUnauthorizedSession(error?: ErrorEnvelope) {
+  vi.spyOn(api, "getAdministratorSession").mockResolvedValue({
+    data: undefined,
+    error,
+    response: new Response(null, { status: 401 }),
+  } as never);
+}
+
+function stubLoginAndWorkspace(csrfToken: string) {
+  const login = vi.spyOn(api, "loginAdministrator")
+    .mockResolvedValue(apiOk(loginSession(csrfToken)) as never);
+  const emptyPage = () => ({
+    data: { data: [], page: { next_cursor: null } },
+    response: json({}),
+  }) as never;
+  const unavailable = () => ({
+    data: undefined,
+    response: new Response(null, { status: 503 }),
+  }) as never;
+
+  vi.spyOn(api, "listSites").mockResolvedValue(emptyPage());
+  vi.spyOn(api, "getAdministratorSystemStatus").mockResolvedValue(unavailable());
+  vi.spyOn(api, "getRuntimeSettings").mockResolvedValue(unavailable());
+  vi.spyOn(api, "getAdministratorWorkItemSummary").mockResolvedValue(apiOk({ total: 0 }) as never);
+  vi.spyOn(api, "getAdministratorSystemAnalytics").mockResolvedValue(unavailable());
+  vi.spyOn(api, "listAdministratorWorkItems").mockResolvedValue(emptyPage());
+  vi.spyOn(api, "listAdministratorOrders").mockResolvedValue(emptyPage());
+  return login;
+}
+
 afterEach(() => {
   delete document.documentElement.dataset.perpayDemo;
-  document.querySelector('meta[name="perpay-system-name"]')?.remove();
   window.history.replaceState({}, "", "/");
+  vi.restoreAllMocks();
 });
 
 describe("admin auth & first-run setup flows", () => {
@@ -48,14 +98,7 @@ describe("admin auth & first-run setup flows", () => {
     await waitFor(() => expect(read).toHaveBeenCalledOnce());
     invalidateSessionRequests();
     queryClient.setQueryData(["new-session"], "current");
-    body.resolve(JSON.stringify({
-      data: {
-        username: "admin",
-        csrf_token: "old",
-        idle_expires_at: "2026-12-06T12:00:00Z",
-        absolute_expires_at: "2026-12-07T00:00:00Z",
-      },
-    }));
+    body.resolve(JSON.stringify({ data: loginSession("old") }));
     await rejected;
     expect(queryClient.getQueryData(sessionKey)).toBeUndefined();
     expect(queryClient.getQueryData(["new-session"])).toBe("current");
@@ -143,18 +186,11 @@ describe("admin auth & first-run setup flows", () => {
   it("shows the configured system name on the private login surface", async () => {
     setMeta("perpay-system-name", "小满商店");
     setMeta("perpay-initialized", "true");
-    vi.spyOn(api, "getAdministratorSession").mockResolvedValue({
-      data: undefined,
-      error: { error: { code: "session_invalid", message: "unauthorized", request_id: "r1" } },
-      response: new Response(null, { status: 401 }),
-    } as never);
+    stubUnauthorizedSession({
+      error: { code: "session_invalid", message: "unauthorized", request_id: "r1" },
+    });
 
-    window.history.replaceState({}, "", "/admin/orders");
-    render(
-      <QueryClientProvider client={queryClient}>
-        <App basename="/admin" />
-      </QueryClientProvider>,
-    );
+    renderAdminApp("/admin/orders");
 
     expect(await screen.findByRole("heading", { name: "登录控制台" })).toBeInTheDocument();
     expect(screen.getByText("小满商店").closest("[data-admin-auth]")).not.toBeNull();
@@ -162,19 +198,10 @@ describe("admin auth & first-run setup flows", () => {
 
   it("validates empty login password without calling API", async () => {
     setMeta("perpay-initialized", "true");
-    vi.spyOn(api, "getAdministratorSession").mockResolvedValue({
-      data: undefined,
-      error: undefined,
-      response: new Response(null, { status: 401 }),
-    } as never);
+    stubUnauthorizedSession();
     const loginSpy = vi.spyOn(api, "loginAdministrator");
 
-    window.history.replaceState({}, "", "/admin/login");
-    render(
-      <QueryClientProvider client={queryClient}>
-        <App basename="/admin" />
-      </QueryClientProvider>,
-    );
+    renderAdminApp("/admin/login");
 
     await screen.findByRole("heading", { name: "登录控制台" });
     await userEvent.click(screen.getByRole("button", { name: "登录" }));
@@ -193,57 +220,9 @@ describe("admin auth & first-run setup flows", () => {
       error: undefined,
       response: new Response(null, { status: 204 }),
     } as never);
-    const loginSpy = vi.spyOn(api, "loginAdministrator").mockResolvedValue({
-      data: {
-        data: {
-          username: "admin",
-          csrf_token: "tok",
-          idle_expires_at: "2026-12-06T12:00:00Z",
-          absolute_expires_at: "2026-12-07T00:00:00Z",
-        },
-      },
-      error: undefined,
-      response: new Response(JSON.stringify({}), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      }),
-    } as never);
+    const loginSpy = stubLoginAndWorkspace("tok");
 
-    vi.spyOn(api, "listSites").mockResolvedValue({
-      data: { data: [], page: { next_cursor: null } },
-      response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
-    } as never);
-    vi.spyOn(api, "getAdministratorSystemStatus").mockResolvedValue({
-      data: undefined,
-      response: new Response(null, { status: 503 }),
-    } as never);
-    vi.spyOn(api, "getRuntimeSettings").mockResolvedValue({
-      data: undefined,
-      response: new Response(null, { status: 503 }),
-    } as never);
-    vi.spyOn(api, "getAdministratorWorkItemSummary").mockResolvedValue({
-      data: { data: { total: 0 } },
-      response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
-    } as never);
-    vi.spyOn(api, "getAdministratorSystemAnalytics").mockResolvedValue({
-      data: undefined,
-      response: new Response(null, { status: 503 }),
-    } as never);
-    vi.spyOn(api, "listAdministratorWorkItems").mockResolvedValue({
-      data: { data: [], page: { next_cursor: null } },
-      response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
-    } as never);
-    vi.spyOn(api, "listAdministratorOrders").mockResolvedValue({
-      data: { data: [], page: { next_cursor: null } },
-      response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
-    } as never);
-
-    window.history.replaceState({}, "", "/admin/");
-    render(
-      <QueryClientProvider client={queryClient}>
-        <App basename="/admin" />
-      </QueryClientProvider>,
-    );
+    renderAdminApp("/admin/");
 
     expect(await screen.findByRole("heading", { name: "初始化管理员" })).toBeInTheDocument();
     expect(screen.queryByText("两次输入一致")).not.toBeInTheDocument();
@@ -277,12 +256,7 @@ describe("admin auth & first-run setup flows", () => {
       response: new Response(null, { status: 204 }),
     } as never);
     vi.spyOn(api, "loginAdministrator").mockRejectedValue(new Error("login failed"));
-    window.history.replaceState({}, "", "/admin/setup");
-    render(
-      <QueryClientProvider client={queryClient}>
-        <App basename="/admin" />
-      </QueryClientProvider>,
-    );
+    renderAdminApp("/admin/setup");
 
     await userEvent.type(await screen.findByLabelText("设置密码"), "strong-pass-123");
     await userEvent.type(screen.getByLabelText("确认密码"), "strong-pass-123");
@@ -305,60 +279,10 @@ describe("admin auth & first-run setup flows", () => {
     // Prime unrelated cache entry to prove clearNonSessionCache drops stale data without detaching sessionKey observer.
     queryClient.setQueryData(["stale-probe"], { leaked: true });
 
-    vi.spyOn(api, "getAdministratorSession").mockResolvedValue({
-      data: undefined,
-      response: new Response(null, { status: 401 }),
-    } as never);
-    vi.spyOn(api, "loginAdministrator").mockResolvedValue({
-      data: {
-        data: {
-          username: "admin",
-          csrf_token: "tok-fresh",
-          idle_expires_at: "2026-12-06T12:00:00Z",
-          absolute_expires_at: "2026-12-07T00:00:00Z",
-        },
-      },
-      error: undefined,
-      response: new Response(JSON.stringify({}), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      }),
-    } as never);
-    vi.spyOn(api, "listSites").mockResolvedValue({
-      data: { data: [], page: { next_cursor: null } },
-      response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
-    } as never);
-    vi.spyOn(api, "getAdministratorSystemStatus").mockResolvedValue({
-      data: undefined,
-      response: new Response(null, { status: 503 }),
-    } as never);
-    vi.spyOn(api, "getRuntimeSettings").mockResolvedValue({
-      data: undefined,
-      response: new Response(null, { status: 503 }),
-    } as never);
-    vi.spyOn(api, "getAdministratorWorkItemSummary").mockResolvedValue({
-      data: { data: { total: 0 } },
-      response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
-    } as never);
-    vi.spyOn(api, "getAdministratorSystemAnalytics").mockResolvedValue({
-      data: undefined,
-      response: new Response(null, { status: 503 }),
-    } as never);
-    vi.spyOn(api, "listAdministratorWorkItems").mockResolvedValue({
-      data: { data: [], page: { next_cursor: null } },
-      response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
-    } as never);
-    vi.spyOn(api, "listAdministratorOrders").mockResolvedValue({
-      data: { data: [], page: { next_cursor: null } },
-      response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
-    } as never);
+    stubUnauthorizedSession();
+    stubLoginAndWorkspace("tok-fresh");
 
-    window.history.replaceState({}, "", start);
-    render(
-      <QueryClientProvider client={queryClient}>
-        <App basename="/admin" />
-      </QueryClientProvider>,
-    );
+    renderAdminApp(start);
 
     await screen.findByRole("heading", { name: "登录控制台" });
     await userEvent.type(screen.getByLabelText("管理员密码"), "123456");
@@ -374,17 +298,9 @@ describe("admin auth & first-run setup flows", () => {
   it("shows read-only demo alert on login screen when demo marker is set", async () => {
     document.documentElement.dataset.perpayDemo = "readonly";
     setMeta("perpay-initialized", "true");
-    vi.spyOn(api, "getAdministratorSession").mockResolvedValue({
-      data: undefined,
-      response: new Response(null, { status: 401 }),
-    } as never);
+    stubUnauthorizedSession();
 
-    window.history.replaceState({}, "", "/admin/login");
-    render(
-      <QueryClientProvider client={queryClient}>
-        <App basename="/admin" />
-      </QueryClientProvider>,
-    );
+    renderAdminApp("/admin/login");
 
     expect(await screen.findByText(/只读演示，可查看数据，不能修改/)).toBeInTheDocument();
   });
