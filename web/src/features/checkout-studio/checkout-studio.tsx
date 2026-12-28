@@ -142,7 +142,7 @@ import {
   CheckoutThemeLibraryDialog,
   checkoutThemesQuery,
 } from "./checkout-theme-library-dialog";
-import { normalizeSiteDisplay } from "./normalize-display";
+import { useStudioSession, type StudioInput } from "./use-studio-session";
 import { StudioBlockComposer } from "./studio-block-composer";
 import { StudioCanvasDock } from "./studio-canvas-dock";
 import {
@@ -192,32 +192,9 @@ const DESIGNER_HEX_SWATCHES: ReadonlyArray<{ readonly hex: string; readonly labe
   { hex: "#18181b", label: "曜石黑" },
 ];
 
-const MAX_HISTORY = 40;
-const HISTORY_COALESCE_MS = 600;
-
-interface EditHistory {
-  past: SiteCheckoutDisplay[];
-  future: SiteCheckoutDisplay[];
-  typing?: { at: number; keys: string };
-}
-
-const EMPTY_HISTORY: EditHistory = { past: [], future: [] };
-
 function isHexInputInvalid(raw: string): boolean {
   const trimmed = raw.trim();
   return trimmed.length > 0 && !normalizeCheckoutHexColor(trimmed);
-}
-
-function diffDisplayKeys(prev: SiteCheckoutDisplay, next: SiteCheckoutDisplay): string | null {
-  const keys = Object.keys(next) as Array<keyof SiteCheckoutDisplay>;
-  const changed: string[] = [];
-  for (const key of keys) {
-    if (prev[key] === next[key]) continue;
-    if (JSON.stringify(prev[key]) !== JSON.stringify(next[key])) {
-      changed.push(key);
-    }
-  }
-  return changed.length > 0 ? changed.sort().join(",") : null;
 }
 
 function ColorSwatchDot({ hex }: { hex: string }) {
@@ -594,11 +571,7 @@ export interface CheckoutStudioProps {
   siteId?: string;
   orderPolicy?: SitePolicy["orders"];
   assetOwner?: { readonly ownerType: CheckoutAssetOwnerType; readonly ownerId: string };
-  value: Partial<SiteCheckoutDisplay> &
-    Pick<
-      SiteCheckoutDisplay,
-      "checkout_name" | "checkout_help_url" | "checkout_show_product_name"
-    >;
+  value: StudioInput;
   disabled?: boolean;
   dirty?: boolean;
   saving?: boolean;
@@ -626,7 +599,6 @@ export function CheckoutStudio({
   onReset,
 }: CheckoutStudioProps) {
   const idPrefix = useId();
-  const display = useMemo(() => normalizeSiteDisplay(value), [value]);
   const logoInputRef = useRef<HTMLInputElement>(null);
   const inspectorScrollRef = useRef<HTMLDivElement>(null);
   const railButtonRefs = useRef<Partial<Record<StudioRailTab, HTMLButtonElement | null>>>({});
@@ -645,11 +617,14 @@ export function CheckoutStudio({
     [assetOwner, siteId],
   );
   const ownerKey = `${effectiveAssetOwner.ownerType}:${effectiveAssetOwner.ownerId}`;
-  const lastOwnerKeyRef = useRef(ownerKey);
+  const { session, edit, stage, patch, applySnapshot, step, discard } = useStudioSession(ownerKey, value, onChange);
+  const {
+    display, drafts, logoFile, lastPreset, discardOpen, activeTarget,
+    previewOverride, previewLocale, past, future,
+  } = session;
 
   const [tab, setTab] = useState<StudioRailTab>("templates");
   const [drawerOpen, setDrawerOpen] = useState(true);
-  const [lastPreset, setLastPreset] = useState<string | null>(null);
   const [mobilePane, setMobilePane] = useState<"editor" | "preview">("editor");
   const [previewState, setPreviewState] = useState<CheckoutStudioPreviewState>("UNPAID");
   const [viewport, setViewport] = useState<StudioViewportMode>(() =>
@@ -662,88 +637,21 @@ export function CheckoutStudio({
   const [zoomMode, setZoomMode] = useState<StudioZoomMode>("fit");
   const [scalePercent, setScalePercent] = useState<number>(72);
   const systemTheme = useSystemTheme();
-  const [previewOverride, setPreviewTheme] = useState<"light" | "dark" | null>(null);
   const previewTheme = previewOverride ??
     (display.checkout_theme_mode === "system" ? systemTheme : display.checkout_theme_mode);
-  const [previewLocale, setPreviewLocale] = useState<ResolvedCheckoutLocale>(() =>
-    display.checkout_locale === "zh-TW" || display.checkout_locale === "en"
-      ? display.checkout_locale
-      : "zh-CN",
-  );
   const [sampleId, setSampleId] = useState<string>(CHECKOUT_STUDIO_SAMPLE_ORDERS[0]!.id);
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [fullscreenZoom, setFullscreenZoom] = useState<StudioZoomMode>("fit");
-  const [discardOpen, setDiscardOpen] = useState(false);
   const [themeLibraryOpen, setThemeLibraryOpen] = useState(false);
-  const [activeTarget, setActiveTarget] = useState<CheckoutStudioTarget | null>(null);
   const switchPreviewState = (next: CheckoutStudioPreviewState) => {
     if (next === previewState) return;
-    setActiveTarget(null);
+    edit({ activeTarget: null });
     setPreviewState(next);
   };
   const [dockAutoFocus, setDockAutoFocus] = useState(0);
   const [highlightedSection, setHighlightedSection] = useState<string | null>(null);
-  const [logoFile, setLogoFile] = useState<File | null>(null);
-  const [history, setHistory] = useState(EMPTY_HISTORY);
-  const { past, future, typing } = history;
-
-  // Keep partial inputs across tab changes without putting them into saved settings.
-  const [colorDrafts, setColorDrafts] = useState<Partial<Record<ColorFieldKey, string>>>({});
-  const previousDisplay = useRef(display);
-  const [cssDraft, setCssDraft] = useState(display.checkout_custom_css ?? "");
-
-  const syncAllDrafts = useCallback((target: SiteCheckoutDisplay) => {
-    setColorDrafts({});
-    setCssDraft(target.checkout_custom_css ?? "");
-  }, []);
-
-  // Reset history, selection, and local input drafts whenever switching site/owner.
-  useLayoutEffect(() => {
-    if (lastOwnerKeyRef.current === ownerKey) return;
-    lastOwnerKeyRef.current = ownerKey;
-    setLastPreset(null);
-    setDiscardOpen(false);
-    setHistory(EMPTY_HISTORY);
-    setLogoFile(null);
-    setActiveTarget(null);
-    syncAllDrafts(display);
-  }, [ownerKey, display, syncAllDrafts]);
-
-  // An external update to one color must leave other unfinished fields intact.
-  useEffect(() => {
-    const previous = previousDisplay.current;
-    previousDisplay.current = display;
-    const changed = COLOR_FIELD_KEYS.filter((key) => previous[key] !== display[key]);
-    if (!changed.length) return;
-    setColorDrafts((drafts) => {
-      if (!changed.some((key) => key in drafts)) return drafts;
-      const next = { ...drafts };
-      for (const key of changed) delete next[key];
-      return next;
-    });
-  }, [display]);
-
-  useEffect(() => {
-    setCssDraft(display.checkout_custom_css ?? "");
-  }, [display.checkout_custom_css]);
-
-  // A manual preview is temporary and never changes the buyer's preference.
-  useEffect(() => {
-    setPreviewTheme(null);
-  }, [ownerKey, display.checkout_theme_mode]);
-
-  // Sync preview locale when merchant explicitly switches configured checkout_locale
-  useEffect(() => {
-    if (
-      display.checkout_locale === "zh-CN" ||
-      display.checkout_locale === "zh-TW" ||
-      display.checkout_locale === "en"
-    ) {
-      setPreviewLocale(display.checkout_locale);
-    }
-  }, [display.checkout_locale]);
-
-  const getColorDraft = (key: ColorFieldKey) => colorDrafts[key] ?? display[key] ?? "";
+  const cssDraft = drafts.checkout_custom_css ?? display.checkout_custom_css ?? "";
+  const getColorDraft = (key: ColorFieldKey) => drafts[key] ?? display[key] ?? "";
   const isColorInvalid = (key: ColorFieldKey) => isHexInputInvalid(getColorDraft(key));
   const hasInvalidHexDraft = COLOR_FIELD_KEYS.some(isColorInvalid);
   const cssValidation = useMemo(() => sanitizeCheckoutCustomCss(cssDraft), [cssDraft]);
@@ -755,37 +663,7 @@ export function CheckoutStudio({
 
   useEffect(() => () => onValidationChange?.(false), [onValidationChange]);
 
-  function commitChange(next: SiteCheckoutDisplay, { coalesce = true } = {}) {
-    const keys = diffDisplayKeys(display, next);
-    if (!keys) return;
-
-    const at = Date.now();
-    const group = coalesce && typing?.keys === keys && at - typing.at < HISTORY_COALESCE_MS;
-    setHistory({
-      past: group ? past : [...past.slice(1 - MAX_HISTORY), display],
-      future: [],
-      typing: coalesce ? { at, keys } : undefined,
-    });
-    onChange(next);
-  }
-
-  function patch(updates: Partial<SiteCheckoutDisplay>, options?: { coalesce?: boolean }) {
-    commitChange({ ...display, ...updates }, options);
-  }
-
-  // Both stacks end with their nearest edit. Moving between them preserves the history limit.
-  function stepHistory(action: "undo" | "redo") {
-    const undo = action === "undo";
-    const from = undo ? past : future;
-    const next = from.at(-1);
-    if (disabled || !next) return false;
-    setHistory(undo
-      ? { past: from.slice(0, -1), future: [...future, display] }
-      : { past: [...past, display], future: from.slice(0, -1) });
-    syncAllDrafts(next);
-    onChange(next);
-    return true;
-  }
+  const stepHistory = (action: "undo" | "redo") => !disabled && step(action);
 
   function handlePreviewShortcut(shortcut: "undo" | "redo" | "save") {
     if (disabled) return;
@@ -928,13 +806,13 @@ export function CheckoutStudio({
   }, [revealSection]);
 
   const handleSelectTarget = useCallback((target: CheckoutStudioTarget) => {
-    setActiveTarget(target);
+    edit({ activeTarget: target });
     revealSection(target);
-  }, [revealSection]);
+  }, [edit, revealSection]);
 
   const handleEditTarget = useCallback(
     (target: CheckoutStudioTarget) => {
-      setActiveTarget(target);
+      edit({ activeTarget: target });
       const { inputs, choices } = studioTargets[target];
       if (inputs || choices) {
         setDockAutoFocus((count) => count + 1);
@@ -942,7 +820,7 @@ export function CheckoutStudio({
         jumpToTargetInspector(target);
       }
     },
-    [jumpToTargetInspector],
+    [edit, jumpToTargetInspector],
   );
 
   // Decoding can outlive an inspector tab. Merge just the logo into the latest edit.
@@ -966,22 +844,17 @@ export function CheckoutStudio({
         });
       },
     ).finally(() => {
-      if (active) setLogoFile(null);
+      if (active) edit({ logoFile: null });
     });
     return () => { active = false; };
-  }, [logoFile]);
-
-  const applySnapshot = (next: SiteCheckoutDisplay) => {
-    commitChange(next, { coalesce: false });
-    syncAllDrafts(next);
-  };
+  }, [edit, logoFile]);
 
   const colorFieldProps = (field: ColorFieldKey) => ({
     field,
     value: display[field],
     draft: getColorDraft(field),
     disabled,
-    onStage: (raw: string) => setColorDrafts((prev) => ({ ...prev, [field]: raw })),
+    onStage: (raw: string) => stage(field, raw),
     onCommit: (color: string | null) => patch({ [field]: color }),
   });
 
@@ -1003,7 +876,7 @@ export function CheckoutStudio({
   }
 
   const updateCssDraft = (next: string) => {
-    setCssDraft(next);
+    stage("checkout_custom_css", next);
     if (!next.trim()) {
       patch({ checkout_custom_css: null });
     } else if (sanitizeCheckoutCustomCss(next).ok) {
@@ -1257,7 +1130,7 @@ export function CheckoutStudio({
                     aria-label={label}
                     aria-pressed={previewTheme === mode}
                     title={label}
-                    onClick={() => setPreviewTheme(mode)}
+                    onClick={() => edit({ previewOverride: mode })}
                     className={cn(
                       "size-6 rounded-md transition-colors",
                       segmentedButtonCls(previewTheme === mode),
@@ -1278,7 +1151,7 @@ export function CheckoutStudio({
                     size="xs"
                     aria-pressed={previewLocale === code}
                     title={`预览语言：${RESOLVED_CHECKOUT_LOCALE_LABELS[code]}`}
-                    onClick={() => setPreviewLocale(code)}
+                    onClick={() => edit({ previewLocale: code })}
                     className={cn(
                       "h-6 rounded-md px-1.5 text-[10.5px] font-medium transition-colors @max-[15rem]/studio-header:px-[6px]",
                       segmentedButtonCls(previewLocale === code),
@@ -1341,7 +1214,7 @@ export function CheckoutStudio({
               disabled={disabled}
               onApply={applySnapshot}
               onResetDefaults={handleResetDefaults}
-              onDiscard={onReset && (dirty || hasInvalidDraft) && !saving ? () => setDiscardOpen(true) : undefined}
+              onDiscard={onReset && (dirty || hasInvalidDraft) && !saving ? () => edit({ discardOpen: true }) : undefined}
             />
             {onSave && (
               <Button
@@ -1476,12 +1349,13 @@ export function CheckoutStudio({
                             data-studio-preset={preset.id}
                             aria-pressed={active}
                             onClick={() => {
-                              const next = { ...display, ...preset.patch };
-                              commitChange(next, { coalesce: false });
-                              setLastPreset(preset.id);
-                              setColorDrafts({});
-                              setPreviewTheme(null);
-                              setActiveTarget(null);
+                              patch(preset.patch, { coalesce: false });
+                              edit({
+                                lastPreset: preset.id,
+                                drafts: { checkout_custom_css: cssDraft },
+                                previewOverride: null,
+                                activeTarget: null,
+                              });
                             }}
                             className={cn(
                               "group h-auto w-full min-w-0 items-center justify-start gap-2.5 rounded-xl border bg-background/50 p-1.5 pr-2.5 text-left transition-all",
@@ -1523,7 +1397,7 @@ export function CheckoutStudio({
                       <h3 className="text-xs font-semibold text-foreground">默认明暗模式</h3>
                       <ChoiceButtons
                         highlightOnHover
-                        {...controls.choice("checkout_theme_mode", CHECKOUT_THEME_MODE_LABELS, () => setPreviewTheme(null))}
+                        {...controls.choice("checkout_theme_mode", CHECKOUT_THEME_MODE_LABELS, () => edit({ previewOverride: null }))}
                         gridClassName="flex flex-wrap gap-1.5 @min-[15rem]/theme-mode:grid @min-[15rem]/theme-mode:grid-cols-[1.3fr_1fr_1fr]"
                         buttonClassName="min-w-0 max-w-full flex-auto px-2 py-1.5 text-xs whitespace-normal transition-colors"
                       />
@@ -1900,7 +1774,7 @@ export function CheckoutStudio({
                             onChange={({ currentTarget }) => {
                               const file = currentTarget.files?.[0];
                               currentTarget.value = "";
-                              if (file && !disabled && !logoFile) setLogoFile(file);
+                              if (file && !disabled && !logoFile) edit({ logoFile: file });
                             }}
                           />
                           <Button
@@ -1922,7 +1796,7 @@ export function CheckoutStudio({
                               size="icon-xs"
                               aria-label="移除商户 Logo"
                               onClick={() => {
-                                setLogoFile(null);
+                                edit({ logoFile: null });
                                 patch({ checkout_logo_png_base64: null });
                               }}
                             >
@@ -2526,7 +2400,7 @@ export function CheckoutStudio({
               disabled={disabled}
               onPatch={patch}
               onOpenInspector={jumpToTargetInspector}
-              onDismiss={() => setActiveTarget(null)}
+              onDismiss={() => edit({ activeTarget: null })}
             />
           </section>
         </div>
@@ -2534,7 +2408,7 @@ export function CheckoutStudio({
 
       <ConfirmDialog
         open={discardOpen}
-        onOpenChange={setDiscardOpen}
+        onOpenChange={(discardOpen) => edit({ discardOpen })}
         title="放弃全部修改？"
         description="将恢复到上次保存的收银台外观，未保存的修改和撤销记录都会清空。"
         confirmLabel="放弃全部修改"
@@ -2542,11 +2416,7 @@ export function CheckoutStudio({
         destructive
         confirmDisabled={disabled || saving}
         onConfirm={() => {
-          setDiscardOpen(false);
-          setHistory(EMPTY_HISTORY);
-          setLogoFile(null);
-          syncAllDrafts(display);
-          setLastPreset(null);
+          discard();
           onReset?.();
         }}
       />
@@ -2571,7 +2441,7 @@ export function CheckoutStudio({
               size="icon-xs"
               aria-label="切换全屏预览明暗"
               aria-pressed={previewTheme === "dark"}
-              onClick={() => setPreviewTheme(previewTheme === "light" ? "dark" : "light")}
+              onClick={() => edit({ previewOverride: previewTheme === "light" ? "dark" : "light" })}
             >
               {previewTheme === "dark" ? (
                 <SunIcon className="size-3.5" aria-hidden="true" />

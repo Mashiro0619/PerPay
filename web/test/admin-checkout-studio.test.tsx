@@ -423,6 +423,33 @@ describe("CheckoutStudio 1:1 workbench", () => {
     expect(screen.getByRole("button", { name: "撤销更改" })).toBeDisabled();
   });
 
+  it("honors repeated undo and redo commands received before the next render", async () => {
+    const user = userEvent.setup();
+    render(<StudioHarness />);
+    await user.click(screen.getByRole("tab", { name: "内容" }));
+    const name = screen.getByLabelText("收银台品牌名");
+    const subtitle = screen.getByLabelText("品牌副标题（可选）");
+    fireEvent.change(name, { target: { value: "新名称" } });
+    fireEvent.change(subtitle, { target: { value: "新文案" } });
+
+    function twice(key: string) {
+      act(() => {
+        for (let i = 0; i < 2; i++) {
+          fireEvent.keyDown(window, { key, ctrlKey: true });
+        }
+      });
+    }
+
+    twice("z");
+    expect(name).toHaveValue("星辰商店");
+    expect(subtitle).toHaveValue("");
+    expect(screen.getByRole("button", { name: "撤销更改" })).toBeDisabled();
+    twice("y");
+    expect(name).toHaveValue("新名称");
+    expect(subtitle).toHaveValue("新文案");
+    expect(screen.getByRole("button", { name: "重做更改" })).toBeDisabled();
+  });
+
   it("isolates undo history across site switches, blocks Ctrl+S on invalid CSS, clears stale drafts on discard/blur, and coalesces rapid edits", async () => {
     const user = userEvent.setup();
     const onSave = vi.fn();

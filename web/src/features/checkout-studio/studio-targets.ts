@@ -24,6 +24,7 @@ type Fields = typeof CHECKOUT_FIELDS;
 type FieldsOfKind<Kind> = keyof {
   [K in keyof Fields as Fields[K]["kind"] extends Kind ? K : never]: unknown;
 };
+export type StudioDraftField = FieldsOfKind<"color" | "css">;
 export type StudioTextField = FieldsOfKind<"text"> | "checkout_name" | "checkout_help_url";
 type ChoiceField = FieldsOfKind<"choice">;
 type FlagField = FieldsOfKind<"flag"> | "checkout_show_product_name";
