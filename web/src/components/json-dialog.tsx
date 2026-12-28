@@ -1,12 +1,5 @@
 import { useMemo } from "react";
-import {
-  CodeBlock,
-  CodeBlockActions,
-  CodeBlockContent,
-  CodeBlockCopyButton,
-  CodeBlockHeader,
-  CodeBlockTitle,
-} from "@/components/ui/code-block";
+import { CodeBlock } from "@/components/ui/code-block";
 import {
   Dialog,
   DialogContent,
@@ -15,6 +8,27 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+
+function JsonPreview({ label, value }: { label: string; value: unknown }) {
+  const text = useMemo(() => {
+    if (typeof value === "string") return value;
+    try {
+      return JSON.stringify(value ?? null, null, 2) ?? String(value);
+    } catch {
+      return String(value);
+    }
+  }, [value]);
+
+  return (
+    <CodeBlock
+      title={label}
+      value={text}
+      language={label.toUpperCase().includes("JSON") ? "json" : "text"}
+      className="max-h-[60dvh]"
+      maxHeight="max-h-[52dvh]"
+    />
+  );
+}
 
 export function JsonDialog({
   open,
@@ -33,15 +47,6 @@ export function JsonDialog({
   label?: string;
   privateSurface?: boolean;
 }) {
-  const text = useMemo(() => {
-    if (typeof value === "string") return value;
-    try {
-      return JSON.stringify(value ?? null, null, 2);
-    } catch {
-      return String(value);
-    }
-  }, [value]);
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -54,17 +59,7 @@ export function JsonDialog({
             {description ?? title}
           </DialogDescription>
         </DialogHeader>
-        <CodeBlock size="sm" className="max-h-[60dvh]">
-          <CodeBlockHeader>
-            <CodeBlockTitle>{label}</CodeBlockTitle>
-            <CodeBlockActions>
-              <CodeBlockCopyButton value={text} />
-            </CodeBlockActions>
-          </CodeBlockHeader>
-          <CodeBlockContent wrap language={label.toUpperCase().includes("JSON") ? "json" : "text"} className="max-h-[52dvh]">
-            {text}
-          </CodeBlockContent>
-        </CodeBlock>
+        <JsonPreview label={label} value={value} />
         <DialogFooter showCloseButton />
       </DialogContent>
     </Dialog>

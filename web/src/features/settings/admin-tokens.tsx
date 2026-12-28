@@ -8,9 +8,7 @@ import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { SecretDialog } from "@/components/secret-dialog";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
-import {
-  CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockTitle,
-} from "@/components/ui/code-block";
+import { CodeBlock } from "@/components/ui/code-block";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -166,13 +164,7 @@ export function AdminTokensSection() {
         )}
 
         <Disclosure variant="bordered" label="MCP 客户端配置" hint="复制后在本机填入令牌">
-          <CodeBlock size="sm">
-            <CodeBlockHeader>
-              <CodeBlockTitle>Streamable HTTP</CodeBlockTitle>
-              <CodeBlockActions><CodeBlockCopyButton value={template} /></CodeBlockActions>
-            </CodeBlockHeader>
-            <CodeBlockContent wrap>{template}</CodeBlockContent>
-          </CodeBlock>
+          <CodeBlock title="Streamable HTTP" value={template} />
         </Disclosure>
         <SecretDialog open={created !== null} oneTime title="保存管理令牌" secretLabel="管理令牌"
           secret={created} onOpenChange={open => !open && setCreated(null)}

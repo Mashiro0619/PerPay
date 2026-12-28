@@ -2,14 +2,7 @@ import { useState } from "react";
 import { EyeIcon, EyeOffIcon, ShieldAlertIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import {
-  CodeBlock,
-  CodeBlockActions,
-  CodeBlockContent,
-  CodeBlockCopyButton,
-  CodeBlockHeader,
-  CodeBlockTitle,
-} from "@/components/ui/code-block";
+import { CodeBlock } from "@/components/ui/code-block";
 import {
   Dialog,
   DialogContent,
@@ -73,40 +66,27 @@ export function SecretDialog({
           </Alert>
         )}
         {secret && (
-          <CodeBlock size="sm">
-            <CodeBlockHeader>
-              <CodeBlockTitle>{secretLabel}</CodeBlockTitle>
-              <CodeBlockActions>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-pressed={revealed}
-                  aria-label={revealed ? "遮挡内容" : "显示明文"}
-                  onClick={() => setRevealed((v) => !v)}
-                >
-                  {revealed ? <EyeOffIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
-                </Button>
-                <CodeBlockCopyButton value={secret} />
-              </CodeBlockActions>
-            </CodeBlockHeader>
-            <CodeBlockContent wrap className="max-h-48">
-              {revealed ? secret : masked}
-            </CodeBlockContent>
-          </CodeBlock>
+          <CodeBlock
+            title={secretLabel}
+            value={secret}
+            displayValue={revealed ? secret : masked}
+            maxHeight="max-h-48"
+            actions={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-pressed={revealed}
+                aria-label={revealed ? "遮挡内容" : "显示明文"}
+                onClick={() => setRevealed((v) => !v)}
+              >
+                {revealed ? <EyeOffIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
+              </Button>
+            }
+          />
         )}
         {publicKey && (
-          <CodeBlock size="sm">
-            <CodeBlockHeader>
-              <CodeBlockTitle>{publicKeyLabel}</CodeBlockTitle>
-              <CodeBlockActions>
-                <CodeBlockCopyButton value={publicKey} />
-              </CodeBlockActions>
-            </CodeBlockHeader>
-            <CodeBlockContent wrap className="max-h-40">
-              {publicKey}
-            </CodeBlockContent>
-          </CodeBlock>
+          <CodeBlock title={publicKeyLabel} value={publicKey} maxHeight="max-h-40" />
         )}
         <DialogFooter showCloseButton />
       </DialogContent>

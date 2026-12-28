@@ -29,14 +29,7 @@ import { StatusDot, StatusPill } from "@/components/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  CodeBlock,
-  CodeBlockActions,
-  CodeBlockContent,
-  CodeBlockCopyButton,
-  CodeBlockHeader,
-  CodeBlockTitle,
-} from "@/components/ui/code-block";
+import { CodeBlock } from "@/components/ui/code-block";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
@@ -445,17 +438,7 @@ export function NotificationDetailView({
 
   const payloadDisclosure = (
     <Disclosure variant="bordered" label="查看回调内容" hint={event.event_type}>
-      <CodeBlock size="sm">
-        <CodeBlockHeader>
-          <CodeBlockTitle>JSON</CodeBlockTitle>
-          <CodeBlockActions>
-            <CodeBlockCopyButton value={payloadText} />
-          </CodeBlockActions>
-        </CodeBlockHeader>
-        <CodeBlockContent language="json" wrap className="max-h-72">
-          {payloadText}
-        </CodeBlockContent>
-      </CodeBlock>
+      <CodeBlock title="JSON" value={payloadText} language="json" maxHeight="max-h-72" />
     </Disclosure>
   );
 

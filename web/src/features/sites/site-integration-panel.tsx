@@ -30,14 +30,7 @@ import { SecretDialog } from "@/components/secret-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
-import {
-  CodeBlock,
-  CodeBlockActions,
-  CodeBlockContent,
-  CodeBlockCopyButton,
-  CodeBlockHeader,
-  CodeBlockTitle,
-} from "@/components/ui/code-block";
+import { CodeBlock, CodeBlockCopyButton } from "@/components/ui/code-block";
 import {
   Dialog,
   DialogContent,
@@ -820,15 +813,7 @@ export function SiteIntegrationPanel({
               </div>
             ))}
           </div>
-          <CodeBlock size="sm">
-            <CodeBlockHeader>
-              <CodeBlockTitle>.env 脱敏模板</CodeBlockTitle>
-              <CodeBlockActions>
-                <CodeBlockCopyButton value={envSnippet} />
-              </CodeBlockActions>
-            </CodeBlockHeader>
-            <CodeBlockContent wrap>{envSnippet}</CodeBlockContent>
-          </CodeBlock>
+          <CodeBlock title=".env 脱敏模板" value={envSnippet} />
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"

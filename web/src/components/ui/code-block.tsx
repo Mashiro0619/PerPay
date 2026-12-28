@@ -1,164 +1,43 @@
 import * as React from "react"
-import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 import { CheckIcon, CopyIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
 
+const JSON_HIGHLIGHT_LIMIT = 40_000
 const JSON_TOKEN_RE =
-  /("(?:\\u[0-9a-fA-F]{4}|\\[^u]|[^\\"])*")(\s*:)?|\b(true|false)\b|\b(null)\b|(-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)|([{}[\],:])/g
+  /("(?:\\u[0-9a-fA-F]{4}|\\[^u]|[^\\"])*")(\s*:)?|\b(true|false)\b|\b(null)\b|(-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)|[{}[\],:]/g
 
-function highlightJsonText(source: string): React.ReactNode {
-  // Guard very large payloads so main-thread rendering remains instantaneous.
-  if (source.length > 40_000) return source
+function highlightJsonText(source: string) {
+  if (source.length > JSON_HIGHLIGHT_LIMIT) return source
   const out: React.ReactNode[] = []
   let last = 0
-  let match: RegExpExecArray | null
-  let key = 0
-  JSON_TOKEN_RE.lastIndex = 0
-  while ((match = JSON_TOKEN_RE.exec(source)) !== null) {
+  const token = (className: string, value: string) => {
+    out.push(<span key={out.length} className={className}>{value}</span>)
+  }
+  for (const match of source.matchAll(JSON_TOKEN_RE)) {
     if (match.index > last) out.push(source.slice(last, match.index))
-    const [full, str, colon, bool, nil, num, punct] = match
-    if (str !== undefined) {
-      if (colon !== undefined) {
-        out.push(
-          <span key={key++} className="code-tok-key">
-            {str}
-          </span>
-        )
-        out.push(
-          <span key={key++} className="code-tok-punct">
-            {colon}
-          </span>
-        )
-      } else {
-        out.push(
-          <span key={key++} className="code-tok-str">
-            {str}
-          </span>
-        )
-      }
-    } else if (bool !== undefined) {
-      out.push(
-        <span key={key++} className="code-tok-bool">
-          {bool}
-        </span>
-      )
-    } else if (nil !== undefined) {
-      out.push(
-        <span key={key++} className="code-tok-null">
-          {nil}
-        </span>
-      )
-    } else if (num !== undefined) {
-      out.push(
-        <span key={key++} className="code-tok-num">
-          {num}
-        </span>
-      )
-    } else if (punct !== undefined) {
-      out.push(
-        <span key={key++} className="code-tok-punct">
-          {punct}
-        </span>
-      )
-    } else {
-      out.push(full)
-    }
+    const [full, str, colon, bool, nil, num] = match
+    if (str && colon) {
+      token("code-tok-key", str)
+      token("code-tok-punct", colon)
+    } else if (str) token("code-tok-str", str)
+    else if (bool) token("code-tok-bool", bool)
+    else if (nil) token("code-tok-null", nil)
+    else if (num) token("code-tok-num", num)
+    else token("code-tok-punct", full)
     last = match.index + full.length
   }
   if (last < source.length) out.push(source.slice(last))
   return out
 }
 
-const codeBlockVariants = cva(
-  "group/code-block relative flex w-full min-w-0 flex-col overflow-hidden rounded-lg text-sm has-[>[data-slot=code-block-content]:focus-visible]:ring-3 has-[>[data-slot=code-block-content]:focus-visible]:ring-ring data-[size=sm]:text-xs",
-  {
-    variants: {
-      variant: {
-        default:
-          "border border-input bg-muted/35 text-foreground has-[>[data-slot=code-block-content]:focus-visible]:border-ring dark:bg-input/30",
-        destructive:
-          "border border-destructive/30 text-destructive dark:border-destructive/40",
-      },
-    },
-    defaultVariants: {
-      variant: "default",
-    },
-  }
-)
-
-function CodeBlock({
-  className,
-  variant = "default",
-  size = "default",
-  ...props
-}: React.ComponentProps<"div"> &
-  VariantProps<typeof codeBlockVariants> & { size?: "default" | "sm" }) {
-  return (
-    <div
-      data-slot="code-block"
-      data-variant={variant}
-      data-size={size}
-      className={cn(codeBlockVariants({ variant }), className)}
-      {...props}
-    />
-  )
-}
-
-function CodeBlockHeader({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="code-block-header"
-      className={cn(
-        "flex min-w-0 shrink-0 items-center gap-2 px-3 pt-2.5 text-muted-foreground group-data-[size=sm]/code-block:px-2.5 group-data-[size=sm]/code-block:pt-2 group-data-[variant=destructive]/code-block:text-destructive *:has-[>[data-slot=code-block-title]]:min-w-0",
-        className
-      )}
-      {...props}
-    />
-  )
-}
-
-function CodeBlockTitle({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="code-block-title"
-      className={cn(
-        "min-w-0 truncate font-sans text-sm font-medium text-foreground group-data-[size=sm]/code-block:text-xs group-data-[variant=destructive]/code-block:text-destructive [&_svg]:pointer-events-none [&_svg]:inline-block [&_svg]:align-middle [&_svg:not([class*='size-'])]:size-3.5 *:[svg]:me-1.5",
-        className
-      )}
-      {...props}
-    />
-  )
-}
-
-function CodeBlockActions({
-  className,
-  ...props
-}: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="code-block-actions"
-      className={cn(
-        "-my-1 ms-auto -me-1.5 flex shrink-0 items-center gap-1 [[data-slot=code-block]>&]:absolute [[data-slot=code-block]>&]:end-2 [[data-slot=code-block]>&]:top-2 [[data-slot=code-block]>&]:z-10 [[data-slot=code-block]>&]:m-0 [[data-slot=code-block]>&]:opacity-0 [[data-slot=code-block]>&]:transition-opacity [[data-slot=code-block]>&]:group-focus-within/code-block:opacity-100 [[data-slot=code-block]>&]:group-hover/code-block:opacity-100 group-data-[size=sm]/code-block:[[data-slot=code-block]>&]:end-1.5 group-data-[size=sm]/code-block:[[data-slot=code-block]>&]:top-1.5 [[data-slot=code-block]>&]:pointer-coarse:opacity-100 [[data-slot=code-block]>&]:*:[button]:bg-background [[data-slot=code-block]>&]:*:[button]:ring-1 [[data-slot=code-block]>&]:*:[button]:ring-foreground/10",
-        className
-      )}
-      {...props}
-    />
-  )
-}
-
-function CodeBlockCopyButton({
+export function CodeBlockCopyButton({
   value,
   label = "复制",
   copiedLabel = "已复制",
-  variant = "ghost",
-  size = "icon-xs",
-  className,
-  onClick,
-  ...props
-}: React.ComponentProps<typeof Button> & {
+}: {
   value: string
   label?: string
   copiedLabel?: string
@@ -176,13 +55,28 @@ function CodeBlockCopyButton({
   }, [value])
 
   React.useEffect(() => {
-    if (state === "idle") {
+    if (state === "idle") return
+    const timeout = setTimeout(() => setState("idle"), state === "error" ? 5000 : 2000)
+    return () => clearTimeout(timeout)
+  }, [state])
+
+  async function copy() {
+    const current = ++request.current
+    setState("idle")
+    try {
+      await navigator.clipboard.writeText(value)
+    } catch {
+      if (current === request.current) setState("error")
       return
     }
-
-    const timeout = setTimeout(() => setState("idle"), failed ? 5000 : 2000)
-    return () => clearTimeout(timeout)
-  }, [state, failed])
+    if (current !== request.current) return
+    setState("success")
+    toast.add({
+      title: copiedLabel === "已复制" ? "已复制到剪贴板" : copiedLabel,
+      type: "success",
+      timeout: 1400,
+    })
+  }
 
   return (
     <>
@@ -191,35 +85,10 @@ function CodeBlockCopyButton({
         data-slot="code-block-copy-button"
         data-copied={copied || undefined}
         data-copy-state={state}
-        variant={variant}
-        size={size}
+        variant="ghost"
+        size="icon-xs"
         aria-label={copied ? copiedLabel : label}
-        className={cn(className)}
-        onClick={(event) => {
-          onClick?.(event)
-          const current = ++request.current
-          if (!navigator.clipboard) {
-            setState("error")
-            return
-          }
-          setState("idle")
-          navigator.clipboard
-            .writeText(value)
-            .then(() => {
-              if (current === request.current) {
-                setState("success")
-                toast.add({
-                  title: copiedLabel === "已复制" ? "已复制到剪贴板" : copiedLabel,
-                  type: "success",
-                  timeout: 1400,
-                })
-              }
-            })
-            .catch(() => {
-              if (current === request.current) setState("error")
-            })
-        }}
-        {...props}
+        onClick={copy}
       >
         {copied ? (
           <CheckIcon data-copy-feedback aria-hidden="true" />
@@ -241,102 +110,69 @@ function CodeBlockCopyButton({
   )
 }
 
-function CodeBlockContent({
-  className,
-  children,
-  wrap = false,
-  lineNumbers = false,
+export function CodeBlock({
+  title,
+  value,
+  displayValue = value,
   language,
-  ...props
-}: Omit<React.ComponentProps<"pre">, "style"> & {
-  wrap?: boolean
-  lineNumbers?: boolean
+  maxHeight,
+  className,
+  actions,
+}: {
+  title: string
+  value: string
+  displayValue?: string
   language?: "json" | "text"
+  maxHeight?: string
+  className?: string
+  actions?: React.ReactNode
 }) {
-  const isJson = language === "json"
+  const content = React.useMemo(
+    () => language === "json"
+      ? <span className="min-w-0">{highlightJsonText(displayValue)}</span>
+      : displayValue,
+    [displayValue, language]
+  )
   return (
-    <pre
-      data-slot="code-block-content"
-      data-wrap={wrap || undefined}
-      data-numbered={lineNumbers || undefined}
-      dir="ltr"
-      tabIndex={0}
+    <div
+      data-slot="code-block"
+      data-variant="default"
+      data-size="sm"
       className={cn(
-        "min-h-0 min-w-0 scroll-fade-x overflow-auto px-3 py-3 text-start font-mono leading-relaxed outline-none group-has-data-[slot=code-block-footer]/code-block:pb-2 group-has-data-[slot=code-block-header]/code-block:pt-2 group-data-[size=sm]/code-block:px-2.5 group-data-[size=sm]/code-block:py-2 group-data-[size=sm]/code-block:group-has-data-[slot=code-block-header]/code-block:pt-1.5 data-numbered:[counter-reset:line_0] data-wrap:scroll-fade-y data-wrap:wrap-break-word data-wrap:whitespace-pre-wrap",
+        "relative flex w-full min-w-0 flex-col overflow-hidden rounded-lg border border-input bg-muted/35 text-xs text-foreground dark:bg-input/30",
+        "has-[>[data-slot=code-block-content]:focus-visible]:border-ring has-[>[data-slot=code-block-content]:focus-visible]:ring-3 has-[>[data-slot=code-block-content]:focus-visible]:ring-ring",
         className
       )}
-      {...props}
     >
-      <code
-        data-slot="code-block-code"
-        className="grid min-h-lh min-w-max content-start in-data-numbered:grid-cols-[auto_1fr] in-data-wrap:min-w-0 in-data-wrap:wrap-anywhere"
+      <div
+        data-slot="code-block-header"
+        className="flex min-w-0 shrink-0 items-center gap-2 px-2.5 pt-2 text-muted-foreground"
       >
-        {lineNumbers && typeof children === "string"
-          ? children
-              .replace(/\n$/, "")
-              .split("\n")
-              .map((line, index) => (
-                <CodeBlockLine key={index}>
-                  {isJson ? highlightJsonText(line) : line}
-                </CodeBlockLine>
-              ))
-          : isJson && typeof children === "string"
-            ? <span className="min-w-0">{highlightJsonText(children)}</span>
-            : children}
-      </code>
-    </pre>
+        <div
+          data-slot="code-block-title"
+          className="min-w-0 truncate font-sans text-xs font-medium text-foreground"
+        >
+          {title}
+        </div>
+        <div data-slot="code-block-actions" className="-my-1 ms-auto -me-1.5 flex shrink-0 items-center gap-1">
+          {actions}
+          <CodeBlockCopyButton value={value} />
+        </div>
+      </div>
+      <pre
+        data-slot="code-block-content"
+        data-wrap
+        dir="ltr"
+        tabIndex={0}
+        className={cn(
+          "min-h-0 min-w-0 scroll-fade-x scroll-fade-y overflow-auto px-2.5 pt-1.5 pb-2 text-start font-mono leading-relaxed wrap-break-word whitespace-pre-wrap outline-none",
+          maxHeight
+        )}
+      >
+        <code data-slot="code-block-code" className="grid min-h-lh min-w-0 content-start wrap-anywhere">
+          {content}
+        </code>
+      </pre>
+    </div>
   )
-}
-
-const codeBlockLineVariants = cva(
-  "relative -mx-3 block min-h-lh px-3 group-data-[size=sm]/code-block:-mx-2.5 group-data-[size=sm]/code-block:px-2.5 before:min-w-6 before:text-end before:text-muted-foreground after:absolute after:start-1 after:top-0 after:text-muted-foreground after:select-none in-data-numbered:col-span-2 in-data-numbered:grid in-data-numbered:grid-cols-subgrid in-data-numbered:gap-x-3 in-data-numbered:[counter-increment:line] in-data-numbered:before:content-[counter(line)] in-data-numbered:before:select-none in-data-numbered:supports-[content:counter(line)_/_'']:before:content-[counter(line)_/_'']",
-  {
-    variants: {
-      variant: {
-        default: "",
-        added: "bg-muted after:content-['+']",
-        removed: "bg-destructive/10 after:text-destructive after:content-['−']",
-        highlighted: "bg-muted",
-      },
-    },
-    defaultVariants: {
-      variant: "default",
-    },
-  }
-)
-
-function CodeBlockLine({
-  className,
-  variant = "default",
-  children,
-  ...props
-}: React.ComponentProps<"span"> & VariantProps<typeof codeBlockLineVariants>) {
-  const empty =
-    children === undefined ||
-    children === null ||
-    children === "" ||
-    (Array.isArray(children) && children.length === 0)
-
-  return (
-    <span
-      data-slot="code-block-line"
-      data-variant={variant}
-      className={cn(codeBlockLineVariants({ variant }), className)}
-      {...props}
-    >
-      <span data-slot="code-block-line-content" className="min-w-0">
-        {empty ? "\n" : children}
-      </span>
-    </span>
-  )
-}
-
-export {
-  CodeBlock,
-  CodeBlockHeader,
-  CodeBlockTitle,
-  CodeBlockActions,
-  CodeBlockCopyButton,
-  CodeBlockContent,
-  CodeBlockLine,
 }

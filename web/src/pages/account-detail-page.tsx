@@ -23,14 +23,7 @@ import { StatusPill } from "@/components/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
-import {
-  CodeBlock,
-  CodeBlockActions,
-  CodeBlockContent,
-  CodeBlockCopyButton,
-  CodeBlockHeader,
-  CodeBlockTitle,
-} from "@/components/ui/code-block";
+import { CodeBlock } from "@/components/ui/code-block";
 import {
   Dialog,
   DialogContent,
@@ -107,22 +100,6 @@ function WithDisabledTooltip({ reason, children }: { reason: string | null; chil
       <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>{children}</TooltipTrigger>
       <TooltipContent>{reason}</TooltipContent>
     </Tooltip>
-  );
-}
-
-function PublicKeyCodeBlock({ title, value, maxHeight }: { title: string; value: string; maxHeight: string }) {
-  return (
-    <CodeBlock size="sm">
-      <CodeBlockHeader>
-        <CodeBlockTitle>{title}</CodeBlockTitle>
-        <CodeBlockActions>
-          <CodeBlockCopyButton value={value} />
-        </CodeBlockActions>
-      </CodeBlockHeader>
-      <CodeBlockContent wrap className={maxHeight}>
-        {value}
-      </CodeBlockContent>
-    </CodeBlock>
   );
 }
 
@@ -869,7 +846,7 @@ function AccountEditor({ accountId }: { accountId: string }) {
                       )}
                     </ol>
                   </div>
-                  <PublicKeyCodeBlock title="新应用公钥" value={pendingKey.public_key} maxHeight="max-h-28" />
+                  <CodeBlock title="新应用公钥" value={pendingKey.public_key} maxHeight="max-h-28" />
                   {!demoReadOnly && (
                     <div className="flex flex-wrap items-center gap-2">
                       <Button
@@ -1052,7 +1029,7 @@ function AccountEditor({ accountId }: { accountId: string }) {
               </DialogDescription>
             </DialogHeader>
             {account.application_public_key && (
-              <PublicKeyCodeBlock title="RSA2 应用公钥" value={account.application_public_key} maxHeight="max-h-56" />
+              <CodeBlock title="RSA2 应用公钥" value={account.application_public_key} maxHeight="max-h-56" />
             )}
             <DialogFooter showCloseButton />
           </DialogContent>
