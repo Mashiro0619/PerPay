@@ -97,7 +97,7 @@ function readInitialSidebarOpen(): boolean {
   return true;
 }
 
-const ALL_SITES_COMMAND_VALUE = "all";
+const ALL_SITES_COMMAND_VALUE = ":all";
 
 function siteMonogram(name: string, fallbackId?: string): string {
   const trimmed = name.trim();

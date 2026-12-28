@@ -28,7 +28,7 @@ export const statusKey = ["status"] as const;
 export const settingsKey = ["settings"] as const;
 export const accountsKey = ["alipay-accounts"] as const;
 export const workItemsSummaryKey = (siteId: string | null) =>
-  ["work-items-summary", siteId ?? "all"] as const;
+  ["work-items-summary", siteId] as const;
 
 interface TestPaymentDialogState {
   readonly open: boolean;

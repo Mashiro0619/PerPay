@@ -283,7 +283,7 @@ export function OverviewPage() {
   const todayIso = beijingDate();
 
   const analyticsQuery = useQuery({
-    queryKey: ["analytics", siteId ?? "all", rangeNum],
+    queryKey: ["analytics", siteId, rangeNum],
     queryFn: ({ signal }) => fetchAnalytics(siteId, rangeNum, signal),
   });
 
@@ -300,7 +300,7 @@ export function OverviewPage() {
   });
 
   const recentOrdersQuery = useQuery({
-    queryKey: ["overview-recent-orders", siteId ?? "all"],
+    queryKey: ["overview-recent-orders", siteId],
     queryFn: ({ signal }) =>
       fetchOrders(
         siteId,
@@ -1155,7 +1155,7 @@ export function OverviewPage() {
       >
         {activeOrderId && (
           <OrderDetailView
-            key={`${siteId ?? "all"}:${activeOrderId}`}
+            key={`${siteId ?? ""}:${activeOrderId}`}
             orderId={activeOrderId}
             siteId={siteId}
             mode="sheet"

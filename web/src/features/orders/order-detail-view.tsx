@@ -192,7 +192,7 @@ export function OrderDetailView({
   }, [orderId, getOpKey]);
 
   const [detailQuery, deliveriesQuery] = useDetailPair(
-    [siteId ?? "all", orderId],
+    [siteId, orderId],
     ["order-detail", (signal) => fetchOrderDetail(siteId, orderId, signal)],
     ["order-deliveries", (signal) => fetchOrderDeliveries(siteId, orderId, signal)],
     mode === "sheet",

@@ -87,7 +87,7 @@ export function NotificationDetailView({
   }, [deliveryId, getOpKey]);
 
   const [detailQuery, attemptsQuery] = useDetailPair(
-    [siteId ?? "all", deliveryId],
+    [siteId, deliveryId],
     ["notification-detail", (signal) => fetchWebhookDelivery(siteId, deliveryId, signal)],
     ["notification-attempts", (signal) => fetchWebhookAttempts(siteId, deliveryId, signal)],
     mode === "sheet",

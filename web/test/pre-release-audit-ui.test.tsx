@@ -335,6 +335,26 @@ describe("pre-release audit UI regressions", () => {
     expect(screen.getByText("原生 API")).toBeVisible();
   });
 
+  it("keeps the site named all separate from the global order cache", async () => {
+    const pending = delayedRead<{ data: AdminOrderDetail }>();
+    const read = vi.spyOn(siteApi, "fetchOrderDetail")
+      .mockResolvedValueOnce({ data: makeOrderDetail("ord_A", "GLOBAL-ONLY") })
+      .mockImplementation(() => pending.read());
+    const deliveries = vi.spyOn(siteApi, "fetchOrderDeliveries")
+      .mockResolvedValue({ data: [], page: { next_cursor: null } });
+    const { rerender } = renderInRouter(<OrderDetailView orderId="ord_A" mode="sheet" />, {
+      client: createIsolatedQueryClient(),
+    });
+    await screen.findByText("GLOBAL-ONLY");
+
+    rerender(<OrderDetailView orderId="ord_A" mode="sheet" siteId="all" />);
+    expect(screen.queryByText("GLOBAL-ONLY")).not.toBeInTheDocument();
+    expect(read).toHaveBeenLastCalledWith("all", "ord_A", expect.any(AbortSignal));
+    expect(deliveries).toHaveBeenLastCalledWith("all", "ord_A", expect.any(AbortSignal));
+    pending.resolve({ data: makeOrderDetail("ord_A", "SITE-ONLY") });
+    expect(await screen.findByText("SITE-ONLY")).toBeVisible();
+  });
+
   it("prevents OrderDetailView from closing order B while displaying placeholder data for order A", async () => {
     const user = userEvent.setup();
     const pendingB = delayedRead<{ data: AdminOrderDetail }>();
@@ -1164,7 +1184,7 @@ describe("pre-release audit UI regressions", () => {
     await user.type(note, "测试退款");
     // Background refetch bumps refund_mark.version from 1 -> 2 while modal is open.
     act(() => {
-      appQueryClient.setQueryData(["order-detail", "all", "ord_refund_lock"], {
+      appQueryClient.setQueryData(["order-detail", null, "ord_refund_lock"], {
         data: makeRefundableOrder(2),
       });
     });

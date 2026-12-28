@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 type Read<T> = readonly [key: string, load: (signal: AbortSignal) => Promise<{ data: T }>];
 
 export function useDetailPair<D, R>(
-  scope: readonly [site: string, id: string, orderId?: string | null],
+  scope: readonly [site: string | null, id: string, orderId?: string | null],
   [detailKey, readDetail]: Read<D>,
   [rowsKey, readRows]: Read<R[]>,
   keepPrevious: boolean,

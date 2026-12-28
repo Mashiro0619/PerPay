@@ -251,7 +251,7 @@ export function ExceptionDetailView({
   const toggling = reminderBusyId !== null;
 
   const query = useQuery({
-    queryKey: ["exception-detail", siteId ?? "all", exceptionId],
+    queryKey: ["exception-detail", siteId, exceptionId],
     queryFn: ({ signal }) => fetchFinancialException(siteId, exceptionId, signal),
   });
 
@@ -265,14 +265,14 @@ export function ExceptionDetailView({
     : null;
 
   const orderQuery = useQuery({
-    queryKey: ["order-detail", siteId ?? "all", targetOrderId],
+    queryKey: ["order-detail", siteId, targetOrderId],
     enabled: Boolean(targetOrderId),
     retry: false,
     queryFn: ({ signal }) => fetchOrderDetail(siteId, targetOrderId!, signal),
   });
 
   const ledgerQuery = useQuery({
-    queryKey: ["recon-ledger", siteId ?? "all", targetLedgerId, loadedEx?.order_id ?? null],
+    queryKey: ["recon-ledger", siteId, targetLedgerId, loadedEx?.order_id ?? null],
     enabled: Boolean(targetLedgerId),
     retry: false,
     queryFn: ({ signal }) =>
@@ -1217,7 +1217,7 @@ export function MatchDetailView({
   }, [paymentMatchId, getOpKey]);
 
   const query = useQuery({
-    queryKey: ["match-detail", siteId ?? "all", paymentMatchId],
+    queryKey: ["match-detail", siteId, paymentMatchId],
     queryFn: ({ signal }) => fetchPaymentMatch(siteId, paymentMatchId, signal),
   });
 
@@ -1412,7 +1412,7 @@ export function CandidateDetailView({
   siteId?: string | null;
 }) {
   const query = useQuery({
-    queryKey: ["candidate-detail", siteId ?? "all", candidateId],
+    queryKey: ["candidate-detail", siteId, candidateId],
     queryFn: ({ signal }) => fetchMatchCandidate(siteId, candidateId, signal),
   });
 
@@ -1515,7 +1515,7 @@ export function ReconciliationLedgerView({
   siteId?: string | null;
 }) {
   const [entryQuery, candidatesQuery] = useDetailPair(
-    [siteId ?? "all", ledgerEntryId, orderId ?? null],
+    [siteId, ledgerEntryId, orderId ?? null],
     ["recon-ledger", (signal) => fetchReconciliationLedger(siteId, ledgerEntryId, orderId, signal)],
     ["recon-ledger-candidates", (signal) =>
       fetchReconciliationLedgerCandidates(siteId, ledgerEntryId, orderId, signal)],
