@@ -1,7 +1,4 @@
-import {
-  buildSiteInClause,
-  normalizeSiteClientIds,
-} from "../sites/model.ts";
+import { normalizeSiteClientIds } from "../sites/model.ts";
 import { assertSiteOrder } from "../sites/admin-scope.ts";
 import { amountCandidates, MAX_OFFSET_CENTS, type AmountOffsetMode } from "../shared/amount-allocation.ts";
 import { withinCodePointLimit } from "../shared/text.ts";
@@ -9,9 +6,9 @@ import { findArchivedOrderForRequest, legacyOrderDigests } from "./archived-keys
 import { insertEpayOrder, readEpayOrder } from "../epay/store.ts";
 import type { EpayOrderCreation } from "../epay/order.ts";
 import { assertSiteCanCreate, SiteError } from "../sites/store.ts";
-import { normalizeListQuery, isDefaultQuery, ORDER_SORT_FIELDS, type ListQuery, type OrderSort } from "../shared/list-query.ts";
+import { normalizeListQuery, ORDER_SORT_FIELDS, type ListQuery, type OrderSort } from "../shared/list-query.ts";
 import { assertChangedOnce, readByKey, statementFor } from "./statement.ts";
-import { listKeyset, listSearch, listCreatedDates } from "./list-query.ts";
+import { orderSelection } from "./order-selection.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { z } from "zod";
@@ -737,94 +734,58 @@ export class OrderStore {
     validateAdminOrderPageInput(filters, cursor, limit);
     const clientIds = normalizeSiteClientIds(filters.apiClientId, filters.apiClientIds);
     const query = normalizeListQuery(requestedQuery, ORDER_SORT_FIELDS, "created_at", "desc");
+
+    function readPage(connection: DatabaseSync, now: number, canExpire: boolean) {
+      const { standard, where, parameters: values, orderBy } = orderSelection(query, clientIds, filters, cursor);
+      let select: string;
+      let parameters = values;
+      if (standard && filters.checkoutStatus === "EXPIRED") {
+        // SQLite merges two ordered index scans. Both branches share the page
+        // boundary and the limit applies to their combined result.
+        const source = filters.paymentStatus === null ? ADMIN_ORDER_CHECKOUT_SELECT : ADMIN_ORDER_CHECKOUT_PAYMENT_SELECT;
+        const branch = source + " WHERE " + (where.length ? where.join(" AND ") + " AND " : "");
+        select = `${branch}orders.checkout_status = 'EXPIRED'
+          UNION ALL
+          ${branch}orders.checkout_status = 'OPEN' AND orders.expires_at <= ?`;
+        parameters = [...values, ...values, now];
+      } else {
+        if (filters.checkoutStatus === "EXPIRED") {
+          where.push("(orders.checkout_status = 'EXPIRED' OR (orders.checkout_status = 'OPEN' AND orders.expires_at <= ?))");
+          values.push(now);
+        } else if (filters.checkoutStatus === "OPEN") {
+          where.push("orders.checkout_status = 'OPEN' AND orders.expires_at > ?");
+          values.push(now);
+        } else if (filters.checkoutStatus === "CLOSED") {
+          where.push("orders.checkout_status = 'CLOSED'");
+        }
+        select = ADMIN_ORDER_SELECT + (where.length ? " WHERE " + where.join(" AND ") : "");
+      }
+
+      const statement = connection.prepare(`${select} ORDER BY ${orderBy} LIMIT ?`);
+      const readRows = () => statement.all(...parameters, limit + 1) as unknown as AdminOrderRow[];
+      let rows = readRows();
+      if (canExpire) {
+        const due = rows.filter(row => row.checkout_status === "OPEN" && toSafeInteger(row.expires_at, "order expiry") <= now);
+        for (const row of due) expireOrder(connection, row.order_id, now);
+        if (due.length) rows = readRows();
+      }
+      return buildStoredAdminOrderPage(rows, limit, standard ? undefined : query);
+    }
+
     const fast = this.#database.read((connection) => {
       const now = this.#peekLogicalNow(connection);
       const overdue = connection
         .prepare("SELECT 1 FROM payment_orders WHERE checkout_status = 'OPEN' AND expires_at <= ? LIMIT 1")
         .get(now);
       if (overdue) return null;
-      return this.#queryAdminOrderPage(connection, filters, clientIds, cursor, limit, query, now, false);
+      return readPage(connection, now, false);
     });
     if (fast !== null) return fast;
     return this.#database.write((connection) => {
       const now = this.#logicalNow(connection);
       expireDueOrders(connection, now, EXPIRY_SWEEP_LIMIT);
-      return this.#queryAdminOrderPage(connection, filters, clientIds, cursor, limit, query, now, true);
+      return readPage(connection, now, true);
     });
-  }
-
-  #queryAdminOrderPage(
-    connection: DatabaseSync,
-    filters: AdminOrderFilters,
-    clientIds: readonly string[],
-    cursor: AdminOrderCursor | null,
-    limit: number,
-    query: ReturnType<typeof normalizeListQuery<OrderSort>>,
-    now: number,
-    canExpire: boolean,
-  ): StoredAdminOrderPage {
-    // The original newest-first endpoint stores the tie breaker directly on
-    // the cursor. Filtered searches and alternative sorts use a list position.
-    const standard = !clientIds.length && filters.alipayAccountId === undefined &&
-      isDefaultQuery(query, "created_at", "desc");
-    const position = standard && cursor
-      ? { value: cursor.createdAt, keys: [cursor.orderId] }
-      : cursor?.position;
-    const seek = listKeyset(
-      "orders." + query.sortBy, ["orders.order_id"], query.sortOrder, position,
-      query.sortBy === "received_amount_cents",
-    );
-    const search = listSearch(["orders.order_id", "orders.merchant_order_no", "orders.product_name"], query.q);
-    const dates = listCreatedDates("orders.created_at", query.createdFrom, query.createdTo);
-    const where = [search.where, seek.where, dates.where].filter(Boolean);
-    const values = [...search.parameters, ...seek.parameters, ...dates.parameters];
-    const sites = buildSiteInClause("orders.api_client_id", clientIds);
-    if (sites) {
-      where.push(sites.where);
-      values.push(...sites.parameters);
-    }
-    if (filters.alipayAccountId !== undefined) {
-      where.push("orders.alipay_account_id = ?");
-      values.push(filters.alipayAccountId);
-    }
-    if (filters.paymentStatus !== null) {
-      where.push("orders.payment_status = ?");
-      values.push(filters.paymentStatus);
-    }
-
-    let select: string;
-    let parameters = values;
-    if (standard && filters.checkoutStatus === "EXPIRED") {
-      // SQLite merges two ordered index scans. Both branches share the page
-      // boundary and the limit applies to their combined result.
-      const source = filters.paymentStatus === null ? ADMIN_ORDER_CHECKOUT_SELECT : ADMIN_ORDER_CHECKOUT_PAYMENT_SELECT;
-      const branch = source + " WHERE " + (where.length ? where.join(" AND ") + " AND " : "");
-      select = `${branch}orders.checkout_status = 'EXPIRED'
-        UNION ALL
-        ${branch}orders.checkout_status = 'OPEN' AND orders.expires_at <= ?`;
-      parameters = [...values, ...values, now];
-    } else {
-      if (filters.checkoutStatus === "EXPIRED") {
-        where.push("(orders.checkout_status = 'EXPIRED' OR (orders.checkout_status = 'OPEN' AND orders.expires_at <= ?))");
-        values.push(now);
-      } else if (filters.checkoutStatus === "OPEN") {
-        where.push("orders.checkout_status = 'OPEN' AND orders.expires_at > ?");
-        values.push(now);
-      } else if (filters.checkoutStatus === "CLOSED") {
-        where.push("orders.checkout_status = 'CLOSED'");
-      }
-      select = ADMIN_ORDER_SELECT + (where.length ? " WHERE " + where.join(" AND ") : "");
-    }
-
-    const statement = connection.prepare(`${select} ORDER BY ${seek.orderBy} LIMIT ?`);
-    const readRows = () => statement.all(...parameters, limit + 1) as unknown as AdminOrderRow[];
-    let rows = readRows();
-    if (canExpire) {
-      const due = rows.filter(row => row.checkout_status === "OPEN" && toSafeInteger(row.expires_at, "order expiry") <= now);
-      for (const row of due) expireOrder(connection, row.order_id, now);
-      if (due.length) rows = readRows();
-    }
-    return buildStoredAdminOrderPage(rows, limit, standard ? undefined : query);
   }
 
   adminCheckoutToken(orderId: string): string | null | undefined {

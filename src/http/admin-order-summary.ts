@@ -1,5 +1,8 @@
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
-export interface OrderIdentitySummary {
+import { statementFor } from "../database/statement.ts";
+
+interface OrderIdentity<Cents> {
   order_id: string;
   api_client_id: string;
   site_name: string | null;
@@ -7,12 +10,60 @@ export interface OrderIdentitySummary {
   alipay_account_name: string | null;
   merchant_order_no: string;
   product_name: string;
-  requested_amount_cents: number;
-  payable_amount_cents: number;
-  received_amount_cents: number | null;
+  requested_amount_cents: Cents;
+  payable_amount_cents: Cents;
+  received_amount_cents: Cents | null;
+}
+
+export interface OrderIdentitySummary extends OrderIdentity<number> {
   payment_confirmed_at: string | null;
 }
-/** One bounded batch; never loads secrets, capabilities, notes or complete event histories. */
+
+interface IdentityRow extends OrderIdentity<number | bigint> {
+  confirmed_at: number | bigint | null;
+}
+
+const reportTables = statementFor(
+  "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('sites', 'alipay_accounts') LIMIT 2",
+);
+const identityQuery = new WeakMap<DatabaseSync, StatementSync>();
+
+// Scope the page first. A site configuration can contain a large embedded logo,
+// so decode it once per participating site within the same SQLite snapshot.
+export function orderReport(
+  db: DatabaseSync,
+  where: string,
+  csv?: { columns: string; orderBy: string },
+) {
+  // Some read-only projections have only the orders and events tables.
+  const tables = reportTables(db).all().map(row => row.name);
+  const includeWebsite = tables.includes("sites");
+  const includeAccount = tables.includes("alipay_accounts");
+  const siteNames = includeWebsite ? `,
+    names AS MATERIALIZED (
+      SELECT client_id, json_extract(configuration, '$.name') AS name
+        FROM sites WHERE client_id IN (SELECT api_client_id FROM selected)
+    )` : "";
+  const sql = `WITH selected AS MATERIALIZED (
+    SELECT orders.order_id, orders.api_client_id, orders.merchant_order_no, orders.product_name,
+           orders.requested_amount_cents, orders.payable_amount_cents, orders.received_amount_cents,
+           ${includeAccount ? "orders.alipay_account_id" : "NULL"} AS alipay_account_id
+           ${csv ? ", " + csv.columns : ""}
+      FROM payment_orders AS orders WHERE ${where}
+      ${csv ? "ORDER BY " + csv.orderBy + " LIMIT ?" : ""}
+  )${siteNames}
+  SELECT orders.*,
+         ${includeWebsite ? "s.name" : "NULL"} AS site_name,
+         ${includeAccount ? "a.name" : "NULL"} AS alipay_account_name,
+         (SELECT MAX(e.occurred_at) FROM order_events e
+           WHERE e.order_id = orders.order_id AND e.event_type = 'PAYMENT_CONFIRMED') AS confirmed_at
+    FROM selected AS orders
+    ${includeWebsite ? "LEFT JOIN names s ON s.client_id = orders.api_client_id" : ""}
+    ${includeAccount ? "LEFT JOIN alipay_accounts a ON a.account_id = orders.alipay_account_id" : ""}
+    ${csv ? "ORDER BY " + csv.orderBy : ""}`;
+  return { sql, includeWebsite, includeAccount };
+}
+
 export function adminOrderIdentities(
   database: AppDatabase,
   orderIds: readonly string[],
@@ -20,28 +71,13 @@ export function adminOrderIdentities(
   const ids = [...new Set(orderIds)];
   if (!ids.length) return new Map();
   return database.read((db) => {
-    // Some read projections have only orders and events.
-    const tables = db.prepare(
-      "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('sites', 'alipay_accounts') LIMIT 2",
-    ).all().map(row => row.name);
-    const sites = tables.includes("sites");
-    const accounts = tables.includes("alipay_accounts");
-    const rows = db.prepare(
-      `SELECT o.order_id, o.api_client_id,
-              ${sites ? "json_extract(s.configuration, '$.name')" : "NULL"} AS site_name,
-              ${accounts ? "o.alipay_account_id" : "NULL"} AS alipay_account_id,
-              ${accounts ? "a.name" : "NULL"} AS alipay_account_name,
-              o.merchant_order_no, o.product_name,
-              o.requested_amount_cents, o.payable_amount_cents, o.received_amount_cents,
-              (SELECT MAX(e.occurred_at) FROM order_events e
-                WHERE e.order_id = o.order_id AND e.event_type = 'PAYMENT_CONFIRMED') AS confirmed
-         FROM payment_orders o
-         ${sites ? "LEFT JOIN sites s ON s.client_id = o.api_client_id" : ""}
-         ${accounts ? "LEFT JOIN alipay_accounts a ON a.account_id = o.alipay_account_id" : ""}
-        WHERE o.order_id IN (${ids.map(() => "?").join(",")})`,
-    ).all(...ids) as unknown as Array<
-      Omit<OrderIdentitySummary, "payment_confirmed_at"> & { confirmed: number | bigint | null }
-    >;
+    const { sql } = orderReport(db, "orders.order_id IN (SELECT value FROM json_each(?))");
+    let statement = identityQuery.get(db);
+    if (statement?.sourceSQL !== sql) {
+      statement = db.prepare(sql);
+      identityQuery.set(db, statement);
+    }
+    const rows = statement.all(JSON.stringify(ids)) as unknown as IdentityRow[];
     const summaries = new Map<string, OrderIdentitySummary>();
     for (const order of rows) {
       summaries.set(order.order_id, {
@@ -55,7 +91,7 @@ export function adminOrderIdentities(
         requested_amount_cents: Number(order.requested_amount_cents),
         payable_amount_cents: Number(order.payable_amount_cents),
         received_amount_cents: order.received_amount_cents === null ? null : Number(order.received_amount_cents),
-        payment_confirmed_at: order.confirmed === null ? null : new Date(Number(order.confirmed)).toISOString(),
+        payment_confirmed_at: order.confirmed_at === null ? null : new Date(Number(order.confirmed_at)).toISOString(),
       });
     }
     return summaries;
