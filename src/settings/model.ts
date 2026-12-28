@@ -1,5 +1,6 @@
 import type { AdminAccess } from "./admin-access.ts";
 import type { AmountOffsetMode } from "../shared/amount-allocation.ts";
+import { withinCodePointLimit } from "../shared/text.ts";
 import { checkoutHelpUrl } from "../shared/checkout-help.ts";
 import {
   CHECKOUT_TEXT_MAX_LENGTH,
@@ -241,7 +242,7 @@ export function checkoutOptionalTextSchema(maxLength = CHECKOUT_TEXT_MAX_LENGTH)
       return trimmed === "" ? null : trimmed;
     })
     .refine(
-      (value) => value === null || Array.from(value).length <= maxLength,
+      (value) => value === null || withinCodePointLimit(value, maxLength),
       `最多可填写 ${maxLength} 个字符`,
     )
     .refine(

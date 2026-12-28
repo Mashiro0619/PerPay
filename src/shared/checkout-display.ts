@@ -1,3 +1,4 @@
+import { withinCodePointLimit } from "./text.ts";
 import {
   checkoutLogoVersion,
   isCheckoutLogoVersion,
@@ -418,70 +419,80 @@ export interface CheckoutConfirmedGuide {
 
 export const DEFAULT_CHECKOUT_HELP_LABEL = "商家帮助" as const;
 
-export interface SiteCheckoutDisplayDefaults {
+// Shared options have short names on the checkout payload and are prefixed in site settings.
+// Theme bindings and source images belong only to site settings.
+interface DisplayOptions {
+  readonly theme_mode: CheckoutThemeMode;
+  readonly desktop_layout: CheckoutDesktopLayout;
+  readonly split_reverse: boolean;
+  readonly brand_accent: CheckoutBrandAccent;
+  readonly brand_color: string | null;
+  readonly brand_secondary_color: string | null;
+  readonly bg_color_light: string | null;
+  readonly bg_color_dark: string | null;
+  readonly surface_style: CheckoutSurfaceStyle;
+  readonly card_style: CheckoutCardStyle;
+  readonly card_width: CheckoutCardWidth;
+  readonly density: CheckoutDensity;
+  readonly corner_style: CheckoutCornerStyle;
+  readonly font_style: CheckoutFontStyle;
+  readonly amount_emphasis: CheckoutAmountEmphasis;
+  readonly button_style: CheckoutButtonStyle;
+  readonly button_pill: boolean;
+  readonly logo_shape: CheckoutLogoShape;
+  readonly qr_dot_style: CheckoutQrDotStyle;
+  readonly qr_center_badge: CheckoutQrCenterBadge;
+  readonly qr_frame_style: CheckoutQrFrameStyle;
+  readonly qr_fg_color: string | null;
+  readonly qr_size: CheckoutQrSize;
+  readonly bg_blur: number;
+  readonly bg_overlay: number;
+  readonly banner_height: CheckoutBannerHeight;
+  readonly banner_align: CheckoutBannerAlign;
+  readonly custom_css: string | null;
+  readonly support_qr_label: string | null;
+  readonly locale: CheckoutLocale;
+  readonly show_locale_toggle: boolean;
+  readonly auto_return_seconds: number | null;
+  readonly subtitle: string | null;
+  readonly help_label: string | null;
+  readonly show_brand: boolean;
+  readonly show_merchant_order_no: boolean;
+  readonly show_countdown: boolean;
+  readonly show_amount_adjustment: boolean;
+  readonly show_alipay_launch: boolean;
+  readonly show_theme_toggle: boolean;
+  readonly show_payment_instructions: boolean;
+  readonly show_expired_detail: boolean;
+  readonly show_disputed_detail: boolean;
+  readonly show_closed_detail: boolean;
+  readonly payment_instructions: string | null;
+  readonly adjustment_hint: string | null;
+  readonly notice: string | null;
+  readonly notice_tone: CheckoutNoticeTone;
+  readonly trust_badges: readonly string[];
+  readonly pay_heading: string | null;
+  readonly query_button_label: string | null;
+  readonly footer_text: string | null;
+  readonly highlights: readonly string[];
+  readonly faq: readonly CheckoutFaqItem[];
+  readonly confirmed_guide: CheckoutConfirmedGuide | null;
+  readonly summary_blocks: readonly CheckoutSummaryBlock[];
+  readonly payment_blocks: readonly CheckoutPaymentBlock[];
+  readonly confirmed_detail: string | null;
+  readonly expired_detail: string | null;
+  readonly disputed_detail: string | null;
+  readonly closed_detail: string | null;
+}
+
+type SiteDisplayOptions = {
+  readonly [K in keyof DisplayOptions as `checkout_${K}`]:
+    DisplayOptions[K] extends readonly (infer Item)[] ? Item[] : DisplayOptions[K];
+};
+
+export interface SiteCheckoutDisplayDefaults extends SiteDisplayOptions {
   readonly checkout_theme_id: string | null;
-  readonly checkout_theme_mode: CheckoutThemeMode;
-  readonly checkout_desktop_layout: CheckoutDesktopLayout;
-  readonly checkout_split_reverse: boolean;
-  readonly checkout_brand_accent: CheckoutBrandAccent;
-  readonly checkout_brand_color: string | null;
-  readonly checkout_brand_secondary_color: string | null;
-  readonly checkout_bg_color_light: string | null;
-  readonly checkout_bg_color_dark: string | null;
-  readonly checkout_surface_style: CheckoutSurfaceStyle;
-  readonly checkout_card_style: CheckoutCardStyle;
-  readonly checkout_card_width: CheckoutCardWidth;
-  readonly checkout_density: CheckoutDensity;
-  readonly checkout_corner_style: CheckoutCornerStyle;
-  readonly checkout_font_style: CheckoutFontStyle;
-  readonly checkout_amount_emphasis: CheckoutAmountEmphasis;
-  readonly checkout_button_style: CheckoutButtonStyle;
-  readonly checkout_button_pill: boolean;
   readonly checkout_logo_png_base64: string | null;
-  readonly checkout_logo_shape: CheckoutLogoShape;
-  readonly checkout_qr_dot_style: CheckoutQrDotStyle;
-  readonly checkout_qr_center_badge: CheckoutQrCenterBadge;
-  readonly checkout_qr_frame_style: CheckoutQrFrameStyle;
-  readonly checkout_qr_fg_color: string | null;
-  readonly checkout_qr_size: CheckoutQrSize;
-  readonly checkout_bg_blur: number;
-  readonly checkout_bg_overlay: number;
-  readonly checkout_banner_height: CheckoutBannerHeight;
-  readonly checkout_banner_align: CheckoutBannerAlign;
-  readonly checkout_custom_css: string | null;
-  readonly checkout_support_qr_label: string | null;
-  readonly checkout_locale: CheckoutLocale;
-  readonly checkout_show_locale_toggle: boolean;
-  readonly checkout_auto_return_seconds: number | null;
-  readonly checkout_subtitle: string | null;
-  readonly checkout_help_label: string | null;
-  readonly checkout_show_brand: boolean;
-  readonly checkout_show_merchant_order_no: boolean;
-  readonly checkout_show_countdown: boolean;
-  readonly checkout_show_amount_adjustment: boolean;
-  readonly checkout_show_alipay_launch: boolean;
-  readonly checkout_show_theme_toggle: boolean;
-  readonly checkout_show_payment_instructions: boolean;
-  readonly checkout_show_expired_detail: boolean;
-  readonly checkout_show_disputed_detail: boolean;
-  readonly checkout_show_closed_detail: boolean;
-  readonly checkout_payment_instructions: string | null;
-  readonly checkout_adjustment_hint: string | null;
-  readonly checkout_notice: string | null;
-  readonly checkout_notice_tone: CheckoutNoticeTone;
-  readonly checkout_trust_badges: string[];
-  readonly checkout_pay_heading: string | null;
-  readonly checkout_query_button_label: string | null;
-  readonly checkout_footer_text: string | null;
-  readonly checkout_highlights: string[];
-  readonly checkout_faq: CheckoutFaqItem[];
-  readonly checkout_confirmed_guide: CheckoutConfirmedGuide | null;
-  readonly checkout_summary_blocks: CheckoutSummaryBlock[];
-  readonly checkout_payment_blocks: CheckoutPaymentBlock[];
-  readonly checkout_confirmed_detail: string | null;
-  readonly checkout_expired_detail: string | null;
-  readonly checkout_disputed_detail: string | null;
-  readonly checkout_closed_detail: string | null;
 }
 
 export const DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS: SiteCheckoutDisplayDefaults =
@@ -618,75 +629,14 @@ export function applyCheckoutThemeConfigToDisplay(
   };
 }
 
-export interface PublicCheckoutDisplay {
-  readonly theme_mode?: CheckoutThemeMode;
-  readonly desktop_layout?: CheckoutDesktopLayout;
-  readonly split_reverse?: boolean;
-  readonly brand_accent?: CheckoutBrandAccent;
-  readonly brand_color?: string | null;
-  readonly brand_secondary_color?: string | null;
-  readonly bg_color_light?: string | null;
-  readonly bg_color_dark?: string | null;
-  readonly surface_style?: CheckoutSurfaceStyle;
-  readonly card_style?: CheckoutCardStyle;
-  readonly card_width?: CheckoutCardWidth;
-  readonly density?: CheckoutDensity;
-  readonly corner_style?: CheckoutCornerStyle;
-  readonly font_style?: CheckoutFontStyle;
-  readonly amount_emphasis?: CheckoutAmountEmphasis;
-  readonly button_style?: CheckoutButtonStyle;
-  readonly button_pill?: boolean;
+export interface PublicCheckoutDisplay extends Partial<DisplayOptions> {
   readonly logo_version?: string | null;
-  readonly logo_shape?: CheckoutLogoShape;
-  readonly qr_dot_style?: CheckoutQrDotStyle;
-  readonly qr_center_badge?: CheckoutQrCenterBadge;
-  readonly qr_frame_style?: CheckoutQrFrameStyle;
-  readonly qr_fg_color?: string | null;
-  readonly qr_size?: CheckoutQrSize;
-  readonly bg_blur?: number;
-  readonly bg_overlay?: number;
-  readonly banner_height?: CheckoutBannerHeight;
-  readonly banner_align?: CheckoutBannerAlign;
-  readonly custom_css?: string | null;
   readonly banner_version?: string | null;
   readonly background_version?: string | null;
   readonly support_qr_version?: string | null;
-  readonly support_qr_label?: string | null;
-  readonly locale?: CheckoutLocale;
-  readonly show_locale_toggle?: boolean;
-  readonly auto_return_seconds?: number | null;
   readonly name: string;
-  readonly subtitle?: string | null;
   readonly help_url: string | null;
-  readonly help_label?: string | null;
-  readonly show_brand?: boolean;
   readonly show_product_name: boolean;
-  readonly show_merchant_order_no?: boolean;
-  readonly show_countdown?: boolean;
-  readonly show_amount_adjustment?: boolean;
-  readonly show_alipay_launch?: boolean;
-  readonly show_theme_toggle?: boolean;
-  readonly show_payment_instructions?: boolean;
-  readonly show_expired_detail?: boolean;
-  readonly show_disputed_detail?: boolean;
-  readonly show_closed_detail?: boolean;
-  readonly payment_instructions?: string | null;
-  readonly adjustment_hint?: string | null;
-  readonly notice?: string | null;
-  readonly notice_tone?: CheckoutNoticeTone;
-  readonly trust_badges?: readonly string[];
-  readonly pay_heading?: string | null;
-  readonly query_button_label?: string | null;
-  readonly footer_text?: string | null;
-  readonly highlights?: readonly string[];
-  readonly faq?: readonly CheckoutFaqItem[];
-  readonly confirmed_guide?: CheckoutConfirmedGuide | null;
-  readonly summary_blocks?: readonly CheckoutSummaryBlock[];
-  readonly payment_blocks?: readonly CheckoutPaymentBlock[];
-  readonly confirmed_detail?: string | null;
-  readonly expired_detail?: string | null;
-  readonly disputed_detail?: string | null;
-  readonly closed_detail?: string | null;
 }
 
 export interface ResolvedCheckoutDisplay extends Required<PublicCheckoutDisplay> {
@@ -702,7 +652,7 @@ export function normalizeCheckoutOptionalText(
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   if (trimmed === "") return null;
-  if (Array.from(trimmed).length > maxLength) return undefined;
+  if (!withinCodePointLimit(trimmed, maxLength)) return undefined;
   if (!CHECKOUT_TEXT_PATTERN.test(trimmed)) return undefined;
   return trimmed;
 }
@@ -712,17 +662,16 @@ export function normalizeCheckoutStringList(
   maxCount: number,
   maxItemLength: number,
 ): readonly string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
+  if (!Array.isArray(value) || maxCount < 0) return undefined;
   const result: string[] = [];
   for (const item of value) {
     if (typeof item !== "string") return undefined;
-    const trimmed = item.trim();
-    if (!trimmed) continue;
-    if (Array.from(trimmed).length > maxItemLength) return undefined;
-    if (!CHECKOUT_TEXT_PATTERN.test(trimmed)) return undefined;
-    result.push(trimmed);
+    const text = normalizeCheckoutOptionalText(item, maxItemLength);
+    if (text === undefined) return undefined;
+    if (text === null) continue;
+    result.push(text);
+    if (result.length > maxCount) return undefined;
   }
-  if (result.length > maxCount) return undefined;
   return result;
 }
 
@@ -740,8 +689,8 @@ export function normalizeCheckoutFaqList(
     if (q === null && a === null) continue;
     if (q === null || a === null) return undefined;
     result.push({ q, a });
+    if (result.length > CHECKOUT_FAQ_MAX_COUNT) return undefined;
   }
-  if (result.length > CHECKOUT_FAQ_MAX_COUNT) return undefined;
   return result;
 }
 
@@ -755,28 +704,20 @@ export function normalizeCheckoutConfirmedGuide(
     rec.title,
     CHECKOUT_CONFIRMED_GUIDE_TITLE_MAX_LENGTH,
   );
-  const body =
-    rec.body === undefined
-      ? null
-      : normalizeCheckoutOptionalText(rec.body, CHECKOUT_CONFIRMED_GUIDE_BODY_MAX_LENGTH);
-  const ctaLabel =
-    rec.cta_label === undefined
-      ? null
-      : normalizeCheckoutOptionalText(rec.cta_label, CHECKOUT_CONFIRMED_GUIDE_CTA_MAX_LENGTH);
+  const body = normalizeCheckoutOptionalText(
+    rec.body ?? null,
+    CHECKOUT_CONFIRMED_GUIDE_BODY_MAX_LENGTH,
+  );
+  const ctaLabel = normalizeCheckoutOptionalText(
+    rec.cta_label ?? null,
+    CHECKOUT_CONFIRMED_GUIDE_CTA_MAX_LENGTH,
+  );
   if (title === undefined || body === undefined || ctaLabel === undefined) {
     return undefined;
   }
-  let ctaUrl: string | null = null;
-  if (rec.cta_url !== undefined && rec.cta_url !== null && rec.cta_url !== "") {
-    if (typeof rec.cta_url !== "string") return undefined;
-    const parsedUrl = checkoutHelpUrl(rec.cta_url);
-    if (!parsedUrl) return undefined;
-    ctaUrl = parsedUrl;
-  }
-  if (!title) {
-    if (!body && !ctaLabel && !ctaUrl) return null;
-    return undefined;
-  }
+  const ctaUrl = checkoutHelpUrl(rec.cta_url);
+  if (rec.cta_url != null && rec.cta_url !== "" && !ctaUrl) return undefined;
+  if (!title) return body || ctaLabel || ctaUrl ? undefined : null;
   return {
     title,
     body,

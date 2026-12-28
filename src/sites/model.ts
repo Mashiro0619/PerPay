@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AMOUNT_OFFSET_MODES, MAX_OFFSET_CENTS } from "../shared/amount-allocation.ts";
+import { withinCodePointLimit } from "../shared/text.ts";
 import { z } from "zod";
 import {
   amountReuseCooldownSecondsSchema,
@@ -216,7 +217,7 @@ const checkoutListTextItemSchema = (maxLength: number, label: string) =>
     .transform((value) => value.trim())
     .refine((value) => value.length > 0, `${label}内容不能为空。`)
     .refine(
-      (value) => Array.from(value).length <= maxLength,
+      (value) => withinCodePointLimit(value, maxLength),
       `${label}单条最多 ${maxLength} 个字符。`,
     )
     .refine((value) => CHECKOUT_TEXT_PATTERN.test(value), `${label}不能包含控制字符。`);
