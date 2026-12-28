@@ -31,11 +31,8 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
-  Ban,
   Check,
-  CheckCircle2,
   ChevronDown,
-  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -87,7 +84,6 @@ import { ThemeControl } from "../theme";
 import {
   checkoutMoney,
   checkoutState,
-  merchantReturnUrl,
   type CheckoutInitial,
 } from "../../../src/shared/checkout-view";
 import {
@@ -97,6 +93,7 @@ import {
   navigateToReturnUrl,
 } from "./alipay-launch";
 import { checkoutCountdown, checkoutOrderLocale, createCheckoutController, initialSnapshot } from "./controller";
+import { paymentView } from "./payment-view";
 import { useQrDownload } from "./use-qr-download";
 import { AlipayLogo } from "./AlipayLogo";
 import type { CheckoutStudioTarget } from "./studio-preview-protocol";
@@ -325,7 +322,8 @@ export function CheckoutApp({
   }
 
   const messages = getCheckoutMessages(locale);
-  const copy = messages.states[state.visual];
+  const status = paymentView(state, initial, display, messages);
+  const { phase, openPayment, copy, returnUrl, Icon: StatusIcon } = status;
   const systemName = display.name;
   const helpLabel = display.has_custom_help_label
     ? display.help_label
@@ -354,29 +352,10 @@ export function CheckoutApp({
     show_countdown: showCountdown,
     show_theme_toggle: showThemeToggle,
   } = display;
-  const awaitingStartup =
-    state.visual === "UNPAID" &&
-    !state.suspended &&
-    (!state.initialized || state.revalidatingAfterRestore);
-  const isPreviewLoadingQr = Boolean(
-    isPreview &&
-      state.visual === "UNPAID" &&
-      !state.suspended &&
-      order?.payment_instructions &&
-      state.qrAvailable &&
-      !initial.qrUrl,
-  );
-  const openPayment =
-    state.initialized &&
-    !state.revalidatingAfterRestore &&
-    state.visual === "UNPAID" &&
-    !state.suspended &&
-    !!order?.payment_instructions &&
-    (!!initial.qrUrl || isPreviewLoadingQr);
-  const reviewing = openPayment && state.reviewing;
-  const paymentPaused = openPayment && (state.unavailable || !state.qrAvailable);
-  const showReviewPanel = reviewing && !paymentPaused;
-  const canPay = openPayment && !reviewing && !paymentPaused;
+  const awaitingStartup = phase === "loading";
+  const paymentPaused = phase === "paused";
+  const canPay = phase === "pay";
+  const isPreviewLoadingQr = canPay && !initial.qrUrl;
   const showQrBlock = canPay || (paymentPaused && expanded);
   const directLaunchUrl = order?.payment_instructions?.collection_code_payload
     ? alipayQrLaunchUrl(order.payment_instructions.collection_code_payload)
@@ -561,15 +540,6 @@ export function CheckoutApp({
   const showAdjustmentDetails =
     canPay && adjustmentCents !== 0 && display.show_amount_adjustment;
   const countdown = preview ? countdownText(checkoutCountdown(preview).seconds) : <PaymentCountdown controller={controller} />;
-  const returnUrl = [
-    "CONFIRMED",
-    "CLOSED",
-    "EXPIRED",
-    "DISPUTED",
-    "UNAVAILABLE",
-  ].includes(state.visual)
-    ? merchantReturnUrl(order?.return_url, initial.internalReturnUrl)
-    : null;
   const autoReturnSeconds = state.visual === "CONFIRMED" && returnUrl &&
     state.initialized && !state.revalidatingAfterRestore && !state.message && !autoReturnCancelled
     ? display.auto_return_seconds
@@ -605,66 +575,18 @@ export function CheckoutApp({
     : autoReturnLeft || null;
 
   const helpUrl = checkoutHelpUrl(display.help_url);
-  const retryAllowed =
-    state.visual !== "NOT_FOUND" &&
-    (!order ||
-      ["UNPAID", "EXPIRED", "CLOSED", "DISPUTED", "UNAVAILABLE", "RATE_LIMITED"].includes(
-        state.visual,
-      ));
+  const retryAllowed = status.query !== null;
   const blocked = !isPreview && (state.busy || state.unavailable || state.retryAt > Date.now());
   const reloadPath = initial.apiUrl.startsWith("/api/public/v1/checkouts/")
     ? "/checkout/" + initial.apiUrl.slice("/api/public/v1/checkouts/".length)
     : "";
 
-  const stateTone: "success" | "warning" | "danger" | "neutral" =
-    state.visual === "CONFIRMED"
-      ? "success"
-      : state.visual === "DISPUTED" ||
-          state.visual === "NOT_FOUND" ||
-          state.visual === "UNAVAILABLE" ||
-          state.visual === "RATE_LIMITED"
-        ? "danger"
-        : state.visual === "EXPIRED" || state.suspended
-          ? "warning"
-          : "neutral";
-
-  const isTerminalOrder = Boolean(order && !openPayment && !awaitingStartup);
+  const isTerminalOrder = Boolean(order && phase === "terminal");
   const terminalIcon = isTerminalOrder ? (
-    <div className="checkout-state-icon" data-tone={stateTone} aria-hidden="true">
-      {state.visual === "CONFIRMED" ? (
-        <CheckCircle2 />
-      ) : state.visual === "EXPIRED" || state.suspended ? (
-        <Clock />
-      ) : state.visual === "CLOSED" ? (
-        <Ban />
-      ) : (
-        <AlertCircle />
-      )}
+    <div className="checkout-state-icon" data-tone={status.tone} aria-hidden="true">
+      <StatusIcon />
     </div>
   ) : null;
-
-  const headingText = awaitingStartup
-    ? messages.loadingHeading
-    : state.suspended || paymentPaused
-      ? messages.suspendedHeading
-      : reviewing
-        ? messages.actions.reviewPayment
-        : canPay && display.pay_heading
-          ? display.pay_heading
-          : copy.heading;
-
-  const statusDetail =
-    state.visual === "CONFIRMED"
-      ? [copy.detail, display.confirmed_detail].filter(Boolean).join(" ")
-      : state.visual === "EXPIRED"
-        ? (display.show_expired_detail ? (display.expired_detail ?? copy.detail) : "")
-        : state.visual === "DISPUTED"
-          ? (display.show_disputed_detail ? (display.disputed_detail ?? copy.detail) : "")
-          : state.visual === "CLOSED"
-            ? (display.show_closed_detail ? (display.closed_detail ?? copy.detail) : "")
-            : state.visual === "NOT_FOUND"
-              ? (initial.notFoundDetail ?? copy.detail)
-              : copy.detail;
 
   const showStatusBadge = !order || awaitingStartup || state.suspended || (canPay && showCountdown);
   const countdownUrgent = canPay && showCountdown && checkoutCountdown(state).urgent;
@@ -784,11 +706,7 @@ export function CheckoutApp({
   }
 
   const hasActions = Boolean(canLaunchAlipay || showMobileSave || retryAllowed || returnUrl);
-  const terminalNoteText = isTerminalOrder
-    ? state.suspended
-      ? messages.suspendedDetail
-      : statusDetail
-    : "";
+  const terminalNoteText = isTerminalOrder ? status.detail : "";
   const showOpenInstructions = Boolean(
     canPay && !qrFailed && display.show_payment_instructions,
   );
@@ -853,7 +771,6 @@ export function CheckoutApp({
   const customAdjustmentHint = showAdjustmentDetails && display.adjustment_hint
     ? formatCheckoutTemplate(display.adjustment_hint, templateValues)
     : null;
-  const queryOpenLabel = display.query_button_label ?? messages.actions.queryOpen;
   const actionFeedback = launchHint || state.feedback;
 
   const actionsContent = hasActions && (
@@ -867,7 +784,7 @@ export function CheckoutApp({
             : "md:mx-auto md:max-w-[16rem]",
       )}
     >
-      {showReviewPanel && (
+      {phase === "review" && (
         <p className="checkout-review-feedback" role="status" data-checkout-action-feedback>
           {state.feedback || messages.controller.syncing}
         </p>
@@ -1020,15 +937,7 @@ export function CheckoutApp({
                 ) : (
                   <RefreshCw aria-hidden="true" data-icon="inline-start" />
                 )}
-                {!order
-                  ? messages.actions.retryOrder
-                  : openPayment && !reviewing && (!paymentPaused || state.unavailable)
-                    ? queryOpenLabel
-                    : state.visual === "DISPUTED"
-                      ? messages.actions.queryDisputed
-                      : state.visual === "CLOSED"
-                        ? messages.actions.queryClosed
-                        : messages.actions.queryTerminal}
+                {status.query}
               </Button>
             ) : (
               <a
@@ -1045,7 +954,7 @@ export function CheckoutApp({
                 {messages.actions.reloadPage}
               </a>
             ))}
-          {showReviewPanel && (
+          {phase === "review" && (
             <Button
               type="button"
               variant="outline"
@@ -1062,7 +971,7 @@ export function CheckoutApp({
     </div>
   );
 
-  const feedback = !showReviewPanel && (
+  const feedback = phase !== "review" && (
     <p
       className={cn(
         "checkout-action-feedback text-center text-sm text-muted-foreground",
@@ -1216,7 +1125,7 @@ export function CheckoutApp({
     isTerminalLayout && order ? (
       <div className="checkout-terminal-chrome" {...studioTargetProps("brand")}>
         <div className={cn("flex min-w-0 items-center gap-2.5", showBrand && "checkout-terminal-brand")}>
-          <span className="checkout-terminal-dot" data-tone={stateTone} aria-hidden="true" />
+          <span className="checkout-terminal-dot" data-tone={status.tone} aria-hidden="true" />
           {showBrand && (
             <span className="flex min-w-0 items-center gap-2">
               {brandMark("terminal")}
@@ -1322,7 +1231,7 @@ export function CheckoutApp({
               data-status-heading
             >
               {openPayment ? <AlipayLogo className="size-4 md:size-4" /> : terminalIcon}
-              <span>{headingText}</span>
+              <span>{status.heading}</span>
             </h1>
           </CardTitle>
           {!countdownInHeader && statusSlot}
@@ -1349,7 +1258,7 @@ export function CheckoutApp({
                 data-status-heading
               >
                 <AlipayLogo className="size-6 md:size-8" />
-                <span>{headingText}</span>
+                <span>{status.heading}</span>
               </h1>
             </CardTitle>
             {statusSlot}
@@ -1364,7 +1273,7 @@ export function CheckoutApp({
       <CardHeader className="checkout-terminal-header flex flex-col items-center gap-2.5 px-0 text-center md:gap-2.5 md:px-8">
         <div className="flex w-full min-w-0 flex-col items-center justify-center gap-2">
           <div className="flex min-w-0 flex-col items-center gap-3">
-            <div className="checkout-state-icon" data-tone={stateTone} aria-hidden="true">
+            <div className="checkout-state-icon" data-tone={status.tone} aria-hidden="true">
               <AlertCircle />
             </div>
             <CardTitle className="min-w-0">
@@ -1374,15 +1283,15 @@ export function CheckoutApp({
                 className="text-lg font-semibold tracking-tight outline-none md:text-xl"
                 data-status-heading
               >
-                {headingText}
+                {status.heading}
               </h1>
             </CardTitle>
           </div>
         </div>
         {state.visual === "RATE_LIMITED" && <div data-checkout-status>{statusBadge}</div>}
-        {statusDetail && (
+        {status.detail && (
           <CardDescription className="max-w-xs text-balance text-sm leading-relaxed text-muted-foreground" data-checkout-status-detail>
-            {statusDetail}
+            {status.detail}
           </CardDescription>
         )}
       </CardHeader>
@@ -2261,7 +2170,7 @@ export function CheckoutApp({
             ? ""
             : state.suspended
               ? messages.suspendedStatusLive
-              : headingText}
+              : status.heading}
         </p>
       </main>
       <p
