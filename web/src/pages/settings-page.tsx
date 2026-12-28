@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useImperativeHandle, useRef, useState, type Ref } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router";
 import {
@@ -90,14 +90,28 @@ import {
   CHECKOUT_DESKTOP_LAYOUT_LABELS,
 } from "../../../src/shared/checkout-display";
 
-type SettingsGroup = "display" | "security" | "defaults" | "backup";
+type SectionProps = { dirtyRef: Ref<boolean>; studio: boolean; tab?: string };
+const DEFAULTS_PATH = "/settings/site-defaults";
+const DEFAULTS_STUDIO = `${DEFAULTS_PATH}/checkout`;
 
-const NAV_ITEMS: ReadonlyArray<{ value: SettingsGroup; label: string }> = [
-  { value: "display", label: "常规与品牌" },
-  { value: "security", label: "安全与访问" },
-  { value: "defaults", label: "查账与默认" },
-  { value: "backup", label: "备份与高级" },
-];
+const NAV_ITEMS = [
+  {
+    value: "display", label: "常规与品牌", path: "/settings", aliases: [],
+    Section: DisplaySection, needsRuntime: true,
+  },
+  {
+    value: "security", label: "安全与访问", path: "/settings/security", aliases: ["admin-access"],
+    Section: SecurityAndAccessSection, needsRuntime: false,
+  },
+  {
+    value: "defaults", label: "查账与默认", path: DEFAULTS_PATH, aliases: ["collection-policy", "site-defaults"],
+    Section: PollingAndDefaultsSection, needsRuntime: false,
+  },
+  {
+    value: "backup", label: "备份与高级", path: "/settings/backup", aliases: ["advanced"],
+    Section: BackupAndAdvancedSection, needsRuntime: true,
+  },
+] as const;
 
 const CHART_TYPE_OPTIONS: ReadonlyArray<{
   value: DashboardChartType;
@@ -171,16 +185,12 @@ function toastError(title: string, err: unknown, type: "error" | "warning" = "er
   });
 }
 
-function useSettingsForm(
-  dirty: boolean,
-  disabled: boolean,
-  onDirtyChange: (dirty: boolean) => void,
-) {
+function useSettingsForm(dirty: boolean, dirtyRef: Ref<boolean>) {
+  const { demoReadOnly: disabled } = useAuth();
   const { saving, save: submit } = useDraftSave();
-  useEffect(() => {
-    onDirtyChange(dirty && !disabled);
-    return () => onDirtyChange(false);
-  }, [dirty, disabled, onDirtyChange]);
+  const bar = { dirty: dirty && !disabled, saving };
+  // The tab switch reads the same committed flag as the save bar, including after unmount.
+  useImperativeHandle(dirtyRef, () => bar.dirty, [bar.dirty]);
 
   async function save(
     title: string,
@@ -198,7 +208,7 @@ function useSettingsForm(
     });
   }
 
-  return { saving, locked: disabled || saving, save };
+  return { bar, disabled, locked: disabled || saving, save };
 }
 
 function normalizeChartType(raw: unknown): DashboardChartType {
@@ -228,23 +238,6 @@ function syncRuntimeSettingsCaches({ data }: RuntimeSettingsEnvelope) {
   });
   // Only the access endpoint reports the request's current IP.
   void queryClient.invalidateQueries({ queryKey: accessKey });
-}
-
-/** Maps both new 4-group slugs and all legacy 7-tab URLs cleanly without 404s. */
-function parseGroup(raw: string | undefined): SettingsGroup {
-  if (raw === "security" || raw === "admin-access") return "security";
-  if (raw === "defaults" || raw === "collection-policy" || raw === "site-defaults") {
-    return "defaults";
-  }
-  if (raw === "backup" || raw === "advanced") return "backup";
-  return "display";
-}
-
-function groupToPath(group: SettingsGroup): string {
-  if (group === "display") return "/settings";
-  if (group === "security") return "/settings/security";
-  if (group === "defaults") return "/settings/site-defaults";
-  return "/settings/backup";
 }
 
 const POLLING_PRESETS: ReadonlyArray<{
@@ -496,50 +489,32 @@ const UNIT_ITEMS = [
  * across desktop & mobile (no 3-column crush at narrow desktop widths, no duplicate h1).
  */
 export function SettingsPage({ defaultsStudio = false }: { defaultsStudio?: boolean }) {
-  const { tab: rawTab } = useParams();
+  const { tab } = useParams();
   const navigate = useNavigate();
-  const group = defaultsStudio ? "defaults" : parseGroup(rawTab);
-  const { demoReadOnly } = useAuth();
   const { allowNextNavigation } = useDraftNavigation();
   const { settings, settingsError, refetchSettings } = useWorkspace();
-  const [activeDirty, setActiveDirty] = useState(false);
-  const [pendingGroup, setPendingGroup] = useState<SettingsGroup | null>(null);
+  const dirtyRef = useRef<boolean>(null);
+  const [pendingPath, setPendingPath] = useState<string | null>(null);
+  const slug = defaultsStudio ? "defaults" : tab;
+  const active = NAV_ITEMS.find(item => item.value === slug || item.aliases.some(alias => alias === slug))
+    ?? NAV_ITEMS[0];
+  const { Section } = active;
 
-  useEffect(() => {
-    setActiveDirty(false);
-  }, [group]);
-
-  const goToGroup = (next: SettingsGroup) => {
-    setActiveDirty(false);
+  function switchTo(path: string) {
+    setPendingPath(null);
     allowNextNavigation();
-    void navigate(groupToPath(next), { replace: true });
-  };
-
-  const switchGroup = (next: SettingsGroup) => {
-    if (next === group) return;
-    if (activeDirty) {
-      setPendingGroup(next);
-      return;
-    }
-    goToGroup(next);
-  };
-
-  const renderSettingsGate = (node: React.ReactNode) => {
-    if (settings) return node;
-    if (settingsError) {
-      return <ErrorState error={settingsError} onRetry={() => refetchSettings()} />;
-    }
-    return <Skeleton className="h-56 w-full rounded-xl" />;
-  };
+    void navigate(path, { replace: true });
+  }
 
   return (
     <PageShell width={defaultsStudio ? "flush" : "md"}>
       <Tabs
-        value={group}
-        onValueChange={(v) => {
-          if (v === "display" || v === "security" || v === "defaults" || v === "backup") {
-            switchGroup(v);
-          }
+        value={active.value}
+        onValueChange={(value) => {
+          const next = NAV_ITEMS.find(item => item.value === value);
+          if (!next || active === next) return;
+          if (dirtyRef.current) setPendingPath(next.path);
+          else switchTo(next.path);
         }}
         className={defaultsStudio ? "hidden" : "@container/settings max-w-full min-w-0"}
       >
@@ -557,39 +532,24 @@ export function SettingsPage({ defaultsStudio = false }: { defaultsStudio?: bool
       </Tabs>
 
       <div className="min-w-0">
-        {group === "display" &&
-          renderSettingsGate(
-            <DisplaySection disabled={demoReadOnly} onDirtyChange={setActiveDirty} />,
-          )}
-        {group === "security" && (
-          <SecurityAndAccessSection disabled={demoReadOnly} onDirtyChange={setActiveDirty} />
+        {active.needsRuntime && !settings ? (
+          settingsError
+            ? <ErrorState error={settingsError} onRetry={() => refetchSettings()} />
+            : <Skeleton className="h-56 w-full rounded-xl" />
+        ) : (
+          <Section dirtyRef={dirtyRef} tab={tab} studio={defaultsStudio} />
         )}
-        {group === "defaults" && (
-          <PollingAndDefaultsSection studio={defaultsStudio} disabled={demoReadOnly} onDirtyChange={setActiveDirty} />
-        )}
-        {group === "backup" &&
-          renderSettingsGate(
-            <BackupAndAdvancedSection
-              disabled={demoReadOnly}
-              defaultAdvancedOpen={rawTab === "advanced"}
-              onDirtyChange={setActiveDirty}
-            />,
-          )}
       </div>
 
       <ConfirmDialog
-        open={pendingGroup !== null}
-        onOpenChange={(open) => !open && setPendingGroup(null)}
+        open={pendingPath !== null}
+        onOpenChange={(open) => !open && setPendingPath(null)}
         title="放弃未保存的更改？"
         description="切换后会丢失本页未保存的修改。"
         confirmLabel="放弃并切换"
         destructive
         onConfirm={() => {
-          if (pendingGroup) {
-            const target = pendingGroup;
-            setPendingGroup(null);
-            goToGroup(target);
-          }
+          if (pendingPath) switchTo(pendingPath);
         }}
       />
     </PageShell>
@@ -599,13 +559,7 @@ export function SettingsPage({ defaultsStudio = false }: { defaultsStudio?: bool
 /* -------------------------------------------------------------------------- */
 /* 1. 常规与品牌 (drops noisy 5-checkbox meta-UI, preserves backend fields)    */
 /* -------------------------------------------------------------------------- */
-function DisplaySection({
-  disabled,
-  onDirtyChange,
-}: {
-  disabled: boolean;
-  onDirtyChange: (dirty: boolean) => void;
-}) {
+function DisplaySection({ dirtyRef }: SectionProps) {
   const { settings } = useWorkspace();
   const s = settings!;
 
@@ -622,7 +576,7 @@ function DisplaySection({
       a.notFoundDetail !== b.notFoundDetail,
   );
   const { draft, revision: baseRevision } = display.state!;
-  const { saving, locked, save } = useSettingsForm(display.dirty, disabled, onDirtyChange);
+  const { bar, locked, save } = useSettingsForm(display.dirty, dirtyRef);
 
   const handleSave = () => save("常规与品牌设置已保存", async () => {
     const res = await result(
@@ -738,8 +692,7 @@ function DisplaySection({
       </div>
 
       <DirtyBar
-        dirty={display.dirty && !disabled}
-        saving={saving}
+        {...bar}
         onSave={() => void handleSave()}
         onReset={display.reset}
       />
@@ -750,13 +703,7 @@ function DisplaySection({
 /* -------------------------------------------------------------------------- */
 /* 2. 安全与访问 (Password + Active Sessions + IP Allowlist in one calm flow)  */
 /* -------------------------------------------------------------------------- */
-function SecurityAndAccessSection({
-  disabled,
-  onDirtyChange,
-}: {
-  disabled: boolean;
-  onDirtyChange: (dirty: boolean) => void;
-}) {
+function SecurityAndAccessSection({ dirtyRef }: SectionProps) {
   const navigate = useNavigate();
   const { forceSignedOut } = useAuth();
   const { allowNextNavigation } = useDraftNavigation();
@@ -803,7 +750,7 @@ function SecurityAndAccessSection({
   const ipEnabled = access.state?.draft.enabled ?? false;
   const cidrs = access.state?.draft.cidrs ?? [];
 
-  const { saving: ipSaving, locked: ipLocked, save } = useSettingsForm(access.dirty, disabled, onDirtyChange);
+  const { bar, disabled, locked: ipLocked, save } = useSettingsForm(access.dirty, dirtyRef);
 
   const currentIpCidr = accessData?.current_ip
     ? accessData.current_ip.includes(":")
@@ -1241,8 +1188,7 @@ function SecurityAndAccessSection({
       </div>
 
       <DirtyBar
-        dirty={access.dirty && !disabled}
-        saving={ipSaving}
+        {...bar}
         message="IP 访问白名单有未保存的更改"
         onSave={() => void handleSaveIp()}
         onReset={() => {
@@ -1280,15 +1226,7 @@ function SecurityAndAccessSection({
 /* -------------------------------------------------------------------------- */
 /* 3. 查账与默认 (Human polling presets + site default policy + studio)        */
 /* -------------------------------------------------------------------------- */
-function PollingAndDefaultsSection({
-  studio,
-  disabled,
-  onDirtyChange,
-}: {
-  studio: boolean;
-  disabled: boolean;
-  onDirtyChange: (dirty: boolean) => void;
-}) {
+function PollingAndDefaultsSection({ studio, dirtyRef }: SectionProps) {
   const navigate = useNavigate();
   const pollQuery = useQuery({
     queryKey: pollKey,
@@ -1313,8 +1251,7 @@ function PollingAndDefaultsSection({
 
   const pollDraft = poll.state?.draft ?? null;
   const policyDraft = policy.state?.draft ?? null;
-  const dirty = poll.dirty || policy.dirty;
-  const { saving, locked, save } = useSettingsForm(dirty, disabled, onDirtyChange);
+  const { bar, locked, save } = useSettingsForm(poll.dirty || policy.dirty, dirtyRef);
 
   const matchedPresetId = matchPollingPreset(poll.state?.draft);
   const savedPresetId = matchPollingPreset(poll.state?.base);
@@ -1352,7 +1289,7 @@ function PollingAndDefaultsSection({
     if (!policy.state || !defaultsData) {
       return (
         <div className="flex flex-col items-start gap-3 p-4">
-          <Button variant="ghost" onClick={() => void navigate("/settings/site-defaults", { replace: true })}>
+          <Button variant="ghost" onClick={() => void navigate(DEFAULTS_PATH, { replace: true })}>
             返回系统设置
           </Button>
           <ErrorState error={defaultsQuery.error} onRetry={() => void defaultsQuery.refetch()} />
@@ -1365,7 +1302,7 @@ function PollingAndDefaultsSection({
     return (
       <StudioWorkspace
         title="新网站默认外观"
-        backTo="/settings/site-defaults"
+        backTo={DEFAULTS_PATH}
         orderPolicy={draft.orders}
         value={draft.display}
         dirty={JSON.stringify(draft.display) !== JSON.stringify(base.display)}
@@ -1373,9 +1310,9 @@ function PollingAndDefaultsSection({
           poll.dirty ||
           JSON.stringify({ ...draft, display: base.display }) !== JSON.stringify(base)
         }
-        withinSettings={(path) => ["/settings/site-defaults", "/settings/defaults", "/settings/collection-policy"].includes(path)}
+        withinSettings={(path) => [DEFAULTS_PATH, "/settings/defaults", "/settings/collection-policy"].includes(path)}
         disabled={locked}
-        saving={saving}
+        saving={bar.saving}
         onChange={updateDisplay}
         onReset={() => updateDisplay(base.display)}
         onSave={() => handleSave(true)}
@@ -1579,8 +1516,8 @@ function PollingAndDefaultsSection({
                     <Button
                       type="button"
                       size="sm"
-                      disabled={saving}
-                      onClick={() => void navigate("/settings/site-defaults/checkout")}
+                      disabled={bar.saving}
+                      onClick={() => void navigate(DEFAULTS_STUDIO)}
                     >
                       <SlidersHorizontalIcon data-icon="inline-start" aria-hidden="true" />
                       打开收银台工坊
@@ -1606,9 +1543,8 @@ function PollingAndDefaultsSection({
       </div>
 
       <DirtyBar
-        dirty={dirty && !disabled}
-        saving={saving}
-        allowPathname={(path) => path === "/settings/site-defaults/checkout"}
+        {...bar}
+        allowPathname={(path) => path === DEFAULTS_STUDIO}
         onSave={() => void handleSave()}
         onReset={() => {
           poll.reset();
@@ -1631,15 +1567,7 @@ function advancedChanged(a: AdvancedSettings, b: AdvancedSettings) {
     a.checkout_terminal_observation_seconds !== b.checkout_terminal_observation_seconds;
 }
 
-function BackupAndAdvancedSection({
-  disabled,
-  defaultAdvancedOpen = false,
-  onDirtyChange,
-}: {
-  disabled: boolean;
-  defaultAdvancedOpen?: boolean;
-  onDirtyChange: (dirty: boolean) => void;
-}) {
+function BackupAndAdvancedSection({ tab, dirtyRef }: SectionProps) {
   const { settings } = useWorkspace();
   const s = settings!;
 
@@ -1654,7 +1582,7 @@ function BackupAndAdvancedSection({
     unit, interval_seconds, keep_count,
     checkout_key_rotation_days, checkout_terminal_observation_seconds,
   } = draft;
-  const { saving, locked, save } = useSettingsForm(dirty, disabled, onDirtyChange);
+  const { bar, locked, save } = useSettingsForm(dirty, dirtyRef);
 
   const displayInterval =
     unit === "days"
@@ -1807,7 +1735,7 @@ function BackupAndAdvancedSection({
             variant="bordered"
             label="密钥轮换与收银台保留时间"
             hint={`轮换 ${checkout_key_rotation_days} 天 · 可查看 ${obsMinutes} 分钟`}
-            defaultOpen={defaultAdvancedOpen}
+            defaultOpen={tab === "advanced"}
           >
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field>
@@ -1848,8 +1776,7 @@ function BackupAndAdvancedSection({
       </div>
 
       <DirtyBar
-        dirty={dirty && !disabled}
-        saving={saving}
+        {...bar}
         onSave={() => void handleSave()}
         onReset={reset}
       />
