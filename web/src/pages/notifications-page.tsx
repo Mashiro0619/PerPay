@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { CheckIcon, RefreshCwIcon, SendIcon } from "lucide-react";
 import { cn } from "cn";
 import {
@@ -9,20 +8,10 @@ import {
 } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CompactId, CopyText } from "@/components/copy-text";
-import {
-  cursorPagination,
-  DataTable,
-  type ColumnDef,
-} from "@/components/data-table";
-import { useListDetailSheet } from "@/components/detail-navigation";
+import { DataTable, type ColumnDef } from "@/components/data-table";
 import { DetailSheet } from "@/components/detail-sheet";
 import { MultiFacetedFilter } from "@/components/faceted-filter";
-import {
-  normalizeDateRange,
-  parseParam,
-  toggleSortParams,
-  useSiteFilter,
-} from "@/components/list-controls";
+import { parseParam } from "@/components/list-controls";
 import { PageShell } from "@/components/page-header";
 import {
   PageToolbar,
@@ -31,6 +20,7 @@ import {
 } from "@/components/page-toolbar";
 import { ToolbarDateRange } from "@/components/toolbar-date-range";
 import { SelectionBar } from "@/components/selection-bar";
+import { useRecordRoute, useSiteRecords } from "@/components/record-list";
 import { StatusDot, StatusPill } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -39,8 +29,6 @@ import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
 import { NotificationDetailView } from "@/features/notifications/notification-detail-view";
-import { usePagedList } from "@/hooks/use-cursor-pagination";
-import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { compactDateTime, count, preciseDateTime, shortId } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
@@ -57,7 +45,6 @@ import {
   batchRetryWebhooks,
   fetchWebhookDeliveries,
 } from "@/lib/site-api";
-import { serializeMultiSiteParam } from "@/lib/site-filter";
 
 const STATUS_TABS: ReadonlyArray<{ value: "ALL" | WebhookDeliveryStatus; label: string }> = [
   { value: "ALL", label: "全部" },
@@ -127,51 +114,13 @@ function renderHttpResultCell(row: WebhookDeliverySummary) {
   );
 }
 
-const NOTIFY_PARAM_DEFAULTS = {
-  status: "ALL",
-  sort: "created_at",
-  dir: "desc",
-} as const;
-
 export function NotificationsPage() {
-  const {
-    searchParams,
-    searchRef,
-    patchParams: patchSearchParams,
-    cancelPendingSearch,
-  } = useListSearchParams(NOTIFY_PARAM_DEFAULTS);
   const { demoReadOnly } = useAuth();
   const { siteId, status: sysStatus, siteName } = useWorkspace();
   const getOpKey = useOperationKey();
-
-  const q = searchParams.get("q") ?? "";
-  const status = parseParam(searchParams.get("status"), NOTIFY_STATUS_VALUES, "ALL");
-  const latestOnly = searchParams.get("latest") === "1";
-  const {
-    values: siteFilters,
-    queryParam: siteFilterParam,
-    options: siteOptions,
-  } = useSiteFilter(searchParams);
-  const { from: createdFrom, to: createdTo } = normalizeDateRange(
-    searchParams.get("from"),
-    searchParams.get("to"),
-  );
-  const sortBy = parseParam(searchParams.get("sort"), NOTIFY_SORT_KEYS, "created_at");
-  const sortOrder: "asc" | "desc" = searchParams.get("dir") === "asc" ? "asc" : "desc";
-
-  const paging = usePagedList(["notifications", siteId], {
-    ...(q.trim() ? { q: q.trim() } : {}),
-    ...(status !== "ALL" ? { status } : {}),
-    ...(latestOnly ? { latest_only: true } : {}),
-    ...(!siteId && siteFilterParam ? { api_client_id: siteFilterParam } : {}),
-    ...(createdFrom && createdTo
-      ? { created_from: createdFrom, created_to: createdTo }
-      : {}),
-    sort_by: sortBy,
-    sort_order: sortOrder,
-    limit: 50,
-  });
-  const cursorOwner = paging.owner;
+  const route = useRecordRoute(NOTIFY_SORT_KEYS, { status: "ALL" });
+  const status = parseParam(route.searchParams.get("status"), NOTIFY_STATUS_VALUES, "ALL");
+  const latestOnly = route.searchParams.get("latest") === "1";
   const tabScrollRef = useScrollFade<HTMLDivElement>(status);
 
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -183,37 +132,27 @@ export function NotificationsPage() {
   const globalQueue = !siteId && sysStatus?.webhook;
   const clearSelection = () => setSelected(new Set());
 
-  const patchParams = (updates: Record<string, string | undefined>) => {
-    patchSearchParams(updates);
-    paging.reset();
-    clearSelection();
-  };
-
-  const resetFilters = (includeStatus: boolean) => {
-    cancelPendingSearch();
-    patchParams({
-      latest: undefined,
-      ...(includeStatus ? { status: undefined } : {}),
-      q: undefined,
-      site: undefined,
-      from: undefined,
-      to: undefined,
-    });
-  };
+  const list = useSiteRecords(route, siteId, {
+    name: "notifications",
+    filters: (scope) => ({
+      ...(status !== "ALL" ? { status } : {}),
+      ...(latestOnly ? { latest_only: true } : {}),
+      ...scope,
+    }),
+    load: fetchWebhookDeliveries,
+    getId: (row) => row.delivery_id,
+    clearSelection,
+  });
+  const { query, detail, owner } = list;
+  const { rows } = list.table;
+  const resetFilters = (includeStatus = false) =>
+    list.reset("latest", "site", "from", "to", ...(includeStatus ? ["status"] : []));
 
   useEffect(() => {
     setSelected(new Set());
     setBatchRedeliverOpen(false);
-  }, [cursorOwner]);
+  }, [owner]);
 
-  const query = useQuery({
-    queryKey: paging.queryKey,
-    placeholderData: keepPreviousData,
-    queryFn: ({ signal }) => fetchWebhookDeliveries(siteId, paging.params, signal),
-  });
-
-  const rows = query.data?.data ?? [];
-  const nextCursor = query.data?.page.next_cursor ?? null;
   if (!query.isPlaceholderData) {
     settledStatusRef.current = status;
   }
@@ -225,13 +164,6 @@ export function NotificationsPage() {
     const eligible = rows.filter((r) => selected.has(r.delivery_id) && canBatchProcess(r));
     if (eligible.length !== selected.size) setSelected(new Set(eligible.map((r) => r.delivery_id)));
   }, [rows, selected, query.isPlaceholderData]);
-
-  const detail = useListDetailSheet({
-    rows,
-    getKey: (r) => r.delivery_id,
-    disabled: query.isPlaceholderData,
-    resetOn: siteId,
-  });
 
   const selectedRows = useMemo(
     () => rows.filter((r) => selected.has(r.delivery_id) && canBatchProcess(r)),
@@ -296,11 +228,6 @@ export function NotificationsPage() {
     } finally {
       setBatchAction(null);
     }
-  };
-
-  const handleSort = (key: string) => {
-    const patch = toggleSortParams(key, NOTIFY_SORT_KEYS, sortBy, sortOrder);
-    if (patch) patchParams(patch);
   };
 
   const columns = useMemo<ColumnDef<WebhookDeliverySummary>[]>(() => {
@@ -448,15 +375,14 @@ export function NotificationsPage() {
     return cols;
   }, [siteId, siteName, effectiveStatus]);
 
-  const dirty =
-    latestOnly || q !== "" || (!siteId && siteFilters.length > 0) || Boolean(createdFrom || createdTo);
+  const dirty = latestOnly || list.filtered;
   const filtered = dirty || status !== "ALL";
 
   return (
     <PageShell width="xl">
       <Tabs
         value={status}
-        onValueChange={(v) => patchParams({ status: String(v) })}
+        onValueChange={(v) => list.patch({ status: String(v) })}
         className="max-w-full min-w-0"
       >
         <TabsList ref={tabScrollRef} className="admin-scroll-fade sm:overflow-x-auto max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:@min-[15rem]/main:grid-cols-3">
@@ -485,52 +411,40 @@ export function NotificationsPage() {
 
       <PageToolbar>
         <ToolbarSearch
-          searchRef={searchRef}
-          value={q}
-          onChange={(v) => patchParams({ q: v || undefined })}
+          {...list.search}
           placeholder="搜索单号、回调地址或错误码…"
           ariaLabel="搜索回调通知"
         />
         {!siteId && (
           <MultiFacetedFilter
             label="网站"
-            values={siteFilters}
-            options={siteOptions}
+            {...list.site}
             hideIfSingle
-            onChange={(vals) => patchParams({ site: serializeMultiSiteParam(vals) })}
           />
         )}
-        <ToolbarDateRange
-          from={createdFrom}
-          to={createdTo}
-          onChange={(f, t) => patchParams({ from: f, to: t })}
-          label="创建日期"
-        />
+        <ToolbarDateRange {...list.date} label="创建日期" />
         <Button
           type="button"
           variant={latestOnly ? "secondary" : "outline"}
           size="sm"
           className="h-8"
           aria-pressed={latestOnly}
-          onClick={() => patchParams({ latest: latestOnly ? undefined : "1" })}
+          onClick={() => list.patch({ latest: latestOnly ? undefined : "1" })}
         >
           {latestOnly && <CheckIcon data-icon="inline-start" aria-hidden="true" />}
           仅看最新批次
         </Button>
-        <ToolbarResetButton visible={dirty} onReset={() => resetFilters(false)} />
+        <ToolbarResetButton visible={dirty} onReset={() => resetFilters()} />
       </PageToolbar>
 
       {query.isPlaceholderData && <p role="status" className="text-sm text-muted-foreground">正在筛选，暂时显示上次结果。</p>}
 
       <DataTable
         tableLabel="回调通知列表"
-        rows={rows}
+        {...list.table}
+        {...list.sort}
         className={cn(query.isPlaceholderData && "opacity-60")}
         columns={columns}
-        getRowId={(r) => r.delivery_id}
-        loading={query.isPending}
-        error={query.error}
-        onRetry={() => void query.refetch()}
         selectedIds={!demoReadOnly && rows.some(canBatchProcess) ? selected : undefined}
         onSelectionChange={
           !demoReadOnly
@@ -543,22 +457,9 @@ export function NotificationsPage() {
         rowSelectionLabel={(row) =>
           `选择 ${row.order_summary?.merchant_order_no ?? shortId(row.event.order_id)}，${webhookEventLabel(row.event.event_type)}，${preciseDateTime(row.created_at)}`
         }
-        activeRowId={detail.activeId}
-        isRowClickable={() => !query.isPlaceholderData}
-        onRowClick={(r) => {
-          if (query.isPlaceholderData) return;
-          cancelPendingSearch();
-          detail.setActive(r.delivery_id);
-        }}
-        rowClassName="h-auto"
-        cellClassName="h-auto py-2.5"
-        sortBy={sortBy}
-        sortOrder={sortOrder}
-        onSortChange={handleSort}
         emptyTitle={filtered ? "没有匹配的回调通知" : "暂无回调通知"}
         emptyDescription={filtered ? "" : "请检查网站是否已启用通知，以及下单时是否传入回调地址。"}
         onResetFilters={filtered ? () => resetFilters(true) : undefined}
-        pagination={cursorPagination(paging, query.isPlaceholderData ? null : nextCursor, query.isFetching, clearSelection)}
         renderMobileCard={(row) => {
           const m = WEBHOOK_STATUS_META[row.status] ?? {
             label: row.status,

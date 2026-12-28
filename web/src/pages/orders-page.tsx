@@ -1,25 +1,15 @@
 import { useEffect, useMemo } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { DownloadIcon } from "lucide-react";
 import { cn } from "cn";
 import type { AdminOrderSummary, CheckoutStatus, PaymentStatus } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
-import {
-  cursorPagination,
-  DataTable,
-  type ColumnDef,
-} from "@/components/data-table";
-import { useListDetailSheet } from "@/components/detail-navigation";
+import { DataTable, type ColumnDef } from "@/components/data-table";
 import { DetailSheet } from "@/components/detail-sheet";
 import { FacetedFilter, MultiFacetedFilter } from "@/components/faceted-filter";
 import {
   buildAccountOptions,
   CsvExportDialog,
   useCsvExport,
-  normalizeDateRange,
-  parseParam,
-  toggleSortParams,
-  useSiteFilter,
 } from "@/components/list-controls";
 import { PageShell } from "@/components/page-header";
 import {
@@ -29,6 +19,7 @@ import {
   ToolbarSearch,
 } from "@/components/page-toolbar";
 import { ToolbarDateRange } from "@/components/toolbar-date-range";
+import { useRecordRoute, useSiteRecords } from "@/components/record-list";
 import { StatusDot, StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,8 +28,6 @@ import { useWorkspace } from "@/context/workspace";
 import { MobileOrderSummary } from "@/features/orders/mobile-order-summary";
 import { OrderAmount, orderAmount } from "@/features/orders/order-amount";
 import { OrderDetailView } from "@/features/orders/order-detail-view";
-import { usePagedList } from "@/hooks/use-cursor-pagination";
-import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import {
   compactDateTime,
@@ -50,10 +39,7 @@ import {
 import { ORDER_NOTIFICATION_META, orderPrimaryStatus } from "@/lib/labels";
 import { scopedPath } from "@/lib/scope";
 import { exportOrdersCsv, fetchOrders } from "@/lib/site-api";
-import {
-  apiSiteBodyScope,
-  serializeMultiSiteParam,
-} from "@/lib/site-filter";
+import { apiSiteBodyScope } from "@/lib/site-filter";
 
 type OrderTab = "all" | "unpaid" | "confirmed" | "disputed" | "expired" | "closed";
 
@@ -94,54 +80,28 @@ function parseOrderTab(raw: string | null, statusAlias?: string | null): OrderTa
 
 const ORDER_SORT_KEYS = ["created_at", "payable_amount_cents", "received_amount_cents"] as const;
 
-const ORDER_PARAM_DEFAULTS = {
-  tab: "all",
-  account: "ALL",
-  sort: "created_at",
-  dir: "desc",
-} as const;
-
 export function OrdersPage() {
-  const {
-    searchParams,
-    searchRef,
-    patchParams: patchSearchParams,
-    cancelPendingSearch,
-  } = useListSearchParams(ORDER_PARAM_DEFAULTS);
   const { siteId, accounts, status: sysStatus, siteName } = useWorkspace();
-
+  const route = useRecordRoute(ORDER_SORT_KEYS, { tab: "all", account: "ALL" });
+  const { searchParams } = route;
   const tab = parseOrderTab(searchParams.get("tab"), searchParams.get("status"));
-  const q = searchParams.get("q") ?? "";
-  const {
-    values: siteFilters,
-    queryParam: siteFilterParam,
-    options: siteOptions,
-  } = useSiteFilter(searchParams);
   const accountFilter = searchParams.get("account") ?? "ALL";
-  const { from: createdFrom, to: createdTo } = normalizeDateRange(
-    searchParams.get("from"),
-    searchParams.get("to"),
-  );
-
-  const sortBy = parseParam(searchParams.get("sort"), ORDER_SORT_KEYS, "created_at");
-  const sortOrder: "asc" | "desc" = searchParams.get("dir") === "asc" ? "asc" : "desc";
   const activeTabSpec = ORDER_TABS.find((t) => t.value === tab) ?? ORDER_TABS[0]!;
   const orderFilters = {
-    ...(q.trim() ? { q: q.trim() } : {}),
     ...(activeTabSpec.payment ? { payment_status: activeTabSpec.payment } : {}),
     ...(activeTabSpec.checkout ? { checkout_status: activeTabSpec.checkout } : {}),
   };
-  const paging = usePagedList(["orders", siteId], {
-    ...orderFilters,
-    ...(!siteId && siteFilterParam ? { api_client_id: siteFilterParam } : {}),
-    ...(accountFilter !== "ALL" ? { alipay_account_id: accountFilter } : {}),
-    ...(createdFrom && createdTo
-      ? { created_from: createdFrom, created_to: createdTo }
-      : {}),
-    sort_by: sortBy,
-    sort_order: sortOrder,
-    limit: 50,
+  const account = accountFilter !== "ALL" ? { alipay_account_id: accountFilter } : {};
+  const list = useSiteRecords(route, siteId, {
+    name: "orders",
+    filters: (scope) => ({ ...orderFilters, ...scope, ...account }),
+    load: fetchOrders,
+    getId: (row) => row.order_id,
   });
+  const { query, detail } = list;
+  const { rows } = list.table;
+  const dirty = list.filtered || accountFilter !== "ALL";
+  const resetFilters = () => list.reset("site", "account", "from", "to");
   const tabScrollRef = useScrollFade<HTMLDivElement>(tab);
 
   const csv = useCsvExport();
@@ -149,46 +109,14 @@ export function OrdersPage() {
 
   const globalPendingOrders = !siteId ? (sysStatus?.reconciliation.unpaid_orders ?? 0) : 0;
 
-  const patchParams = (updates: Record<string, string | undefined>) => {
-    patchSearchParams(updates);
-    paging.reset();
-  };
-
-  const resetFilters = () => {
-    cancelPendingSearch();
-    patchParams({
-      q: undefined,
-      site: undefined,
-      account: undefined,
-      from: undefined,
-      to: undefined,
-    });
-  };
-
   const openExportDialog = () => {
-    searchRef.current?.flush();
-    csv.show(createdFrom, createdTo);
+    route.searchRef.current?.flush();
+    csv.show(route.from, route.to);
   };
 
   useEffect(() => {
     setExportOpen(false);
   }, [siteId, setExportOpen]);
-
-  const query = useQuery({
-    queryKey: paging.queryKey,
-    placeholderData: keepPreviousData,
-    queryFn: ({ signal }) => fetchOrders(siteId, paging.params, signal),
-  });
-
-  const rows = query.data?.data ?? [];
-  const nextCursor = query.data?.page.next_cursor ?? null;
-
-  const detail = useListDetailSheet({
-    rows,
-    getKey: (r) => r.order_id,
-    disabled: query.isPlaceholderData,
-    resetOn: siteId,
-  });
 
   const pagePayableSubtotal = rows.reduce((sum, row) => sum + row.payable_amount_cents, 0);
   const pageReceivedSubtotal = rows.reduce((sum, row) => sum + (orderAmount(row).received ?? 0), 0);
@@ -293,24 +221,13 @@ export function OrdersPage() {
 
   const accountOptions = useMemo(() => buildAccountOptions(accounts), [accounts]);
 
-  const handleSort = (key: string) => {
-    const patch = toggleSortParams(key, ORDER_SORT_KEYS, sortBy, sortOrder);
-    if (patch) patchParams(patch);
-  };
-
-  const dirty =
-    q !== "" ||
-    siteFilters.length > 0 ||
-    accountFilter !== "ALL" ||
-    Boolean(createdFrom || createdTo);
-
   return (
     <PageShell width="xl">
       {/* Status pill tabs paired with Export action (dashboard-01 toolbar row, no duplicate h1) */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Tabs
           value={tab}
-          onValueChange={(next) => patchParams({ tab: parseOrderTab(String(next)), status: undefined })}
+          onValueChange={(next) => list.patch({ tab: parseOrderTab(String(next)), status: undefined })}
           className="max-w-full min-w-0 max-sm:w-full"
         >
           <TabsList ref={tabScrollRef} className="admin-scroll-fade sm:overflow-x-auto max-sm:grid max-sm:w-full max-sm:grid-cols-[repeat(2,minmax(max-content,1fr))] max-sm:@min-[17rem]/main:grid-cols-3">
@@ -344,9 +261,7 @@ export function OrdersPage() {
       <PageToolbar>
         <div className="flex w-full min-w-0 items-center gap-2 sm:contents">
           <ToolbarSearch
-            searchRef={searchRef}
-            value={q}
-            onChange={(v) => patchParams({ q: v || undefined })}
+            {...list.search}
             placeholder="搜索商品名、商户单号…"
             ariaLabel="搜索订单"
             className="min-w-0 flex-1 sm:flex-none"
@@ -366,10 +281,8 @@ export function OrdersPage() {
         {!siteId && (
           <MultiFacetedFilter
             label="网站"
-            values={siteFilters}
-            options={siteOptions}
+            {...list.site}
             hideIfSingle
-            onChange={(vals) => patchParams({ site: serializeMultiSiteParam(vals) })}
           />
         )}
         <FacetedFilter
@@ -378,14 +291,9 @@ export function OrdersPage() {
           allValue="ALL"
           options={accountOptions}
           hideIfSingle
-          onChange={(v) => patchParams({ account: v })}
+          onChange={(value) => list.patch({ account: value })}
         />
-        <ToolbarDateRange
-          from={createdFrom}
-          to={createdTo}
-          onChange={(f, t) => patchParams({ from: f, to: t })}
-          label="创建日期"
-        />
+        <ToolbarDateRange {...list.date} label="创建日期" />
         <ToolbarResetButton visible={dirty} onReset={resetFilters} />
       </PageToolbar>
 
@@ -394,24 +302,11 @@ export function OrdersPage() {
       <DataTable
         tableLabel="订单列表"
         className="@max-[54rem]/main:[&_table]:table-fixed"
+        {...list.table}
+        {...list.sort}
         rows={query.isPlaceholderData ? [] : rows}
-        columns={columns}
-        getRowId={(r) => r.order_id}
         loading={query.isPending || query.isPlaceholderData}
-        error={query.error}
-        onRetry={() => void query.refetch()}
-        activeRowId={detail.activeId}
-        isRowClickable={() => !query.isPlaceholderData}
-        onRowClick={(row) => {
-          if (query.isPlaceholderData) return;
-          cancelPendingSearch();
-          detail.setActive(row.order_id);
-        }}
-        rowClassName="h-auto"
-        cellClassName="h-auto py-2.5"
-        sortBy={sortBy}
-        sortOrder={sortOrder}
-        onSortChange={handleSort}
+        columns={columns}
         emptyTitle={
           dirty
             ? "没有符合条件的订单"
@@ -426,7 +321,6 @@ export function OrdersPage() {
             ? `本页应付 ${money(pagePayableSubtotal)} · 已确认实收 ${money(pageReceivedSubtotal)}`
             : undefined
         }
-        pagination={cursorPagination(paging, query.isPlaceholderData ? null : nextCursor, query.isFetching)}
         renderMobileCard={(row) => (
           <MobileOrderSummary
             order={row}
@@ -469,11 +363,11 @@ export function OrdersPage() {
           exportOrdersCsv(siteId, {
             created_from: range.from,
             created_to: range.to,
-            ...(!siteId ? apiSiteBodyScope(siteFilters) : {}),
-            ...(accountFilter !== "ALL" ? { alipay_account_id: accountFilter } : {}),
+            ...(!siteId ? apiSiteBodyScope(list.site.values) : {}),
+            ...account,
+            ...route.keyword,
             ...orderFilters,
-            sort_by: sortBy,
-            sort_order: sortOrder,
+            ...route.sort,
           })
         }
       />

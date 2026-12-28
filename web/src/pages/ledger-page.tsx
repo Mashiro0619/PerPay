@@ -16,19 +16,13 @@ import {
   type PaymentMatchDetail,
 } from "@/api/client";
 import { CompactId, CopyText } from "@/components/copy-text";
-import {
-  cursorPagination,
-  DataTable,
-  type ColumnDef,
-} from "@/components/data-table";
+import { DataTable, type ColumnDef } from "@/components/data-table";
 import { useListDetailSheet } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
 import { FacetedFilter } from "@/components/faceted-filter";
 import {
   buildAccountOptions,
-  normalizeDateRange,
   parseParam,
-  toggleSortParams,
   ToolbarFilterPopover,
 } from "@/components/list-controls";
 import { PageShell } from "@/components/page-header";
@@ -40,6 +34,7 @@ import {
   ToolbarSelect,
 } from "@/components/page-toolbar";
 import { ToolbarDateRange } from "@/components/toolbar-date-range";
+import { recordTable, useRecordRoute } from "@/components/record-list";
 import { StatusDot, StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
@@ -61,7 +56,6 @@ import { useWorkspace } from "@/context/workspace";
 import { LedgerDetailView } from "@/features/ledger/ledger-detail-view";
 import { MatchDetailView } from "@/features/reconciliation/reconciliation-views";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
-import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { compactDateTime, money, preciseDateTime, shortId } from "@/lib/format";
 import {
@@ -274,8 +268,6 @@ const LEDGER_PARAM_DEFAULTS = {
   rev: "ALL",
   account: "ALL",
   mstatus: "ALL",
-  sort: "occurred_at",
-  order: "desc",
 } as const;
 
 const SHORT_SCAN_UNAVAILABLE: Readonly<
@@ -299,19 +291,13 @@ const SHORT_SCAN_UNAVAILABLE: Readonly<
  * Exceptions & conflicts live exclusively in `/work-items` to keep inbox vs ledger boundaries clear.
  */
 export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubTab }) {
-  const {
-    searchParams,
-    searchRef,
-    patchParams: patchSearchParams,
-    updateParams,
-    cancelPendingSearch,
-  } = useListSearchParams(LEDGER_PARAM_DEFAULTS);
+  const route = useRecordRoute(LEDGER_SORT_KEYS, LEDGER_PARAM_DEFAULTS, "order");
+  const { searchParams, cancelPendingSearch, updateParams, q, from, to } = route;
   const { demoReadOnly } = useAuth();
   const { accounts, status, siteName } = useWorkspace();
 
   const rawTabParam = searchParams.get("tab");
   const tab = parseParam(rawTabParam, LEDGER_TABS, defaultTab);
-  const q = searchParams.get("q") ?? "";
 
   const direction = parseParam(searchParams.get("direction"), DIRECTION_VALUES, "ALL");
   const state = parseParam(searchParams.get("state"), LEDGER_STATES, "ALL");
@@ -320,16 +306,10 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const hasReversals = searchParams.get("rev") === "YES";
   const minAmountCents = parseCentsParam(searchParams.get("min"));
   const maxAmountCents = parseCentsParam(searchParams.get("max"));
-  const { from: occurredFrom, to: occurredTo } = normalizeDateRange(
-    searchParams.get("from"),
-    searchParams.get("to"),
-  );
-  const sortBy = parseParam(searchParams.get("sort"), LEDGER_SORT_KEYS, "occurred_at");
-  const sortOrder: "asc" | "desc" = searchParams.get("order") === "asc" ? "asc" : "desc";
   const matchStatus = parseParam(searchParams.get("mstatus"), MATCH_STATUS_VALUES, "ALL");
 
   const entryFilters = {
-    ...(q.trim() ? { q: q.trim() } : {}),
+    ...route.keyword,
     ...(direction !== "ALL" ? { direction } : {}),
     ...(state !== "ALL" ? { state } : {}),
     ...(assoc !== "ALL" ? { association_status: assoc } : {}),
@@ -337,16 +317,13 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     ...(minAmountCents !== undefined ? { min_amount_cents: minAmountCents } : {}),
     ...(maxAmountCents !== undefined ? { max_amount_cents: maxAmountCents } : {}),
     ...(accountFilter !== "ALL" ? { alipay_account_id: accountFilter } : {}),
-    ...(occurredFrom && occurredTo
-      ? { occurred_from: occurredFrom, occurred_to: occurredTo }
-      : {}),
-    sort_by: sortBy,
-    sort_order: sortOrder,
+    ...(from && to ? { occurred_from: from, occurred_to: to } : {}),
+    ...route.sort,
     limit: 30,
   };
   const matchFilters = {
     ...(matchStatus !== "ALL" ? { status: matchStatus } : {}),
-    ...(q.trim() ? { q: q.trim() } : {}),
+    ...route.keyword,
     sort_by: "created_at",
     sort_order: "desc",
     limit: 50,
@@ -356,30 +333,11 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
 
   const [scanning, setScanning] = useState(false);
 
-  const patchParams = (updates: Record<string, string | undefined>) => {
-    paging.reset();
-    patchSearchParams(updates);
-  };
-
-  const resetFilters = () => {
-    cancelPendingSearch();
-    if (tab === "entries") {
-      patchParams({
-        q: undefined,
-        direction: undefined,
-        state: undefined,
-        assoc: undefined,
-        rev: undefined,
-        min: undefined,
-        max: undefined,
-        account: undefined,
-        from: undefined,
-        to: undefined,
-      });
-    } else {
-      patchParams({ q: undefined, mstatus: undefined });
-    }
-  };
+  const controls = route.controls(paging);
+  const patchParams = controls.patch;
+  const resetFilters = () => tab === "entries"
+    ? controls.reset("direction", "state", "assoc", "rev", "min", "max", "account", "from", "to")
+    : controls.reset("mstatus");
 
   const cursor = paging.cursor ? { cursor: paging.cursor } : {};
 
@@ -547,11 +505,6 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     } finally {
       setScanning(false);
     }
-  };
-
-  const handleSort = (key: string) => {
-    const patch = toggleSortParams(key, LEDGER_SORT_KEYS, sortBy, sortOrder, "order");
-    if (patch) patchParams(patch);
   };
 
   const accountOptions = useMemo(() => buildAccountOptions(accounts), [accounts]);
@@ -803,7 +756,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
         minAmountCents !== undefined ||
         maxAmountCents !== undefined ||
         accountFilter !== "ALL" ||
-        Boolean(occurredFrom || occurredTo))) ||
+        Boolean(from || to))) ||
     (tab === "matches" && matchStatus !== "ALL");
 
   if (rawTabParam === "exceptions") {
@@ -998,9 +951,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
 
       <PageToolbar>
         <ToolbarSearch
-          searchRef={searchRef}
-          value={q}
-          onChange={(v) => patchParams({ q: v || undefined })}
+          {...controls.search}
           placeholder={
             tab === "entries"
               ? "搜索流水号、对方账户或备注…"
@@ -1033,12 +984,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
                   })
                 }
               />
-              <ToolbarDateRange
-                from={occurredFrom}
-                to={occurredTo}
-                onChange={(f, t) => patchParams({ from: f, to: t })}
-                label="入账日期"
-              />
+              <ToolbarDateRange {...controls.date} label="入账日期" />
               <ToolbarFilterPopover
                 badge={extraFilterCount > 0 ? extraFilterCount : undefined}
               >
@@ -1105,26 +1051,12 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
       {tab === "entries" && (
         <DataTable
           tableLabel="支付宝流水列表"
-          rows={entryRows}
+          {...recordTable(entriesQuery, paging, detail, (row) => row.ledger_entry_id, cancelPendingSearch)}
+          {...controls.sort}
           columns={entryCols}
-          getRowId={(r) => r.ledger_entry_id}
-          loading={entriesQuery.isPending}
-          error={entriesQuery.error}
-          onRetry={() => void entriesQuery.refetch()}
-          activeRowId={detail.activeId}
-          onRowClick={(r) => {
-            cancelPendingSearch();
-            detail.setActive(r.ledger_entry_id);
-          }}
-          rowClassName="h-auto"
-          cellClassName="h-auto py-2.5"
-          sortBy={sortBy}
-          sortOrder={sortOrder}
-          onSortChange={handleSort}
           emptyTitle={dirty ? "没有匹配的流水记录" : "暂无流水记录"}
           emptyDescription={dirty ? "" : "可到「收款账号」检查查账状态。"}
           onResetFilters={dirty ? resetFilters : undefined}
-          pagination={cursorPagination(paging, entriesQuery.data?.page.next_cursor, entriesQuery.isFetching)}
           renderMobileCard={(row) => {
             const st = row.states[0] ?? "UNALLOCATED";
             const m = ledgerStateSpec(st);
@@ -1175,23 +1107,11 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
       {tab === "matches" && (
         <DataTable
           tableLabel="收款关联列表"
-          rows={matchRows}
+          {...recordTable(matchesQuery, paging, detail, (row) => row.payment_match_id, cancelPendingSearch)}
           columns={matchCols}
-          getRowId={(r) => r.payment_match_id}
-          loading={matchesQuery.isPending}
-          error={matchesQuery.error}
-          onRetry={() => void matchesQuery.refetch()}
-          activeRowId={detail.activeId}
-          onRowClick={(r) => {
-            cancelPendingSearch();
-            detail.setActive(r.payment_match_id);
-          }}
-          rowClassName="h-auto"
-          cellClassName="h-auto py-2.5"
           emptyTitle={dirty ? "没有匹配的收款关联" : "暂无收款关联"}
           emptyDescription={dirty ? "" : "订单自动匹配或人工确认后会生成收款关联。"}
           onResetFilters={dirty ? resetFilters : undefined}
-          pagination={cursorPagination(paging, matchesQuery.data?.page.next_cursor, matchesQuery.isFetching)}
           renderMobileCard={(r) => (
             <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground tabular-nums">
               <div className="flex items-baseline justify-between gap-2 text-foreground">
