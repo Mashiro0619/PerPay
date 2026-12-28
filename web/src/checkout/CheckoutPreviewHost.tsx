@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { buildCheckoutCustomThemeCss } from "../../../src/shared/checkout-theme-color";
 import { renderQrCodeSvg } from "../../../src/shared/qr-svg";
 import type { CheckoutInitial } from "../../../src/shared/checkout-view";
@@ -25,6 +25,35 @@ function base64ToPngBlobUrl(base64: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+// Give in-flight image decodes 600ms after replacement. On unmount all pending
+// URLs, including the last one retired by the layout cleanup, can go at once.
+function usePreviewUrl(create: () => string | null) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [retired] = useState(() => new Map<string, number>());
+
+  useLayoutEffect(() => {
+    const next = create();
+    setUrl(next);
+    if (!next) return;
+    return () => {
+      retired.set(next, window.setTimeout(() => {
+        retired.delete(next);
+        URL.revokeObjectURL(next);
+      }, 600));
+    };
+  }, [create, retired]);
+
+  useEffect(() => () => {
+    for (const [url, timer] of retired) {
+      window.clearTimeout(timer);
+      URL.revokeObjectURL(url);
+    }
+    retired.clear();
+  }, [retired]);
+
+  return url;
 }
 
 function isEmbeddedPreview(): boolean {
@@ -138,68 +167,23 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
     customCss,
   ]);
 
-  // Manage Blob URLs cleanly with deferred replacement revocation to avoid racing in-flight <img> decodes during 60fps drags.
-  const activeBlobUrlsRef = useRef<Set<string>>(new Set());
-  const revokeTimersRef = useRef<Set<number>>(new Set());
+  const logo = payload?.logoPngBase64 ?? null;
+  const logoBlobUrl = usePreviewUrl(useCallback(() => base64ToPngBlobUrl(logo), [logo]));
 
-  useEffect(() => {
-    const active = activeBlobUrlsRef.current;
-    const timers = revokeTimersRef.current;
-    return () => {
-      for (const id of timers) window.clearTimeout(id);
-      timers.clear();
-      for (const url of active) URL.revokeObjectURL(url);
-      active.clear();
-    };
-  }, []);
-
-  const scheduleRevoke = (url: string | null) => {
-    if (!url) return;
-    const timer = window.setTimeout(() => {
-      revokeTimersRef.current.delete(timer);
-      if (activeBlobUrlsRef.current.delete(url)) {
-        URL.revokeObjectURL(url);
-      }
-    }, 600);
-    revokeTimersRef.current.add(timer);
-  };
-
-  const logoPngBase64 = payload?.logoPngBase64 ?? null;
-  const [logoBlobUrl, setLogoBlobUrl] = useState<string | null>(null);
-  useLayoutEffect(() => {
-    if (!hasPayload) return;
-    const next = base64ToPngBlobUrl(logoPngBase64);
-    if (next) activeBlobUrlsRef.current.add(next);
-    setLogoBlobUrl(next);
-    return () => {
-      scheduleRevoke(next);
-    };
-  }, [hasPayload, logoPngBase64]);
-
-  const qrDotStyle = payload?.display.qr_dot_style ?? "square";
-  const qrCenterBadge = payload?.display.qr_center_badge ?? "none";
-  const qrFgColor = payload?.display.qr_fg_color ?? null;
-  const [qrBlobUrl, setQrBlobUrl] = useState<string>("");
-  useLayoutEffect(() => {
-    if (!hasPayload) return;
-    const svg = renderQrCodeSvg(PREVIEW_QR_PAYLOAD, {
-      dotStyle: qrDotStyle,
-      centerBadge: qrCenterBadge,
-      fgColor: qrFgColor,
-    });
-    const next = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
-    activeBlobUrlsRef.current.add(next);
-    setQrBlobUrl(next);
-    return () => {
-      scheduleRevoke(next);
-    };
-  }, [hasPayload, qrDotStyle, qrCenterBadge, qrFgColor]);
+  const dotStyle = payload?.display.qr_dot_style ?? "square";
+  const centerBadge = payload?.display.qr_center_badge ?? "none";
+  const fgColor = payload?.display.qr_fg_color ?? null;
+  const qrBlobUrl = usePreviewUrl(useCallback(() => {
+    if (!hasPayload) return null;
+    const svg = renderQrCodeSvg(PREVIEW_QR_PAYLOAD, { dotStyle, centerBadge, fgColor });
+    return URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+  }, [hasPayload, dotStyle, centerBadge, fgColor]));
 
   const liveInitial = useMemo<CheckoutInitial | null>(() => {
     if (!payload) return null;
     return {
       ...initial,
-      ...buildStudioPreview(payload, baseTime.current, qrBlobUrl, logoBlobUrl),
+      ...buildStudioPreview(payload, baseTime.current, qrBlobUrl ?? "", logoBlobUrl),
     };
   }, [initial, payload, qrBlobUrl, logoBlobUrl]);
 
