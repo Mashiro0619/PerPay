@@ -66,7 +66,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { saveSiteDefaults, siteDefaultsQuery } from "@/lib/site-api";
-import { useRevisionDraft } from "@/hooks/use-revision-draft";
+import { useDraftSave, useRevisionDraft } from "@/hooks/use-revision-draft";
 import { useDraftNavigation } from "@/context/drafts";
 import { settingsKey, statusKey, useWorkspace } from "@/context/workspace";
 import { normalizeSiteDisplay } from "@/features/checkout-studio/normalize-display";
@@ -171,15 +171,34 @@ function toastError(title: string, err: unknown, type: "error" | "warning" = "er
   });
 }
 
-function useReportDirty(
+function useSettingsForm(
   dirty: boolean,
   disabled: boolean,
   onDirtyChange: (dirty: boolean) => void,
 ) {
+  const { saving, save: submit } = useDraftSave();
   useEffect(() => {
     onDirtyChange(dirty && !disabled);
     return () => onDirtyChange(false);
   }, [dirty, disabled, onDirtyChange]);
+
+  async function save(
+    title: string,
+    write: (partial: (warning: string) => void) => Promise<void>,
+    onFailure?: (error: unknown, partiallySaved: boolean) => void | Promise<void>,
+  ) {
+    if (disabled) return false;
+    let warning: string | undefined;
+    return submit(async () => {
+      await write(message => { warning = message; });
+      toast.add({ title, type: "success" });
+    }, async error => {
+      if (onFailure) await onFailure(error, warning !== undefined);
+      toastError(warning ?? "保存失败", error, warning ? "warning" : "error");
+    });
+  }
+
+  return { saving, locked: disabled || saving, save };
 }
 
 function normalizeChartType(raw: unknown): DashboardChartType {
@@ -603,33 +622,22 @@ function DisplaySection({
       a.notFoundDetail !== b.notFoundDetail,
   );
   const { draft, revision: baseRevision } = display.state!;
-  const [saving, setSaving] = useState(false);
+  const { saving, locked, save } = useSettingsForm(display.dirty, disabled, onDirtyChange);
 
-  const locked = disabled || saving;
-  useReportDirty(display.dirty, disabled, onDirtyChange);
-
-  const handleSave = async () => {
-    setSaving(true);
-    try {
-      const res = await result(
-        api.updateDisplaySettings({
-          body: {
-            revision: baseRevision,
-            system_name: draft.systemName.trim() || "PerPay",
-            checkout_not_found_detail: draft.notFoundDetail.trim() || null,
-            dashboard_chart_type: draft.chartType,
-          },
-        }),
-      );
-      syncRuntimeSettingsCaches(res);
-      display.sync(res.data);
-      toast.add({ title: "常规与品牌设置已保存", type: "success" });
-    } catch (err) {
-      toastError("保存失败", err);
-    } finally {
-      setSaving(false);
-    }
-  };
+  const handleSave = () => save("常规与品牌设置已保存", async () => {
+    const res = await result(
+      api.updateDisplaySettings({
+        body: {
+          revision: baseRevision,
+          system_name: draft.systemName.trim() || "PerPay",
+          checkout_not_found_detail: draft.notFoundDetail.trim() || null,
+          dashboard_chart_type: draft.chartType,
+        },
+      }),
+    );
+    syncRuntimeSettingsCaches(res);
+    display.sync(res.data);
+  });
 
   return (
     <>
@@ -782,7 +790,6 @@ function SecurityAndAccessSection({
   const accessData = isAccessLostError(accessQuery.error) ? undefined : accessQuery.data?.data;
   const [newCidr, setNewCidr] = useState("");
   const [cidrHint, setCidrHint] = useState<string | null>(null);
-  const [ipSaving, setIpSaving] = useState(false);
 
   const pendingCidr = newCidr.trim();
   const access = useRevisionDraft(
@@ -796,7 +803,7 @@ function SecurityAndAccessSection({
   const ipEnabled = access.state?.draft.enabled ?? false;
   const cidrs = access.state?.draft.cidrs ?? [];
 
-  useReportDirty(access.dirty, disabled, onDirtyChange);
+  const { saving: ipSaving, locked: ipLocked, save } = useSettingsForm(access.dirty, disabled, onDirtyChange);
 
   const currentIpCidr = accessData?.current_ip
     ? accessData.current_ip.includes(":")
@@ -914,8 +921,7 @@ function SecurityAndAccessSection({
     }
     const nextCidrs =
       pendingCidr && !cidrs.includes(pendingCidr) ? [...cidrs, pendingCidr] : cidrs;
-    setIpSaving(true);
-    try {
+    return save("访问白名单已保存", async () => {
       const res = await result(
         api.updateAdminAccessSettings({
           body: {
@@ -929,18 +935,10 @@ function SecurityAndAccessSection({
       access.sync({ ...accessData, ...res.data.admin_access, revision: res.data.revision });
       setNewCidr("");
       setCidrHint(null);
-      toast.add({ title: "访问白名单已保存", type: "success" });
-    } catch (e) {
-      if (e instanceof ApiError && e.fields.cidrs) {
-        setCidrHint(e.fields.cidrs);
-      }
-      toastError("保存失败", e);
-    } finally {
-      setIpSaving(false);
-    }
+    }, error => {
+      if (error instanceof ApiError && error.fields.cidrs) setCidrHint(error.fields.cidrs);
+    });
   };
-
-  const ipLocked = disabled || ipSaving;
 
   return (
     <>
@@ -1311,13 +1309,12 @@ function PollingAndDefaultsSection({
     (d) => structuredClone(normalizePolicy(d.policy)),
     (draft, base) => JSON.stringify(draft) !== JSON.stringify(base),
   );
-  const [saving, setSaving] = useState(false);
   const [themeLibOpen, setThemeLibOpen] = useState(false);
 
   const pollDraft = poll.state?.draft ?? null;
   const policyDraft = policy.state?.draft ?? null;
   const dirty = poll.dirty || policy.dirty;
-  useReportDirty(dirty, disabled, onDirtyChange);
+  const { saving, locked, save } = useSettingsForm(dirty, disabled, onDirtyChange);
 
   const matchedPresetId = matchPollingPreset(poll.state?.draft);
   const savedPresetId = matchPollingPreset(poll.state?.base);
@@ -1328,16 +1325,13 @@ function PollingAndDefaultsSection({
     return <Skeleton className="h-64 w-full rounded-xl" />;
   }
 
-  const locked = disabled || saving;
-
-  const handleSave = async (appearanceOnly = false) => {
-    setSaving(true);
-    let pollSaved = false;
-    try {
+  const handleSave = (appearanceOnly = false) => {
+    const title = appearanceOnly ? "新网站默认外观已保存" : "查账与默认策略已保存";
+    return save(title, async partial => {
       if (!appearanceOnly && poll.dirty && poll.state) {
         const res = await result(api.updateCollectionPolicy({ body: poll.state.draft }));
         syncRuntimeSettingsCaches(res);
-        pollSaved = true;
+        partial("查账策略已保存，但默认策略保存失败");
         poll.sync(res.data.collection_policy);
       }
       if (policy.dirty && policy.state && defaultsData) {
@@ -1351,21 +1345,7 @@ function PollingAndDefaultsSection({
           return current.display === submitted.display ? { ...current, display: saved.display } : current;
         });
       }
-      toast.add({
-        title: appearanceOnly ? "新网站默认外观已保存" : "查账与默认策略已保存",
-        type: "success",
-      });
-      return true;
-    } catch (err) {
-      toastError(
-        pollSaved ? "查账策略已保存，但默认策略保存失败" : "保存失败",
-        err,
-        pollSaved ? "warning" : "error",
-      );
-      return false;
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   if (studio) {
@@ -1674,9 +1654,7 @@ function BackupAndAdvancedSection({
     unit, interval_seconds, keep_count,
     checkout_key_rotation_days, checkout_terminal_observation_seconds,
   } = draft;
-  const [saving, setSaving] = useState(false);
-  const locked = disabled || saving;
-  useReportDirty(dirty, disabled, onDirtyChange);
+  const { saving, locked, save } = useSettingsForm(dirty, disabled, onDirtyChange);
 
   const displayInterval =
     unit === "days"
@@ -1685,10 +1663,10 @@ function BackupAndAdvancedSection({
 
   const obsMinutes = Math.max(1, Math.round(checkout_terminal_observation_seconds / 60));
 
-  const handleSave = async () => {
-    setSaving(true);
-    let backupSaved = false;
-    try {
+  const refreshStatus = () => queryClient.invalidateQueries({ queryKey: statusKey });
+  const handleSave = () => save(
+    "备份与高级设置已保存",
+    async partial => {
       let currentRev = revision;
       const saveAdvanced = advancedChanged(draft, base);
       if (backupChanged(draft, base)) {
@@ -1697,7 +1675,7 @@ function BackupAndAdvancedSection({
         }));
         syncRuntimeSettingsCaches(res);
         currentRev = res.data.revision;
-        backupSaved = true;
+        partial("自动备份计划已保存，但高级参数保存失败");
         sync(res.data, saveAdvanced
           ? (_, saved) => ({ ...saved, checkout_key_rotation_days, checkout_terminal_observation_seconds })
           : undefined);
@@ -1709,21 +1687,12 @@ function BackupAndAdvancedSection({
         syncRuntimeSettingsCaches(res);
         sync(res.data);
       }
-      await queryClient.invalidateQueries({ queryKey: statusKey });
-      toast.add({ title: "备份与高级设置已保存", type: "success" });
-    } catch (err) {
-      if (backupSaved) {
-        await queryClient.invalidateQueries({ queryKey: statusKey });
-      }
-      toastError(
-        backupSaved ? "自动备份计划已保存，但高级参数保存失败" : "保存失败",
-        err,
-        backupSaved ? "warning" : "error",
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
+      await refreshStatus();
+    },
+    async (_, partiallySaved) => {
+      if (partiallySaved) await refreshStatus();
+    },
+  );
 
   return (
     <>

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { DraftProvider } from "../src/context/drafts";
@@ -83,5 +83,22 @@ it("retains a failed save and resumes navigation only after a successful retry",
   await click("保存并退出");
   expect(await screen.findByText("原设置页")).toBeVisible();
   expect(save).toHaveBeenCalledTimes(2);
+  expect(reset).not.toHaveBeenCalled();
+});
+
+it("resumes the blocked navigation only once when save and exit fires twice", async () => {
+  const { click, save, reset } = editStudio();
+  const saved = Promise.withResolvers<boolean>();
+  save.mockReturnValue(saved.promise);
+  await click("返回");
+  const exit = await screen.findByRole("button", { name: "保存并退出" });
+  act(() => {
+    exit.click();
+    exit.click();
+  });
+  expect(save).toHaveBeenCalledOnce();
+  expect(exit).toBeDisabled();
+  await act(async () => saved.resolve(true));
+  expect(await screen.findByText("原设置页")).toBeVisible();
   expect(reset).not.toHaveBeenCalled();
 });

@@ -55,7 +55,7 @@ import { useWorkspace } from "@/context/workspace";
 import { alipayApplicationUrl } from "@/lib/application-key";
 import { compactDateTime, preciseDateTime, shortId } from "@/lib/format";
 import { accountCollectionStatus, MANUAL_SCAN_UNAVAILABLE_LABEL } from "@/lib/labels";
-import { useRevisionDraft } from "@/hooks/use-revision-draft";
+import { useDraftSave, useRevisionDraft } from "@/hooks/use-revision-draft";
 import { siteBasePath } from "@/lib/scope";
 import {
   AccountAppIdField,
@@ -190,7 +190,7 @@ function AccountEditor({ account, query }: {
   const [editingPlatformKey, setEditingPlatformKey] = useState(false);
   const [decodingQr, setDecodingQr] = useState(false);
 
-  const [saving, setSaving] = useState(false);
+  const { saving, save } = useDraftSave();
   const [checking, setChecking] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -256,8 +256,7 @@ function AccountEditor({ account, query }: {
       return;
     }
     setFieldErrors({});
-    setSaving(true);
-    try {
+    return save(async () => {
       const res = await result(
         api.updateAlipayAccount({
           path: { accountId: account.id },
@@ -280,7 +279,7 @@ function AccountEditor({ account, query }: {
       editor.sync(saved, (current, next) => current === form ? next : current);
       setEditingPlatformKey(false);
       toast.add({ title: "收款账号配置已保存", type: "success" });
-    } catch (err) {
+    }, err => {
       if (err instanceof ApiError) {
         const mapped: AccountFieldErrors = {};
         for (const key of ACCOUNT_FIELD_KEYS) {
@@ -294,9 +293,7 @@ function AccountEditor({ account, query }: {
         if (Object.keys(mapped).length > 0) setFieldErrors(mapped);
       }
       toastActionError("保存失败", err);
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   const handleDecodeQrFile = async (event: React.ChangeEvent<HTMLInputElement>) => {

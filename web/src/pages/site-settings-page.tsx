@@ -37,7 +37,7 @@ import {
   NotificationPolicyCard,
   OrderPolicyCard,
 } from "@/features/sites/site-policy-fields";
-import { useRevisionDraft } from "@/hooks/use-revision-draft";
+import { useDraftSave, useRevisionDraft } from "@/hooks/use-revision-draft";
 import { siteBasePath } from "@/lib/scope";
 
 type SettingsNavKey = "general" | "policy" | "integration";
@@ -146,7 +146,7 @@ function SiteSettingsEditor({
   const { draft, base, revision } = editor.state!;
   const isDirty = editor.dirty;
   const fields = useRef<HTMLDivElement>(null);
-  const [saving, setSaving] = useState(false);
+  const { saving, save } = useDraftSave();
   const [fieldErrors, setFieldErrors] = useState<
     Partial<Record<"name" | "notification_origin" | "return_origin", string>>
   >({});
@@ -261,10 +261,8 @@ function SiteSettingsEditor({
     await saveConfiguration(payload);
   };
 
-  const saveConfiguration = async (payload: SiteConfiguration) => {
-    if (saving) return false;
-    setSaving(true);
-    try {
+  const saveConfiguration = (payload: SiteConfiguration) => save(
+    async () => {
       const res = await result(
         api.updateSite({
           path: { clientId: site.client_id },
@@ -280,8 +278,8 @@ function SiteSettingsEditor({
       });
       void publishSite(res.data);
       toast.add({ title: checkoutMode ? "收银台外观已保存" : "网站设置已保存", type: "success" });
-      return true;
-    } catch (err) {
+    },
+    err => {
       if (err instanceof ApiError) {
         const mapped: typeof fieldErrors = {};
         const keys = ["name", "notification_origin", "return_origin"] as const;
@@ -300,11 +298,8 @@ function SiteSettingsEditor({
         description: err instanceof Error ? err.message : undefined,
         type: "error",
       });
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  };
+    },
+  );
 
   const handleReset = () => {
     editor.reset();

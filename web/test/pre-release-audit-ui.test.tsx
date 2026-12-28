@@ -1046,6 +1046,30 @@ describe("pre-release audit UI regressions", () => {
     }
   });
 
+  it("submits one settings write for a shortcut and click in the same turn and unlocks on failure", async () => {
+    const first = Promise.withResolvers<never>();
+    const display = { ...baseSettings.display, system_name: "保留草稿" };
+    const update = vi.spyOn(api, "updateDisplaySettings")
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue(apiOk({ ...baseSettings, revision: baseSettings.revision + 1, display }));
+    renderRoute("/settings/:tab", <SettingsPage />, { entry: "/settings/display" });
+    const name = await screen.findByDisplayValue(baseSettings.display.system_name);
+    fireEvent.change(name, { target: { value: display.system_name } });
+    const save = await screen.findByRole("button", { name: /保存更改/ });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, cancelable: true }));
+      save.click();
+    });
+    expect(update).toHaveBeenCalledOnce();
+    expect(save).toBeDisabled();
+    await act(async () => first.reject(new Error("保存冲突")));
+    expect(name).toHaveDisplayValue(display.system_name);
+    expect(save).toBeEnabled();
+    await userEvent.setup().click(save);
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update.mock.calls[1]).toEqual(update.mock.calls[0]);
+  });
+
   it("syncs untouched DisplaySection on background refetch and resets baseRevision on onReset so second Save uses the latest revision", async () => {
     const user = userEvent.setup();
     const originalSettings = mockWorkspaceState.settings;

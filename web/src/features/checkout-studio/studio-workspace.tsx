@@ -13,6 +13,7 @@ import {
 import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
 import { useDraftNavigation } from "@/context/drafts";
+import { useDraftSave } from "@/hooks/use-revision-draft";
 import { CheckoutStudio, type CheckoutStudioProps } from "./checkout-studio";
 
 interface StudioWorkspaceProps extends Pick<CheckoutStudioProps,
@@ -33,7 +34,7 @@ export function StudioWorkspace({
   const navigate = useNavigate();
   const { blockedNavigation } = useDraftNavigation();
   const [invalid, setInvalid] = useState(false);
-  const [exiting, setExiting] = useState(false);
+  const { saving: exiting, save: exit } = useDraftSave();
   const changed = dirty || invalid;
   const { saving = false, disabled } = studio;
   const leavingOtherChanges = otherDirty && blockedNavigation && !withinSettings(blockedNavigation.pathname);
@@ -44,14 +45,12 @@ export function StudioWorkspace({
     else void navigate(backTo, { replace: true });
   };
 
-  const saveAndLeave = async () => {
-    if (!blockedNavigation || disabled || invalid || saving || !dirty || exiting) return;
-    setExiting(true);
-    if (await onSave()) blockedNavigation.proceed();
-    else {
-      blockedNavigation.reset();
-      setExiting(false);
-    }
+  const saveAndLeave = () => {
+    if (!blockedNavigation || disabled || invalid || saving || !dirty) return;
+    return exit(async () => {
+      if (await onSave()) blockedNavigation.proceed();
+      else blockedNavigation.reset();
+    });
   };
 
   // A browser Back during an ordinary save must not discard a failed write.
