@@ -12,3 +12,9 @@ export function withinCodePointLimit(value: string, max: number): boolean {
   }
   return false;
 }
+
+// One UTF-16 unit needs at most three UTF-8 bytes, including lone surrogates.
+export function withinUtf8Limit(value: string, max: number): boolean {
+  if (value.length > max) return false;
+  return value.length * 3 <= max || new TextEncoder().encode(value).length <= max;
+}

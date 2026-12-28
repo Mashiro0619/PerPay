@@ -5,6 +5,7 @@ import {
   timingSafeEqual,
   type ScryptOptions,
 } from "node:crypto";
+import { MAX_PASSWORD_BYTES } from "../shared/admin-password.ts";
 
 const PASSWORD_HASH_SCHEME = "perpay";
 const PASSWORD_HASH_ALGORITHM = "scrypt";
@@ -15,7 +16,6 @@ const SCRYPT_P = 2;
 const SCRYPT_DERIVED_KEY_BYTES = 32;
 const SCRYPT_MAX_MEMORY_BYTES = 96 * 1024 * 1024;
 const PASSWORD_SALT_BYTES = 16;
-const MAX_PASSWORD_BYTES = 1024;
 const MAX_PASSWORD_HASH_CHARACTERS = 256;
 const MAX_PARAMETER_DIGITS = 9;
 

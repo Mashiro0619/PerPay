@@ -1,3 +1,6 @@
+import { hasMinimumPasswordLength, MAX_PASSWORD_BYTES, MIN_ADMIN_PASSWORD_CHARACTERS } from "../../../src/shared/admin-password.ts";
+import { withinUtf8Limit } from "../../../src/shared/text.ts";
+
 export const BUSINESS_TIME_ZONE = "Asia/Shanghai";
 
 export const naturalCollator = new Intl.Collator(undefined, {
@@ -184,14 +187,12 @@ export function parseAmount(value: string, maximumCents = 10_000): number {
   return cents;
 }
 
-export const MIN_ADMIN_PASSWORD_CHARACTERS = 6;
+export { MIN_ADMIN_PASSWORD_CHARACTERS };
 
 export function validatePassword(password: string): string | null {
-  if (Array.from(password).length < MIN_ADMIN_PASSWORD_CHARACTERS) return `密码至少需要 ${MIN_ADMIN_PASSWORD_CHARACTERS} 个字符。`;
-  if (new TextEncoder().encode(password).length > 1024) return "密码内容过长，请缩短后重试。";
-  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(password)) {
-    return "密码包含不支持的特殊字符，请重新输入。";
-  }
+  if (!hasMinimumPasswordLength(password)) return `密码至少需要 ${MIN_ADMIN_PASSWORD_CHARACTERS} 个字符。`;
+  if (!withinUtf8Limit(password, MAX_PASSWORD_BYTES)) return "密码内容过长，请缩短后重试。";
+  if (/[\ud800-\udfff]/u.test(password)) return "密码包含不支持的特殊字符，请重新输入。";
   return null;
 }
 

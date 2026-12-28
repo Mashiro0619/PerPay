@@ -56,7 +56,9 @@ import type { BackupHealth } from "../backup/runner.ts";
 import { createBackupCatalogProvider, openBackupDownload } from "../backup/catalog.ts";
 import type { AppConfig } from "../config.ts";
 import type { AppDatabase } from "../database/database.ts";
-import { IdentityError, IdentityService, MIN_ADMIN_PASSWORD_CHARACTERS, type AuthenticatedSession } from "../identity/service.ts";
+import { IdentityError, IdentityService, type AuthenticatedSession } from "../identity/service.ts";
+import { hasMinimumPasswordLength, MAX_PASSWORD_BYTES, MIN_ADMIN_PASSWORD_CHARACTERS } from "../shared/admin-password.ts";
+import { byteLimit } from "../infrastructure/text-checks.ts";
 import { SetupToken } from "../identity/setup-token.ts";
 import {
   type LedgerConflict,
@@ -200,7 +202,6 @@ const SECURE_CSRF_COOKIE = "__Host-perpay_csrf";
 const SESSION_COOKIE_MAX_AGE_SECONDS = 12 * 60 * 60;
 const MAX_JSON_BODY_BYTES = 16 * 1024;
 const MAX_SITE_JSON_BODY_BYTES = 64 * 1024;
-const MAX_PASSWORD_BYTES = 1024;
 const ORDER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const TEST_PAYMENT_MAX_AMOUNT_CENTS = 10_000;
 
@@ -217,20 +218,14 @@ export type AppEnvironment = {
   };
 };
 
-const passwordValueSchema = z.string().min(1).refine(
-  (value) => Buffer.byteLength(value, "utf8") <= MAX_PASSWORD_BYTES,
-  { message: `must contain at most ${MAX_PASSWORD_BYTES} UTF-8 bytes` },
-);
+const passwordValueSchema = z.string().min(1).refine(...byteLimit(MAX_PASSWORD_BYTES));
 const newPasswordValueSchema = z.string().refine(
   (value) => value.isWellFormed(),
   { message: "must contain only Unicode scalar values" },
 ).refine(
-  (value) => Array.from(value).length >= MIN_ADMIN_PASSWORD_CHARACTERS,
+  hasMinimumPasswordLength,
   { message: `must contain at least ${MIN_ADMIN_PASSWORD_CHARACTERS} Unicode characters` },
-).refine(
-  (value) => Buffer.byteLength(value, "utf8") <= MAX_PASSWORD_BYTES,
-  { message: `must contain at most ${MAX_PASSWORD_BYTES} UTF-8 bytes` },
-);
+).refine(...byteLimit(MAX_PASSWORD_BYTES));
 
 const loginSchema = z.object({ password: passwordValueSchema, remember_me: z.boolean().optional() }).strict();
 const setupSchema = z.object({

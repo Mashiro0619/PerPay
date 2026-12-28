@@ -32,7 +32,8 @@ import {
 import { Label } from "@/components/ui/label";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
-import { MIN_ADMIN_PASSWORD_CHARACTERS, validatePassword } from "@/lib/format";
+import { validatePassword } from "@/lib/format";
+import { hasMinimumPasswordLength, MIN_ADMIN_PASSWORD_CHARACTERS } from "../../../src/shared/admin-password.ts";
 import { safeNextPath } from "@/lib/scope";
 import { ThemeControl } from "@/theme";
 
@@ -156,7 +157,7 @@ export function AuthPage() {
   };
   const clearCaps = () => setCapsLock(false);
 
-  const pwLengthOk = isSetup && Array.from(password).length >= MIN_ADMIN_PASSWORD_CHARACTERS;
+  const pwLengthOk = isSetup && hasMinimumPasswordLength(password);
   const pwMatchOk = pwLengthOk && password === confirm;
 
   function change(name: Secret, value: string) {

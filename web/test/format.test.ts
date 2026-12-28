@@ -36,6 +36,8 @@ describe("financial input and operation identity", () => {
     expect(validatePassword("a".repeat(1024))).toBeNull();
     expect(validatePassword("a".repeat(1025))).not.toBeNull();
     expect(validatePassword("文".repeat(400))).not.toBeNull();
+    expect(validatePassword("🔐".repeat(256))).toBeNull();
+    expect(validatePassword("🔐".repeat(256) + "x")).toBe("密码内容过长，请缩短后重试。");
     expect(validatePassword("a".repeat(6) + "\ud800")).not.toBeNull();
   });
 

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { normalizeAuditAddress, normalizeAuditUserAgent, redactedAuditChange } from "../audit/context.ts";
 
+import { hasMinimumPasswordLength, MIN_ADMIN_PASSWORD_CHARACTERS } from "../shared/admin-password.ts";
 import type { AppDatabase } from "../database/database.ts";
 import { aggregateRateLimitSource } from "../infrastructure/network/rate-limit-source.ts";
 import {
@@ -31,10 +32,10 @@ const PASSWORD_WORK_TOTAL_LIMIT = PASSWORD_WORK_QUEUE_LIMIT + 1;
 const PASSWORD_WORK_ANONYMOUS_LIMIT = 1;
 const SESSION_TOUCH_INTERVAL_MS = 60 * 1000;
 const SOURCE_MAX_LENGTH = 256;
-export const MIN_ADMIN_PASSWORD_CHARACTERS = 6;
+export { MIN_ADMIN_PASSWORD_CHARACTERS };
 
 export function assertNewPasswordLength(password: string): void {
-  if (typeof password !== "string" || Array.from(password).length < MIN_ADMIN_PASSWORD_CHARACTERS) {
+  if (typeof password !== "string" || !hasMinimumPasswordLength(password)) {
     throw new PasswordInputError(`Password must contain at least ${MIN_ADMIN_PASSWORD_CHARACTERS} Unicode characters.`);
   }
 }
