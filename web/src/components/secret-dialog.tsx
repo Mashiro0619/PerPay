@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { EyeIcon, EyeOffIcon, ShieldAlertIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,55 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+
+// Hiding a result cancels reads but never a write that can already have committed.
+// Downloads survive a covering dialog, but not a protocol change or leaving the page.
+export function useSecretDisplay<T>(download?: RefObject<AbortController | null>) {
+  const [value, setValue] = useState<T | null>(null);
+  const display = useRef<AbortController | null>(null);
+  const hide = useCallback(() => {
+    display.current?.abort();
+    display.current = null;
+    setValue(null);
+  }, []);
+  const clear = useCallback(() => {
+    download?.current?.abort();
+    hide();
+  }, [download, hide]);
+
+  useEffect(() => {
+    const events = new AbortController();
+    const options = { signal: events.signal };
+    document.addEventListener("visibilitychange", () => { if (document.hidden) clear(); }, options);
+    window.addEventListener("pagehide", clear, options);
+    window.addEventListener("perpay:session-expired", clear, options);
+    return () => {
+      events.abort();
+      download?.current?.abort();
+      display.current?.abort();
+      display.current = null;
+    };
+  }, [clear, download]);
+
+  useEffect(() => {
+    if (value === null) return;
+    const timer = window.setTimeout(hide, 60_000);
+    return () => window.clearTimeout(timer);
+  }, [value, hide]);
+
+  function begin() {
+    const { signal } = display.current ??= new AbortController();
+    return {
+      signal,
+      show(next: T) {
+        if (signal.aborted || document.hidden) return false;
+        setValue(next);
+        return true;
+      },
+    };
+  }
+  return { value, begin, hide, clear };
+}
 
 /** Marked `data-private-surface` so theme view-transitions never snapshot displayed secrets. */
 export function SecretDialog({

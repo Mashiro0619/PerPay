@@ -377,6 +377,43 @@ describe("Native v2 admin UI", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps a completed rotation's revision but discards its plaintext after hiding the page", async () => {
+    const user = userEvent.setup();
+    const updated = vi.fn();
+    const site = makeSite({ revision: 6 });
+    const secret = "discard-after-rotation";
+    const reply = apiOk({ site, secret, key_id: site.api_key_id });
+    const pending = Promise.withResolvers<typeof reply>();
+    const rotate = vi.spyOn(api, "rotateSiteApiSecret").mockReturnValueOnce(pending.promise);
+    renderIntegration(makeSite(), updated);
+    await user.click(screen.getAllByRole("button", { name: "轮换" })[0]!);
+    await user.click(await screen.findByRole("button", { name: "确认轮换" }));
+    expect(rotate).toHaveBeenCalledOnce();
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    await act(async () => pending.resolve(reply));
+    expect(updated).toHaveBeenCalledWith(site, 5);
+    expect(screen.queryByText(secret)).not.toBeInTheDocument();
+    expect(JSON.stringify(appQueryClient.getQueriesData({}))).not.toContain(secret);
+  });
+
+  it("preserves a requested download across a covering dialog but cancels it on protocol switch", async () => {
+    const user = userEvent.setup();
+    const download = vi.spyOn(downloads, "triggerBlobDownload").mockImplementation(() => {});
+    const pending = Promise.withResolvers<Blob>();
+    const exporting = vi.spyOn(epayApi, "exportSiteIntegration").mockReturnValueOnce(pending.promise);
+    renderIntegration();
+    await user.click(screen.getByRole("button", { name: /原生 API v2 私有配置（含密钥）/ }));
+    await user.click(screen.getByRole("button", { name: "下载含密钥的私有配置" }));
+    const signal = exporting.mock.calls[0]![2];
+    await user.click(screen.getByRole("button", { name: "修改 Client ID" }));
+    expect(signal.aborted).toBe(false);
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByText("易支付 V1"));
+    expect(signal.aborted).toBe(true);
+    await act(async () => pending.resolve(new Blob(["discard"])));
+    expect(download).not.toHaveBeenCalled();
+  });
+
   it("downloads only placeholders locally for all three protocols", async () => {
     const user = userEvent.setup();
     const exportSpy = vi.spyOn(epayApi, "exportSiteIntegration");

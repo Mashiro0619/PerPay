@@ -30,8 +30,8 @@ export async function getSiteEpay(clientId: string, signal: AbortSignal): Promis
   return requireSiteEpay(response.data, clientId);
 }
 
-export async function saveSiteEpay(clientId: string, body: Pick<SiteEpayConfiguration, "revision" | "v1_enabled" | "v2_enabled">, signal: AbortSignal) {
-  const response = await result(api.updateSiteEpay({ path: { clientId }, body, signal }));
+export async function saveSiteEpay(clientId: string, body: Pick<SiteEpayConfiguration, "revision" | "v1_enabled" | "v2_enabled">, signal?: AbortSignal) {
+  const response = await result(api.updateSiteEpay({ path: { clientId }, body, ...(signal && { signal }) }));
   return requireSiteEpay(response.data, clientId);
 }
 
@@ -40,8 +40,8 @@ export async function viewEpaySecret(clientId: string, purpose: EpaySecret, sign
   return response.data;
 }
 
-export async function rotateEpaySecret(clientId: string, purpose: EpaySecret, revision: number, signal: AbortSignal) {
-  const response = await result(secretRotators[purpose]({ path: { clientId }, body: { revision }, signal }));
+export async function rotateEpaySecret(clientId: string, purpose: EpaySecret, revision: number, signal?: AbortSignal) {
+  const response = await result(secretRotators[purpose]({ path: { clientId }, body: { revision }, ...(signal && { signal }) }));
   // Return configuration separately from one-time secret so only the public snapshot enters the query cache.
   return {
     configuration: requireSiteEpay(response.data.configuration, clientId),

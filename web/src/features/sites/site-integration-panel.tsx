@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
@@ -26,7 +26,7 @@ import { CopyText } from "@/components/copy-text";
 import { MetaRow } from "@/components/detail-layout";
 import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
-import { SecretDialog } from "@/components/secret-dialog";
+import { SecretDialog, useSecretDisplay } from "@/components/secret-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
@@ -113,6 +113,33 @@ interface RotationTarget {
   label: string;
   revision: number;
   isInitial: boolean;
+}
+
+function secretContent(
+  { kind, label, isInitial }: RotationTarget,
+  site: Site,
+  data: { secret: string; key_id?: string | null; public_key?: string | null },
+  rotated = false,
+): SecretModalState {
+  const title = rotated && !isInitial ? "新的" + label : label;
+  const content = { title, secret: data.secret };
+  const revoked = "旧密钥已失效，请立即更新业务后端。";
+  if (kind !== "api_secret" && kind !== "webhook_secret") {
+    const notice = kind === "epay_platform" ? PLATFORM_KEY_NOTICE
+      : !rotated ? undefined : isInitial ? "请将密钥保存到业务后端。" : revoked;
+    return { ...content, publicKey: data.public_key, ...EPAY_LABELS[kind], notice };
+  }
+  const apiKey = kind === "api_secret";
+  const publicKey = apiKey ? data.key_id ?? site.api_key_id : null;
+  const modal: SecretModalState = publicKey
+    ? { ...content, publicKey, publicKeyLabel: "API 密钥编号（X-PerPay-Key-Id）" }
+    : content;
+  if (!rotated) return modal;
+  const until = apiKey ? site.api_previous_expires_at : site.webhook_previous_expires_at;
+  modal.notice = isInitial
+    ? (apiKey ? "密钥和编号请一起保存到业务后端。" : "请保存到通知接收端。")
+    : until ? `旧密钥有效至 ${dateTime(until)}，请在此之前更新业务后端。` : revoked;
+  return modal;
 }
 
 function rotationDescription({ kind, isInitial }: RotationTarget): string {
@@ -254,43 +281,8 @@ export function SiteIntegrationPanel({
   const getOpKey = useOperationKey();
 
   const [protocol, setProtocol] = useState<IntegrationProtocol>("native");
-  const [secretModal, setSecretModal] = useState<SecretModalState | null>(null);
-  const credentials = useRef<AbortController | null>(null);
   const download = useRef<AbortController | null>(null);
-  const credentialSignal = () => (credentials.current ??= new AbortController()).signal;
-  const clearDisplay = useCallback(() => {
-    credentials.current?.abort();
-    credentials.current = null;
-    setSecretModal(null);
-  }, []);
-
-  const clearCredentials = useCallback(() => {
-    download.current?.abort();
-    clearDisplay();
-  }, [clearDisplay]);
-
-  useEffect(() => {
-    const onVisibilityChange = () => {
-      if (document.hidden) clearCredentials();
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    window.addEventListener("pagehide", clearCredentials);
-    window.addEventListener("perpay:session-expired", clearCredentials);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      window.removeEventListener("pagehide", clearCredentials);
-      window.removeEventListener("perpay:session-expired", clearCredentials);
-      download.current?.abort();
-      credentials.current?.abort();
-      credentials.current = null;
-    };
-  }, [clearCredentials]);
-
-  useEffect(() => {
-    if (!secretModal) return;
-    const timeout = window.setTimeout(() => setSecretModal(null), 60_000);
-    return () => window.clearTimeout(timeout);
-  }, [secretModal]);
+  const { value: secretModal, begin, hide: clearDisplay, clear: clearCredentials } = useSecretDisplay<SecretModalState>(download);
 
   const [rotateTarget, setRotateTarget] = useState<(RotationTarget & { graceSeconds: number }) | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -349,141 +341,78 @@ export function SiteIntegrationPanel({
 
   const envSnippet = integrationTemplate(protocol);
 
-  const handleViewSecret = async (kind: RotationTarget["kind"], title: string) => {
-    const signal = credentialSignal();
-    setBusyKey(kind);
+  async function runAction(key: string, failure: string, action: () => Promise<void>, signal?: AbortSignal) {
+    setBusyKey(key);
     try {
-      if (kind !== "api_secret" && kind !== "webhook_secret") {
-        const data = await viewEpaySecret(site.client_id, kind, signal);
-        if (signal.aborted) return;
-        setSecretModal({
-          title,
-          secret: data.secret,
-          publicKey: data.public_key,
-          ...EPAY_LABELS[kind],
-          notice: kind === "epay_platform" ? PLATFORM_KEY_NOTICE : undefined,
-        });
-        return;
+      await action();
+    } catch (error) {
+      if (!signal?.aborted) {
+        toast.add({ title: failure, description: error instanceof Error ? error.message : undefined, type: "error" });
       }
-      const request = { path: { clientId: site.client_id }, body: {}, signal };
-      const res =
-        kind === "api_secret"
-          ? await result(api.viewSiteApiSecret(request))
-          : await result(api.viewSiteWebhookSecret(request));
-      if (signal.aborted) return;
-      setSecretModal({
-        title,
-        secret: res.data.secret,
-        ...(kind === "api_secret" && (res.data.key_id ?? site.api_key_id)
-          ? { publicKey: res.data.key_id ?? site.api_key_id, publicKeyLabel: "API 密钥编号（X-PerPay-Key-Id）" }
-          : {}),
-      });
-    } catch (err) {
-      if (signal.aborted) return;
-      toast.add({
-        title: "读取密钥失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
     } finally {
       setBusyKey(null);
     }
-  };
+  }
 
-  const handleConfirmRotate = async () => {
+  function handleViewSecret(target: RotationTarget) {
+    const { kind } = target;
+    const { signal, show } = begin();
+    return runAction(kind, "读取密钥失败", async () => {
+      const request = { path: { clientId: site.client_id }, body: {}, signal };
+      const data = kind === "api_secret" || kind === "webhook_secret"
+        ? (await result(kind === "api_secret" ? api.viewSiteApiSecret(request) : api.viewSiteWebhookSecret(request))).data
+        : await viewEpaySecret(site.client_id, kind, signal);
+      if (!signal.aborted) show(secretContent(target, site, data));
+    }, signal);
+  }
+
+  async function handleConfirmRotate() {
     if (!rotateTarget) return;
-    const { isInitial } = rotateTarget;
-    // Rotation can commit while the tab is hidden. Keep its revision, discard its plaintext.
-    const signal = credentialSignal();
-    const showRotated = (modal: SecretModalState) => {
-      if (!signal.aborted) {
-        setSecretModal(modal);
+    const target = rotateTarget;
+    const { kind, isInitial, label, revision } = target;
+    const { show } = begin();
+    await runAction(kind, isInitial ? "生成失败" : "轮换失败", async () => {
+      // Commit the new revision even if permission to show its plaintext has expired.
+      let modal: SecretModalState;
+      if (kind === "api_secret" || kind === "webhook_secret") {
+        const request = {
+          path: { clientId: site.client_id },
+          body: { revision, ...(!isInitial && { grace_seconds: target.graceSeconds }) },
+        };
+        const { data } = await result(kind === "api_secret" ? api.rotateSiteApiSecret(request) : api.rotateSiteWebhookSecret(request));
+        onSiteUpdated(data.site, revision);
+        modal = secretContent(target, data.site, data, true);
       } else {
+        if (!epay) {
+          setRotateTarget(null);
+          return;
+        }
+        const data = await rotateEpaySecret(site.client_id, kind, revision);
+        confirmRevision(siteEpayKey(site.client_id), data.configuration);
+        modal = secretContent(target, site, data, true);
+      }
+      if (!show(modal)) {
         toast.add({
-          title: `${rotateTarget.label}已${isInitial ? "生成" : "轮换"}`,
+          title: `${label}已${isInitial ? "生成" : "轮换"}`,
           description: "明文已清除，请重新查看并更新业务后端。",
           type: "success",
         });
       }
-    };
-    setBusyKey(rotateTarget.kind);
-    try {
-      if (rotateTarget.kind === "api_secret" || rotateTarget.kind === "webhook_secret") {
-        const apiKey = rotateTarget.kind === "api_secret";
-        const previousRevision = rotateTarget.revision;
-        const request = {
-          path: { clientId: site.client_id },
-          body: { revision: previousRevision, ...(!isInitial && { grace_seconds: rotateTarget.graceSeconds }) },
-        };
-        const res = await result(apiKey ? api.rotateSiteApiSecret(request) : api.rotateSiteWebhookSecret(request));
-        onSiteUpdated(res.data.site, previousRevision);
-        const until = apiKey ? res.data.site.api_previous_expires_at : res.data.site.webhook_previous_expires_at;
-        showRotated({
-          title: (isInitial ? "" : "新的") + rotateTarget.label,
-          secret: res.data.secret,
-          ...(apiKey ? { publicKey: res.data.key_id ?? res.data.site.api_key_id, publicKeyLabel: "API 密钥编号（X-PerPay-Key-Id）" } : {}),
-          notice: isInitial ? (apiKey ? "密钥和编号请一起保存到业务后端。" : "请保存到通知接收端。")
-            : until ? `旧密钥有效至 ${dateTime(until)}，请在此之前更新业务后端。` : "旧密钥已失效，请立即更新业务后端。",
-        });
-      } else if (epay) {
-        const controller = new AbortController();
-        const rotated = await rotateEpaySecret(
-          site.client_id,
-          rotateTarget.kind,
-          rotateTarget.revision,
-          controller.signal,
-        );
-        confirmRevision(siteEpayKey(site.client_id), rotated.configuration);
-        showRotated({
-          title: isInitial ? rotateTarget.label : `新的${rotateTarget.label}`,
-          secret: rotated.secret,
-          publicKey: rotated.public_key,
-          ...EPAY_LABELS[rotateTarget.kind],
-          notice: rotateTarget.kind === "epay_platform"
-            ? PLATFORM_KEY_NOTICE
-            : isInitial
-              ? "请将密钥保存到业务后端。"
-              : "旧密钥已失效，请立即更新业务后端。",
-        });
-      }
       setRotateTarget(null);
-    } catch (err) {
-      toast.add({
-        title: isInitial ? "生成失败" : "轮换失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setBusyKey(null);
-    }
-  };
+    });
+  }
 
-  const handleToggleEpay = async (field: "v1_enabled" | "v2_enabled", checked: boolean) => {
+  function handleToggleEpay(field: "v1_enabled" | "v2_enabled", checked: boolean) {
     if (!epay) return;
-    setBusyKey(field);
-    try {
-      const controller = new AbortController();
-      const updated = await saveSiteEpay(
-        site.client_id,
-        {
-          revision: epay.revision,
-          v1_enabled: field === "v1_enabled" ? checked : epay.v1_enabled,
-          v2_enabled: field === "v2_enabled" ? checked : epay.v2_enabled,
-        },
-        controller.signal,
-      );
+    const { revision, v1_enabled, v2_enabled } = epay;
+    return runAction(field, "保存失败", async () => {
+      const updated = await saveSiteEpay(site.client_id, {
+        revision, v1_enabled, v2_enabled, [field]: checked,
+      });
       confirmRevision(siteEpayKey(site.client_id), updated);
       toast.add({ title: "协议开关已保存", type: "success" });
-    } catch (err) {
-      toast.add({
-        title: "保存失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setBusyKey(null);
-    }
-  };
+    });
+  }
 
   const handleRenameClientId = async () => {
     const trimmed = nextApiClientId.trim();
@@ -552,7 +481,7 @@ export function SiteIntegrationPanel({
 
   function secretActions(target: RotationTarget, generated = !target.isInitial) {
     if (demoReadOnly) return null;
-    const { kind, label } = target;
+    const { kind } = target;
     const ViewIcon = busyKey === kind ? Spinner : EyeIcon;
     return (
       <div className="flex items-center gap-1.5">
@@ -562,7 +491,7 @@ export function SiteIntegrationPanel({
             variant="outline"
             size="xs"
             disabled={busyKey !== null}
-            onClick={() => void handleViewSecret(kind, label)}
+            onClick={() => void handleViewSecret(target)}
           >
             <ViewIcon data-icon="inline-start" aria-hidden="true" />
             查看
@@ -960,7 +889,7 @@ export function SiteIntegrationPanel({
 
       <SecretDialog
         open={secretModal !== null}
-        onOpenChange={(open) => !open && setSecretModal(null)}
+        onOpenChange={(open) => !open && clearDisplay()}
         title={secretModal?.title ?? "密钥"}
         secret={secretModal?.secret ?? null}
         secretLabel={secretModal?.secretLabel}

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, result, type AdminToken, type AdminTokenScope } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { SettingsSectionRow } from "@/components/detail-layout";
 import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
-import { SecretDialog } from "@/components/secret-dialog";
+import { SecretDialog, useSecretDisplay } from "@/components/secret-dialog";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { CodeBlock } from "@/components/ui/code-block";
 import { Field, FieldLabel } from "@/components/ui/field";
@@ -31,10 +31,9 @@ export function AdminTokensSection() {
   const [name, setName] = useState("");
   const [days, setDays] = useState(30);
   const [permissions, setPermissions] = useState<AdminTokenScope[]>(["read"]);
-  const [created, setCreated] = useState<string | null>(null);
+  const { value: created, begin, hide } = useSecretDisplay<string>();
   const [target, setTarget] = useState<AdminToken | null>(null);
   const [pending, setPending] = useState(false);
-  const live = useRef(0);
   const query = useQuery({
     queryKey: ["admin-tokens"],
     queryFn: ({ signal }) => result(api.listAdminTokens({ signal })),
@@ -45,37 +44,22 @@ export function AdminTokensSection() {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
-    const clear = () => { live.current++; setCreated(null); };
-    const visibility = () => { if (document.hidden) clear(); };
-    document.addEventListener("visibilitychange", visibility);
-    window.addEventListener("pagehide", clear);
-    window.addEventListener("perpay:session-expired", clear);
-    return () => {
-      live.current++;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", visibility);
-      window.removeEventListener("pagehide", clear);
-      window.removeEventListener("perpay:session-expired", clear);
-    };
+    return () => window.clearInterval(timer);
   }, []);
-  useEffect(() => {
-    if (!created) return;
-    const timer = window.setTimeout(() => setCreated(null), 60_000);
-    return () => window.clearTimeout(timer);
-  }, [created]);
 
   const canCreate = !pending && Boolean(name.trim()) && permissions.length > 0;
   async function create() {
     if (!canCreate) return;
-    const generation = live.current;
+    const display = begin();
     setPending(true);
     try {
       // Never put the one-time token in a request cache or persisted form state.
       const { data } = await result(api.createAdminToken({ body: {
         name: name.trim(), scopes: permissions, expires_at: new Date(Date.now() + days * 86_400_000).toISOString(),
       } }));
-      if (live.current === generation && !document.hidden) setCreated(data.token);
-      else toast.add({ title: "令牌已创建，明文已清除", description: "未保存时请吊销并重新创建。", type: "warning" });
+      if (!display.show(data.token)) {
+        toast.add({ title: "令牌已创建，明文已清除", description: "未保存时请吊销并重新创建。", type: "warning" });
+      }
       setName("");
       setDays(30);
       setPermissions(["read"]);
@@ -167,7 +151,7 @@ export function AdminTokensSection() {
           <CodeBlock title="Streamable HTTP" value={template} />
         </Disclosure>
         <SecretDialog open={created !== null} oneTime title="保存管理令牌" secretLabel="管理令牌"
-          secret={created} onOpenChange={open => !open && setCreated(null)}
+          secret={created} onOpenChange={open => !open && hide()}
           description="仅显示这一次。关闭、切到后台或 1 分钟后清除明文。" />
         <ConfirmDialog open={target !== null} onOpenChange={open => !open && setTarget(null)}
           title="吊销管理令牌" description="使用这枚令牌的脚本和 MCP 客户端将立即失去访问权限。"
