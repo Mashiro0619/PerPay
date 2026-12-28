@@ -448,7 +448,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     database: dependencies.database, recorder: dependencies.activity, clock: dependencies.clock,
     requestId: context => context.get("requestId"), sourceAddress: context => remoteAddress(context, dependencies.config.trustedProxy),
     isStaticAsset: path => path === "/favicon.ico" || path.startsWith("/admin/assets/") || path.startsWith("/assets/") ||
-      adminFrontend?.assets.has(path) === true || WEB_ASSET_PATHS.some(asset => asset === path),
+      adminFrontend?.assets.has(path) === true,
   }));
 
   app.use("*", async (context, next) => {

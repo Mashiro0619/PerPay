@@ -1,64 +1,20 @@
 import { checkoutFrontend } from "./checkout-frontend.ts";
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { prepareWebAsset, type WebAsset } from "./asset-response.ts";
+import { readWebAsset, type WebAsset } from "./asset-response.ts";
 
-interface AssetSource {
-  readonly bytes: Buffer;
-  readonly contentType: string;
-  readonly fileName: string;
-}
-
-function staticAsset(fileName: string, contentType: string): AssetSource {
-  return {
-    bytes: readFileSync(
-      new URL(`../../../static/app/${fileName}`, import.meta.url),
-    ),
-    contentType,
-    fileName,
-  };
-}
-
-const sources = Object.freeze({
-  defaultFavicon: staticAsset("favicon.svg", "image/svg+xml"),
-});
-
-function contentAddress(source: AssetSource): string {
-  const digest = createHash("sha256").update(source.bytes).digest("hex");
-  return `/assets/app/${digest}/${source.fileName}`;
-}
+const favicon = readWebAsset(new URL("../../../static/app/favicon.svg", import.meta.url));
 
 export const WEB_ASSET_URLS = Object.freeze({
-  defaultFavicon: contentAddress(sources.defaultFavicon),
+  defaultFavicon: `/assets/app/${favicon.digest.toString("hex")}/favicon.svg`,
   checkoutStylesheet: checkoutFrontend?.styles[0] ?? "",
   checkoutScript: checkoutFrontend?.script ?? "",
 });
 
-const assets = new Map<string, WebAsset>(
-  (Object.keys(sources) as Array<keyof typeof sources>).map((key) => {
-    const source = sources[key];
-    const digest = createHash("sha256")
-      .update(source.bytes)
-      .digest("base64url");
-    return [
-      WEB_ASSET_URLS[key],
-      Object.freeze({
-        body: source.contentType.startsWith("text/")
-          ? source.bytes.toString("utf8")
-          : Uint8Array.from(source.bytes),
-        contentType: source.contentType,
-        etag: `"${digest}"`,
-      }),
-    ];
-  }),
-);
-
-for (const [path, asset] of checkoutFrontend?.assets ?? []) {
-  assets.set(path, prepareWebAsset(path, asset));
-}
-
-export const WEB_ASSET_PATHS = Object.freeze([...assets.keys()]);
+export const WEB_ASSET_PATHS = Object.freeze([
+  WEB_ASSET_URLS.defaultFavicon,
+  ...(checkoutFrontend?.assets.keys() ?? []),
+]);
 
 export function webAsset(path: string): WebAsset | null {
-  return assets.get(path) ?? null;
+  if (path === WEB_ASSET_URLS.defaultFavicon) return favicon.asset;
+  return checkoutFrontend?.assets.get(path) ?? null;
 }

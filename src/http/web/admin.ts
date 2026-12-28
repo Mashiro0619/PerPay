@@ -1,8 +1,6 @@
 import { DEFAULT_SYSTEM_NAME, SYSTEM_NAME_MARKER, escapeSystemName } from "../../shared/branding.ts";
-import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
-
-import { prepareWebAsset, type WebAsset } from "./asset-response.ts";
+import { readWebAsset, type WebAsset } from "./asset-response.ts";
 
 export interface AdminFrontend {
   readonly render: (initialized: boolean, systemName?: string, setupTokenEnabled?: boolean, cspNonce?: string) => string;
@@ -29,29 +27,19 @@ export function loadAdminFrontend(root = new URL("../../../web-dist/admin/", imp
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
     throw error;
   }
-  const themeInline = readFileSync(new URL("theme.js", root), "utf8").trim();
+  const theme = readWebAsset(new URL("theme.js", root));
+  const themeInline = theme.bytes.toString("utf8").trim();
   // Reserve the static theme.js slot and stamp nonce placeholders only on build-time Vite
   // script/modulepreload tags before any runtime values (such as systemName) are interpolated.
   const preparedTemplate = template
     .replace('<script src="/admin/theme.js"></script>', THEME_SCRIPT_MARKER)
     .replaceAll("<script ", `<script nonce="${CSP_NONCE_MARKER}" `)
     .replaceAll('<link rel="modulepreload" ', `<link rel="modulepreload" nonce="${CSP_NONCE_MARKER}" `);
-  const assets = new Map<string, WebAsset>();
-  const files = ["theme.js", ...readdirSync(new URL("assets/", root)).map((file) => `assets/${file}`)];
-  for (const file of files) {
-    const extension = file.split(".").at(-1);
-    const contentType = extension === "js" ? "text/javascript; charset=utf-8"
-      : extension === "css" ? "text/css; charset=utf-8"
-      : extension === "svg" ? "image/svg+xml"
-      : extension === "woff2" ? "font/woff2"
-      : null;
-    if (contentType === null || !/^(?:assets\/)?[A-Za-z0-9._-]+$/.test(file)) continue;
-    const bytes = readFileSync(new URL(file, root));
-    assets.set(`/admin/${file}`, Object.freeze(prepareWebAsset(file, {
-      body: Uint8Array.from(bytes),
-      contentType,
-      etag: `"${createHash("sha256").update(bytes).digest("base64url")}"`,
-    })));
+  const assets = new Map<string, WebAsset>([["/admin/theme.js", theme.asset]]);
+  for (const name of readdirSync(new URL("assets/", root))) {
+    if (!/^[A-Za-z0-9._-]*\.(?:js|css|svg|woff2)$/.test(name)) continue;
+    const file = `assets/${name}`;
+    assets.set(`/admin/${file}`, readWebAsset(new URL(file, root)).asset);
   }
   return {
     render: (initialized, systemName = DEFAULT_SYSTEM_NAME, setupTokenEnabled = false, cspNonce) => preparedTemplate

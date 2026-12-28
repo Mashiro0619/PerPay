@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import { parseAccept } from "hono/utils/accept";
 
@@ -11,6 +12,28 @@ interface Representation {
 export interface WebAsset extends Representation {
   readonly contentType: string;
   readonly compressed?: Readonly<Record<"br" | "gzip", Representation>>;
+}
+
+const CONTENT_TYPES = new Map([
+  ["css", "text/css; charset=utf-8"],
+  ["js", "text/javascript; charset=utf-8"],
+  ["woff2", "font/woff2"],
+  ["svg", "image/svg+xml"],
+]);
+
+// Callers choose the allowed paths. Keep the fingerprint, inline text and served
+// representations tied to one read of each build artifact.
+export function readWebAsset(file: URL) {
+  const contentType = CONTENT_TYPES.get(file.pathname.slice(file.pathname.lastIndexOf(".") + 1));
+  if (!contentType) throw new Error("unsupported web asset type");
+  const bytes = readFileSync(file);
+  const digest = createHash("sha256").update(bytes).digest();
+  const asset = prepareWebAsset(file.pathname, {
+    body: Uint8Array.from(bytes),
+    contentType,
+    etag: `"${digest.toString("base64url")}"`,
+  });
+  return { bytes, digest, asset: Object.freeze(asset) };
 }
 
 function compressed(body: Buffer<ArrayBuffer>, encoding: "br" | "gzip"): Representation {

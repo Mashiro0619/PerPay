@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import type { CheckoutInitial } from "../../shared/checkout-view.ts";
+import { readWebAsset, type WebAsset } from "./asset-response.ts";
+
 interface ManifestEntry {
   file: string;
   css?: string[];
@@ -10,11 +11,6 @@ interface ManifestEntry {
   imports?: string[];
   dynamicImports?: string[];
   isEntry?: boolean;
-}
-interface CheckoutAsset {
-  body: Uint8Array<ArrayBuffer>;
-  contentType: string;
-  etag: string;
 }
 const require = createRequire(import.meta.url);
 const root = new URL("../../../web-dist/checkout/", import.meta.url);
@@ -31,21 +27,13 @@ export function loadCheckoutFrontend() {
   }
   const entry = Object.values(manifest).find((item) => item.isEntry);
   if (!entry) throw new Error("checkout client manifest has no entry");
-  const assets = new Map<string, CheckoutAsset>();
+  const assets = new Map<string, WebAsset>();
   function add(file: string) {
-    if (!/^assets\/[A-Za-z0-9._-]+\.(?:js|css|woff2)$/.test(file))
+    if (!/^assets\/[A-Za-z0-9._-]+\.(?:js|css|woff2)$/.test(file)) {
       throw new Error("unsafe checkout manifest path");
-    const bytes = readFileSync(new URL(file, root));
+    }
     const url = "/assets/checkout/" + file;
-    assets.set(url, {
-      body: Uint8Array.from(bytes),
-      contentType: file.endsWith(".css")
-        ? "text/css; charset=utf-8"
-        : file.endsWith(".woff2")
-          ? "font/woff2"
-          : "text/javascript; charset=utf-8",
-      etag: '"' + createHash("sha256").update(bytes).digest("base64url") + '"',
-    });
+    if (!assets.has(url)) assets.set(url, readWebAsset(new URL(file, root)).asset);
     return url;
   }
   const visited = new Set<string>();
@@ -71,36 +59,21 @@ export function loadCheckoutFrontend() {
     }
   }
   collect(entry, true);
-  const theme = readFileSync(new URL("theme.js", root));
-  const themeUrl =
-    "/assets/checkout/theme-" +
-    createHash("sha256").update(theme).digest("hex").slice(0, 16) +
-    ".js";
-  assets.set(themeUrl, {
-    body: Uint8Array.from(theme),
-    contentType: "text/javascript; charset=utf-8",
-    etag: '"' + createHash("sha256").update(theme).digest("base64url") + '"',
-  });
-  const script = "/assets/checkout/" + entry.file;
-  const styles = [...styleSet];
+  const theme = readWebAsset(new URL("theme.js", root));
+  const themeUrl = `/assets/checkout/theme-${theme.digest.toString("hex").slice(0, 16)}.js`;
+  assets.set(themeUrl, theme.asset);
+  const rendererPath = fileURLToPath(new URL("../checkout-ssr/renderer.cjs", root));
   let renderer: ((initial: CheckoutInitial) => string) | undefined;
   return {
     assets,
-    script,
-    styles,
+    script: "/assets/checkout/" + entry.file,
+    styles: [...styleSet],
     theme: themeUrl,
-    themeInline: theme.toString("utf8").trim(),
+    themeInline: theme.bytes.toString("utf8").trim(),
     render(initial: CheckoutInitial) {
-      renderer ??= (
-        require(
-          fileURLToPath(
-            new URL(
-              "../../../web-dist/checkout-ssr/renderer.cjs",
-              import.meta.url,
-            ),
-          ),
-        ) as { renderCheckout: (value: CheckoutInitial) => string }
-      ).renderCheckout;
+      renderer ??= (require(rendererPath) as {
+        renderCheckout: (value: CheckoutInitial) => string;
+      }).renderCheckout;
       return renderer(initial);
     },
   };
