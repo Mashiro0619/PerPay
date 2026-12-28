@@ -134,24 +134,6 @@ export function shortcutLabel(key: string): string {
   return isApplePlatform() ? `⌘${upper}` : `Ctrl ${upper}`;
 }
 
-/**
- * Exact decimal amount string parser to signed cents (no float multiplication hazard).
- * Used for incoming raw provider text like `"-29.02"`, `"1,234.5"`, `"¥10.00"`.
- */
-export function parseSignedDecimalToCents(raw: string | null | undefined): number | null {
-  if (!raw) return null;
-  const cleaned = raw.replaceAll(",", "").replace(/^[¥￥\s]+|\s+$/g, "");
-  const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(cleaned);
-  if (!match) return null;
-  const sign = match[1] === "-" ? -1 : 1;
-  const whole = Number(match[2]);
-  const fracRaw = match[3] ?? "";
-  if (fracRaw.length > 2) return null;
-  const cents = whole * 100 + Number(fracRaw.padEnd(2, "0"));
-  if (!Number.isSafeInteger(cents)) return null;
-  return sign * cents;
-}
-
 const preciseTimeFormatter = new Intl.DateTimeFormat("zh-CN", {
   timeZone: BUSINESS_TIME_ZONE,
   year: "numeric",
