@@ -217,13 +217,18 @@ describe("checkout brand accent presets", () => {
     );
   }
 
+  const surface = ":is(.checkout-qr-dialog, [data-checkout-page])";
+  const preset = surface + '[data-checkout-accent]:where(:not([data-checkout-accent="custom"]))';
   for (const accent of accents) {
     it.each([
-      ["light", `[data-checkout-page][data-checkout-accent="${accent}"]`, ":root"],
-      ["dark", `.dark [data-checkout-page][data-checkout-accent="${accent}"]`, ".dark"],
-      ["system-dark", `:root:not([data-theme]) [data-checkout-page][data-checkout-accent="${accent}"]`, ":root:not([data-theme])"],
-    ] as const)(`${accent} (%s) keeps primary-foreground readable on idle and hover primary (>= 4.5:1)`, (_mode, selector, themeMode) => {
-      const tokens = blockVars(selector);
+      ["light", "", ":root"],
+      ["dark", ".dark ", ".dark"],
+      ["system-dark", ":root:not([data-theme]) ", ":root:not([data-theme])"],
+    ] as const)(`${accent} (%s) keeps primary-foreground readable on idle and hover primary (>= 4.5:1)`, (_mode, prefix, themeMode) => {
+      const tokens = {
+        ...blockVars(prefix + preset),
+        ...blockVars(`${prefix}${surface}[data-checkout-accent="${accent}"]`),
+      };
       const themeTokens = variables(themeMode);
       const fgLum = luminance(tokens["primary-foreground"]!);
       expect(contrast(fgLum, luminance(tokens.primary!))).toBeGreaterThanOrEqual(4.5);
