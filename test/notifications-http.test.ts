@@ -10,7 +10,7 @@ import type { AppConfig } from "../src/config.ts";
 import { AppDatabase } from "../src/database/database.ts";
 import { createApp } from "../src/http/app.ts";
 import { IdentityService } from "../src/identity/service.ts";
-import type { AccountLogDetail } from "../src/infrastructure/alipay/types.ts";
+import { createdEntry, formatProviderTimestamp, ledgerPage } from "./ledger-page-fixture.ts";
 import type { LedgerEntry } from "../src/ledger/model.ts";
 import { LedgerStore } from "../src/ledger/store.ts";
 import {
@@ -799,59 +799,10 @@ function recordLedgerEntry(
   startedAt: number,
   providerAccountKey: string,
 ): LedgerEntry {
-  const run = store.startIngestRun({
+  const record = ledgerPage(store, {
     providerAccountKey,
     start: formatProviderTimestamp(occurredAt - 60_000),
     end: formatProviderTimestamp(occurredAt + 60 * 60 * 1_000),
-    pageSize: 1,
-    now: startedAt,
-  });
-  const occurredAtText = formatProviderTimestamp(occurredAt);
-  const amount = (amountCents / 100).toFixed(2);
-  const detail: AccountLogDetail = {
-    raw: {
-      account_log_id: externalEventId,
-      amount,
-      direction: "CREDIT",
-      occurred_at: occurredAtText,
-    },
-    accountLogId: externalEventId,
-    occurredAt: occurredAtText,
-    amount,
-    direction: "CREDIT",
-    alipayOrderNo: `platform-${externalEventId}`,
-    merchantOrderNo: null,
-    transMemo: null,
-    otherAccount: null,
-  };
-  const recorded = store.recordPage({
-    ingestRunId: run.ingestRunId,
-    page: {
-      pageNo: 1,
-      pageSize: 1,
-      totalSize: 1,
-      hasMore: false,
-      details: [detail],
-    },
-    evidence: {
-      httpStatus: 200,
-      headers: { "alipay-request-id": `trace-${externalEventId}` },
-      body: JSON.stringify({ external_event_id: externalEventId, amount }),
-      traceId: `trace-${externalEventId}`,
-      signatureVerified: true,
-    },
-    now: startedAt + 1_000,
-  });
-  const normalized = recorded.normalized[0];
-  if (!normalized || normalized.kind !== "created") {
-    throw new Error(`expected a created ledger entry, received ${normalized?.kind ?? "missing"}`);
-  }
-  return normalized.entry;
-}
-
-function formatProviderTimestamp(milliseconds: number): string {
-  const local = new Date(milliseconds + 8 * 60 * 60 * 1_000);
-  const pad = (value: number): string => String(value).padStart(2, "0");
-  return `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())} ` +
-    `${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}:${pad(local.getUTCSeconds())}`;
+  }, { externalEventId, amountCents, occurredAt, direction: "CREDIT" });
+  return createdEntry(record(startedAt, startedAt + 1_000));
 }

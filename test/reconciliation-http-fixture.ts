@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import type { AppDatabase } from "../src/database/database.ts";
 import { createApp } from "../src/http/app.ts";
-import type { AccountLogDetail } from "../src/infrastructure/alipay/types.ts";
+import { createdEntry, formatProviderTimestamp, ledgerPage } from "./ledger-page-fixture.ts";
 import type { LedgerEntry } from "../src/ledger/model.ts";
 import { LedgerStore } from "../src/ledger/store.ts";
 import { createOrderRequestSchema, type OrderProjection } from "../src/orders/model.ts";
@@ -231,60 +231,15 @@ export function recordLedgerEntry(
   direction: "CREDIT" | "DEBIT",
   providerAccountKey: string,
 ): LedgerEntry {
-  const occurredAtText = formatProviderTimestamp(occurredAt);
-  const amount = (amountCents / 100).toFixed(2);
-  const detail: AccountLogDetail = {
-    raw: {
-      account_log_id: externalEventId,
-      amount,
-      direction,
-      occurred_at: occurredAtText,
-    },
-    accountLogId: externalEventId,
-    occurredAt: occurredAtText,
-    amount,
-    direction,
-    alipayOrderNo: `platform-${externalEventId}`,
-    merchantOrderNo: null,
-    transMemo: null,
-    otherAccount: null,
-  };
-  const record = (runStartedAt: number, observedAt: number) => {
-    const run = store.startIngestRun({
-      ...window,
-      providerAccountKey,
-      pageSize: 1,
-      now: runStartedAt,
-    });
-    return store.recordPage({
-      ingestRunId: run.ingestRunId,
-      page: {
-        pageNo: 1,
-        pageSize: 1,
-        totalSize: 1,
-        hasMore: false,
-        details: [detail],
-      },
-      evidence: {
-        httpStatus: 200,
-        headers: { "alipay-request-id": `trace-${externalEventId}` },
-        body: JSON.stringify({ external_event_id: externalEventId, amount, direction }),
-        traceId: `trace-${externalEventId}`,
-        signatureVerified: true,
-      },
-      now: observedAt,
-    });
-  };
+  const record = ledgerPage(store, { ...window, providerAccountKey }, {
+    externalEventId, amountCents, occurredAt, direction, includeDirectionInEvidence: true,
+  });
   let recorded = record(startedAt, startedAt + 1);
   if (recorded.kind === "variant") {
     recorded = record(startedAt + 2, startedAt + 3);
     assert.equal(recorded.kind, "confirmed_variant");
   }
-  const normalized = recorded.normalized[0];
-  if (!normalized || normalized.kind !== "created") {
-    throw new Error(`expected a created ledger entry, received ${normalized?.kind ?? "missing"}`);
-  }
-  return normalized.entry;
+  return createdEntry(recorded);
 }
 
 export function readCount(connection: import("node:sqlite").DatabaseSync, table: string): number {
@@ -314,13 +269,6 @@ export function readText(
   const value = Object.values(row)[0];
   if (value === undefined) throw new Error("expected a text value");
   return value;
-}
-
-function formatProviderTimestamp(milliseconds: number): string {
-  const local = new Date(milliseconds + 8 * 60 * 60 * 1_000);
-  const pad = (value: number): string => String(value).padStart(2, "0");
-  return `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())} ` +
-    `${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}:${pad(local.getUTCSeconds())}`;
 }
 
 /** All destinations are synthetic; store tests never open a network connection. */
