@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DemoError, MERCHANT_NO, PerPayClient, checkKey, validateKeyId, validateSiteId, orderSnapshot, perpayOrigin, needsPaymentReview, validateClientId, verifyWebhook } from './perpay.mjs';
+import { DemoError, MERCHANT_NO, PerPayClient, checkKey, validateKeyId, validateSiteId, orderSnapshot, readBytes, perpayOrigin, needsPaymentReview, validateClientId, verifyWebhook } from './perpay.mjs';
 import { DemoStore } from './store.mjs';
 import { EpayClient, readEpayConfig, verifyEpayNotification } from './epay.mjs';
 
@@ -64,14 +64,9 @@ function json(response, status, data) {
 async function bodyBytes(request, maxBytes = 65536) {
   if (!/^application\/json(?:;|$)/i.test(request.headers['content-type'] ?? '')) throw new DemoError(415, '请求必须使用 application/json。');
   if (request.headers['content-encoding'] && request.headers['content-encoding'] !== 'identity') throw new DemoError(415, '请发送未压缩的原始 JSON。');
-  if (Number(request.headers['content-length'] ?? 0) > maxBytes) throw new DemoError(413, '请求体过大。');
-  const chunks = []; let bytes = 0;
-  for await (const chunk of request) {
-    bytes += chunk.length;
-    if (bytes > maxBytes) throw new DemoError(413, '请求体过大。');
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
+  const length = Number(request.headers['content-length'] ?? 0);
+  if (length > maxBytes) throw new DemoError(413, '请求体过大。');
+  return readBytes(request, maxBytes, 413, '请求体过大。', length);
 }
 function parseJson(bytes) {
   try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }

@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { DemoError, PerPayClient, checkKey, orderSnapshot, perpayOrigin, signRequest, verifyWebhook } from '../perpay.mjs';
+import { DemoError, PerPayClient, checkKey, orderSnapshot, perpayOrigin, responseBytes, signRequest, verifyWebhook } from '../perpay.mjs';
 import { DemoStore } from '../store.mjs';
 import { createDemoServer, openDemoStore, orderPayload, readConfig } from '../server.mjs';
 import { beforeNextTransaction, listenForFetch } from './http-server.mjs';
@@ -93,6 +93,20 @@ describe('standalone PerPay caller demo', () => {
     const checkoutUrl = 'http://localhost:6190/checkout/pct1_' + 'a'.repeat(43);
     const order = { ...current, payment: { status: current.payment_status }, refund: { status: current.refund_status }, checkout: { checkout_url: checkoutUrl, status: 'OPEN' } };
     assert.equal(orderSnapshot(order, configured.url, config.siteId).checkout_url, checkoutUrl);
+  });
+  it('keeps the original bytes across reused fragments and enforces the actual response length', async () => {
+    const body = async function* () {
+      const byte = new Uint8Array(1);
+      for (const value of [0, 255, 193, 19]) {
+        byte[0] = value;
+        yield byte;
+      }
+    };
+    for (const length of ['1', '4', '9000000']) {
+      const headers = new Headers({ 'content-length': length });
+      assert.deepEqual(await responseBytes({ headers, body: body() }, 4), Buffer.from([0, 255, 193, 19]));
+      await assert.rejects(responseBytes({ headers, body: body() }, 3), { status: 502, message: 'PerPay 响应过大。' });
+    }
   });
   it('disables redirects and signs exactly the body passed to fetch', async () => {
     let observed;

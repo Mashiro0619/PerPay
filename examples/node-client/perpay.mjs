@@ -59,15 +59,30 @@ export function signRequest({ secret, clientId, keyId }, method, target, body, n
     'x-perpay-signature': 'v2=' + createHmac('sha256', secret).update(material).digest('hex'),
   };
 }
-export async function responseBytes(response, maximum = 256 * 1024) {
-  const chunks = []; let size = 0;
-  if (!response.body) throw new DemoError(502, 'PerPay 返回了空响应。');
-  for await (const chunk of response.body) {
-    size += chunk.length;
-    if (size > maximum) throw new DemoError(502, 'PerPay 响应过大。');
-    chunks.push(chunk);
+// Copy every fragment before asking the source to produce the next one.
+export async function readBytes(stream, maximum, status, message, declared) {
+  const hint = Number(declared);
+  let bytes = Buffer.alloc(0);
+  let size = 0;
+  for await (const chunk of stream) {
+    const end = size + chunk.byteLength;
+    if (end > maximum) throw new DemoError(status, message);
+    if (end > bytes.length) {
+      // Content-Length can help with allocation, never with enforcement.
+      const capacity = !size && Number.isSafeInteger(hint) && hint >= end && hint <= maximum
+        ? hint : Math.min(maximum, Math.max(end, 1024, bytes.length * 4));
+      const next = Buffer.alloc(capacity);
+      bytes.copy(next, 0, 0, size);
+      bytes = next;
+    }
+    bytes.set(chunk, size);
+    size = end;
   }
-  return Buffer.concat(chunks);
+  return bytes.subarray(0, size);
+}
+export async function responseBytes(response, maximum = 256 * 1024) {
+  if (!response.body) throw new DemoError(502, 'PerPay 返回了空响应。');
+  return readBytes(response.body, maximum, 502, 'PerPay 响应过大。', response.headers?.get('content-length'));
 }
 export function validatePage(items, page, events) {
   const { has_more: more, next_cursor: cursor } = page ?? {};
