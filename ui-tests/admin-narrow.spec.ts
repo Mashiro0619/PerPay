@@ -102,6 +102,28 @@ test("old links stay disabled and disputed orders never offer a payment action",
   }
 });
 
+test("list searches stay usable with a narrow desktop column", async ({ page, manifest }) => {
+  await login(page, manifest);
+  for (const path of ["/orders", "/work-items", "/sites", "/audit"]) {
+    await page.setViewportSize({ width: 1280, height: 920 });
+    await page.goto(manifest.origin + "/admin" + path);
+    const search = page.locator("main [data-toolbar-search]");
+    await expect(search).toBeVisible();
+    await expect(page.locator('[data-slot="sidebar"]')).toHaveAttribute("data-state", "expanded");
+    await page.setViewportSize({ width: 768, height: 920 });
+    await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+    await search.focus();
+    await expect(search).toBeFocused();
+    const bounds = await search.evaluate(input => {
+      const box = input.getBoundingClientRect();
+      return { width: box.width, right: box.right, overflow: document.documentElement.scrollWidth - innerWidth };
+    });
+    expect(bounds.width, path).toBeGreaterThan(100);
+    expect(bounds.right, path).toBeLessThanOrEqual(768);
+    expect(bounds.overflow, path).toBeLessThanOrEqual(1);
+  }
+});
+
 test("detail titles and actions fit beside the sidebar at double text size", async ({ page, manifest }, info) => {
   await login(page, manifest);
   for (const [key, action] of [
@@ -110,6 +132,7 @@ test("detail titles and actions fit beside the sidebar at double text size", asy
     ["orderLong", "人工确认收款"],
   ] as const) {
     const url = manifest.origin + "/admin" + manifest.details[key];
+    await page.setViewportSize({ width: 1280, height: 930 });
     await showEditableControls(page, url);
     await page.goto(url);
     const header = page.locator("#main-content header");

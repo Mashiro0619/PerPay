@@ -33,24 +33,17 @@ export const TOOLBAR_CONTROL_CLS = "h-8! rounded-lg!";
 export function PageToolbar({
   children,
   end,
-  className,
 }: {
   children: ReactNode;
   end?: ReactNode;
-  className?: string;
 }) {
   return (
-    <div
-      className={cn(
-        "flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between",
-        className,
-      )}
-    >
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+    <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 md:basis-44">
         {children}
       </div>
       {end && (
-        <div className="flex shrink-0 flex-wrap items-center gap-2">{end}</div>
+        <div className="flex max-w-full flex-wrap items-center gap-2">{end}</div>
       )}
     </div>
   );
@@ -156,7 +149,7 @@ export function ToolbarSearch({
     <InputGroup
       className={cn(
         TOOLBAR_CONTROL_CLS,
-        "w-full min-w-0 bg-background sm:w-56 xl:w-64",
+        "w-full max-w-full min-w-0 bg-background sm:w-56 xl:w-64",
         className,
       )}
     >
