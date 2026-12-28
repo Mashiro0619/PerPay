@@ -120,13 +120,20 @@ export function createCheckoutController(initial: CheckoutInitial) {
     state = { ...state, ...patch, now: serverNow(), unavailable: unavailable() };
     state.suspended = state.visual === "UNPAID" &&
       (!state.order || Date.parse(state.order.checkout.expires_at) <= state.now);
-    // Keep the page snapshot stable between clock deadlines. Countdown text
-    // reads the full clock, and retries still check the browser's wall clock.
-    if (patch || state.retryAt || state.suspended !== view.suspended ||
+    // Publish every read to payment checks. The page only needs content changes
+    // and clock boundaries, even if a poll returned a fresh copy of the same order.
+    if ((patch && changed(patch)) || state.retryAt || state.suspended !== view.suspended ||
         state.unavailable !== view.unavailable || checkoutCountdown(state).urgent !== checkoutCountdown(view).urgent) {
       view = state;
     }
     for (const listener of listeners) listener();
+  }
+
+  function changed(patch: Partial<CheckoutSnapshot>) {
+    if (!patch.order) return true;
+    const keys = Object.keys(patch) as (keyof CheckoutSnapshot)[];
+    return keys.some(key => key !== "order" && state[key] !== view[key])
+      || JSON.stringify(patch.order) !== JSON.stringify(view.order);
   }
 
   function tick() {

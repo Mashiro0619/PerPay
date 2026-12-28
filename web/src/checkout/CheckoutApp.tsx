@@ -114,8 +114,12 @@ function countdownText(seconds: number) {
 }
 
 function PaymentCountdown({ controller }: { controller: ReturnType<typeof createCheckoutController> }) {
-  const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
-  return countdownText(checkoutCountdown(snapshot).seconds);
+  const seconds = useSyncExternalStore(
+    controller.subscribe,
+    () => checkoutCountdown(controller.getSnapshot()).seconds,
+    () => checkoutCountdown(controller.getServerSnapshot()).seconds,
+  );
+  return countdownText(seconds);
 }
 
 function LocaleControl({

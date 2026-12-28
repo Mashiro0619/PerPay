@@ -330,6 +330,34 @@ describe("checkout payment layout", () => {
     unsubscribe();
   });
 
+  it("keeps the page stable on identical polls but publishes fresh payment instructions", async () => {
+    const value = initialWithExpiry(90_000);
+    const order = value.checkout!;
+    stubFetch(() => response(order));
+    const view = controller(value);
+    await view.refresh();
+    const first = view.getViewSnapshot();
+    const original = view.getSnapshot();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    await view.refresh();
+    expect(view.getSnapshot().now).toBeGreaterThan(original.now);
+    expect(view.getViewSnapshot()).toBe(first);
+
+    stubFetch(() => response({
+      ...order,
+      payment_instructions: { ...order.payment_instructions!, payable_amount_cents: 1050 },
+    }));
+    await view.refresh();
+    expect(view.currentPayment()?.payable_amount_cents).toBe(1050);
+    expect(view.getViewSnapshot().order?.payment_instructions).toEqual(view.currentPayment());
+
+    const beforeUrgency = view.getViewSnapshot();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(view.getViewSnapshot()).not.toBe(beforeUrgency);
+    expect(view.getViewSnapshot().suspended).toBe(false);
+  });
+
   it("places the heading and amount before the QR, with breakpoint-specific status countdowns", () => {
     const { container } = renderCheckout();
     const brand = container.querySelector("[data-brand=alipay]")!;
