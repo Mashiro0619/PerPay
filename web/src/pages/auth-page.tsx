@@ -4,8 +4,6 @@ import {
   AlertCircleIcon,
   CheckCircle2Icon,
   CheckIcon,
-  EyeIcon,
-  EyeOffIcon,
   LockKeyholeIcon,
   ShieldCheckIcon,
 } from "lucide-react";
@@ -23,12 +21,7 @@ import {
   FieldGroup,
   FieldLabel,
 } from "@/components/ui/field";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from "@/components/ui/input-group";
+import { SecretInput } from "@/components/secret-input";
 import { Label } from "@/components/ui/label";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
@@ -134,7 +127,6 @@ export function AuthPage() {
   const isSetup = !initialized;
   const [values, setValues] = useState(emptyCredentials);
   const { token, password, confirm } = values;
-  const [visible, setVisible] = useState<Partial<Record<Secret, boolean>>>({});
   const [rememberMe, setRememberMe] = useState(false);
   const [capsLock, setCapsLock] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -172,7 +164,6 @@ export function AuthPage() {
   function goToLogin(keepPassword: boolean) {
     markInitialized();
     setValues(keepPassword ? { ...emptyCredentials, password } : emptyCredentials);
-    setVisible({});
     setCapsLock(false);
     setErrors({});
     void navigate("/login", { replace: true });
@@ -253,7 +244,6 @@ export function AuthPage() {
   function secretField(name: Secret, status?: React.ReactNode, hint?: React.ReactNode) {
     const { id, subject, ...input } = fields[name];
     const label = name !== "password" ? subject : isSetup ? "设置密码" : "管理员密码";
-    const shown = visible[name] ?? false;
     const error = errors[name];
     const invalid = Boolean(error) || errors.invalidateAll || undefined;
     const errorId = `auth-${name}-error`;
@@ -268,33 +258,21 @@ export function AuthPage() {
         ) : (
           <FieldLabel htmlFor={id}>{label}</FieldLabel>
         )}
-        <InputGroup className="h-10 md:h-10">
-          <InputGroupInput
-            {...input}
-            id={id}
-            aria-describedby={error ? errorId : undefined}
-            aria-invalid={invalid}
-            type={shown ? "text" : "password"}
-            value={values[name]}
-            onKeyDown={trackCaps}
-            onKeyUp={trackCaps}
-            onBlur={clearCaps}
-            onChange={(event) => change(name, event.target.value)}
-            disabled={submitting}
-            className="h-full px-3 md:h-full"
-          />
-          <InputGroupAddon align="inline-end">
-            <InputGroupButton
-              size="icon-sm"
-              aria-label={`${shown ? "隐藏" : "显示"}${subject}`}
-              aria-pressed={shown}
-              disabled={submitting}
-              onClick={() => setVisible((prev) => ({ ...prev, [name]: !prev[name] }))}
-            >
-              {shown ? <EyeOffIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
-            </InputGroupButton>
-          </InputGroupAddon>
-        </InputGroup>
+        <SecretInput
+          large
+          subject={subject}
+          {...input}
+          id={id}
+          aria-describedby={error ? errorId : undefined}
+          aria-invalid={invalid}
+          value={values[name]}
+          onKeyDown={trackCaps}
+          onKeyUp={trackCaps}
+          onBlur={clearCaps}
+          onChange={(event) => change(name, event.target.value)}
+          disabled={submitting}
+          className="h-full px-3 md:h-full"
+        />
         {error && <FieldError id={errorId} className="admin-fade-enter">{error}</FieldError>}
         {hint}
       </Field>

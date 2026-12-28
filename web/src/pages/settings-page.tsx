@@ -4,8 +4,6 @@ import { useNavigate, useParams } from "react-router";
 import {
   AlertCircleIcon,
   CheckIcon,
-  EyeIcon,
-  EyeOffIcon,
   LaptopIcon,
   LogOutIcon,
   PaletteIcon,
@@ -43,12 +41,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from "@/components/ui/input-group";
+import { SecretInput } from "@/components/secret-input";
 import {
   Select,
   SelectContent,
@@ -340,67 +333,79 @@ function PollingPresetState({
   );
 }
 
-type PasswordFieldKey = "current" | "new" | "confirm";
+const PASSWORD_FIELDS = [
+  { id: "pw-cur", label: "当前密码", subject: "当前密码", autoComplete: "current-password" },
+  { id: "pw-new", label: "新密码", subject: "新密码", autoComplete: "new-password" },
+  { id: "pw-cfm", label: "确认新密码", subject: "确认密码", autoComplete: "new-password" },
+] as const;
 
-const PASSWORD_FIELDS: ReadonlyArray<{
-  key: PasswordFieldKey;
-  id: string;
-  label: string;
-  toggleSubject: string;
-  autoComplete: string;
-}> = [
-  { key: "current", id: "pw-cur", label: "当前密码", toggleSubject: "当前密码", autoComplete: "current-password" },
-  { key: "new", id: "pw-new", label: "新密码", toggleSubject: "新密码", autoComplete: "new-password" },
-  { key: "confirm", id: "pw-cfm", label: "确认新密码", toggleSubject: "确认密码", autoComplete: "new-password" },
-];
+type PasswordId = typeof PASSWORD_FIELDS[number]["id"];
 
-function PasswordInputField({
-  id,
-  label,
-  toggleSubject,
-  autoComplete,
-  value,
-  disabled,
-  invalid,
-  onChange,
-}: {
-  id: string;
-  label: string;
-  toggleSubject: string;
-  autoComplete: string;
-  value: string;
-  disabled: boolean;
-  invalid: boolean;
-  onChange: (value: string) => void;
-}) {
-  const [visible, setVisible] = useState(false);
+function PasswordForm({ disabled, onChanged }: { disabled: boolean; onChanged: () => Promise<unknown> }) {
+  const { saving, save } = useDraftSave();
+  const [issue, setIssue] = useState<{ id?: PasswordId; message: string } | null>(null);
+
+  function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (disabled || saving) return;
+
+    // Read by ID so these inputs need no name, even when revealed as plain text.
+    const form = event.currentTarget;
+    const read = (id: PasswordId) => {
+      const field = form.elements.namedItem(id);
+      return field instanceof HTMLInputElement ? field.value : "";
+    };
+    const current = read("pw-cur");
+    if (!current) return setIssue({ id: "pw-cur", message: "请输入当前密码。" });
+    const next = read("pw-new");
+    const message = validatePassword(next);
+    if (message) return setIssue({ id: "pw-new", message });
+    if (next !== read("pw-cfm")) {
+      return setIssue({ id: "pw-cfm", message: "两次输入的新密码不一致。" });
+    }
+
+    setIssue(null);
+    void save(async () => {
+      await result(api.changeAdministratorPassword({
+        body: { current_password: current, new_password: next },
+      }));
+      form.reset();
+      toast.add({ title: "管理员密码已更新", type: "success" });
+      await onChanged();
+    }, error => {
+      const message = error instanceof Error ? error.message : "修改密码失败。";
+      const id = /当前密码|原密码|旧密码|密码错误/.test(message) ? "pw-cur"
+        : /新密码|长度|相同/.test(message) ? "pw-new" : undefined;
+      setIssue({ id, message });
+    });
+  }
+
   return (
-    <Field data-invalid={invalid || undefined}>
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <InputGroup>
-        <InputGroupInput
-          id={id}
-          type={visible ? "text" : "password"}
-          autoComplete={autoComplete}
-          value={value}
-          disabled={disabled}
-          aria-invalid={invalid || undefined}
-          onChange={(e) => onChange(e.target.value)}
-        />
-        <InputGroupAddon align="inline-end">
-          <InputGroupButton
-            type="button"
-            size="icon-xs"
-            aria-label={visible ? `隐藏${toggleSubject}` : `显示${toggleSubject}`}
-            aria-pressed={visible}
-            disabled={disabled}
-            onClick={() => setVisible((v) => !v)}
-          >
-            {visible ? <EyeOffIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
-          </InputGroupButton>
-        </InputGroupAddon>
-      </InputGroup>
-    </Field>
+    <form onSubmit={submit} className="flex max-w-md flex-col gap-4">
+      <FieldGroup>
+        {PASSWORD_FIELDS.map(({ id, label, ...input }) => {
+          const invalid = issue?.id === id || undefined;
+          return (
+            <Field key={id} data-invalid={invalid}>
+              <FieldLabel htmlFor={id}>{label}</FieldLabel>
+              <SecretInput
+                {...input}
+                id={id}
+                disabled={disabled || saving}
+                aria-invalid={invalid}
+                onChange={invalid ? () => setIssue(null) : undefined}
+              />
+            </Field>
+          );
+        })}
+        {issue && <FieldError>{issue.message}</FieldError>}
+      </FieldGroup>
+      <div>
+        <Button type="submit" size="sm" disabled={disabled || saving}>
+          <ButtonBusyContent pending={saving}>更新密码</ButtonBusyContent>
+        </Button>
+      </div>
+    </form>
   );
 }
 
@@ -708,16 +713,6 @@ function SecurityAndAccessSection({ dirtyRef }: SectionProps) {
   const { forceSignedOut } = useAuth();
   const { allowNextNavigation } = useDraftNavigation();
 
-  // Password form state
-  const [passwords, setPasswords] = useState<Record<PasswordFieldKey, string>>({
-    current: "",
-    new: "",
-    confirm: "",
-  });
-  const [pwError, setPwError] = useState<string | null>(null);
-  const [pwErrorField, setPwErrorField] = useState<PasswordFieldKey | null>(null);
-  const [pwSaving, setPwSaving] = useState(false);
-
   // Sessions state
   const [revokeDialog, setRevokeDialog] = useState<"others" | "all" | null>(null);
   const [revokeBusy, setRevokeBusy] = useState<string | null>(null);
@@ -759,51 +754,6 @@ function SecurityAndAccessSection({ dirtyRef }: SectionProps) {
     : null;
   const isSelfCidr = (value: string) =>
     value === currentIpCidr || value === accessData?.current_ip;
-
-  const setFieldError = (field: PasswordFieldKey | null, message: string) => {
-    setPwError(message);
-    setPwErrorField(field);
-  };
-
-  const handleChangePassword = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setPwError(null);
-    setPwErrorField(null);
-    if (!passwords.current) {
-      setFieldError("current", "请输入当前密码。");
-      return;
-    }
-    const err = validatePassword(passwords.new);
-    if (err) {
-      setFieldError("new", err);
-      return;
-    }
-    if (passwords.new !== passwords.confirm) {
-      setFieldError("confirm", "两次输入的新密码不一致。");
-      return;
-    }
-    setPwSaving(true);
-    try {
-      await result(
-        api.changeAdministratorPassword({
-          body: { current_password: passwords.current, new_password: passwords.new },
-        }),
-      );
-      setPasswords({ current: "", new: "", confirm: "" });
-      toast.add({ title: "管理员密码已更新", type: "success" });
-      await sessionsQuery.refetch();
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : "修改密码失败。";
-      const field = /当前密码|原密码|旧密码|密码错误/.test(msg)
-        ? "current"
-        : /新密码|长度|相同/.test(msg)
-          ? "new"
-          : null;
-      setFieldError(field, msg);
-    } finally {
-      setPwSaving(false);
-    }
-  };
 
   const runRevoke = async (busyKey: string, errorTitle: string, task: () => Promise<void>) => {
     setRevokeBusy(busyKey);
@@ -894,38 +844,7 @@ function SecurityAndAccessSection({ dirtyRef }: SectionProps) {
           title="管理员密码"
           description={`新密码至少 ${MIN_ADMIN_PASSWORD_CHARACTERS} 位。`}
         >
-          <form
-            onSubmit={(e) => void handleChangePassword(e)}
-            className="flex max-w-md flex-col gap-4"
-          >
-            <FieldGroup>
-              {PASSWORD_FIELDS.map((field) => (
-                <PasswordInputField
-                  key={field.key}
-                  id={field.id}
-                  label={field.label}
-                  toggleSubject={field.toggleSubject}
-                  autoComplete={field.autoComplete}
-                  value={passwords[field.key]}
-                  disabled={disabled || pwSaving}
-                  invalid={pwErrorField === field.key}
-                  onChange={(value) => {
-                    setPasswords((prev) => ({ ...prev, [field.key]: value }));
-                    if (pwErrorField === field.key) {
-                      setPwError(null);
-                      setPwErrorField(null);
-                    }
-                  }}
-                />
-              ))}
-              {pwError && <FieldError>{pwError}</FieldError>}
-            </FieldGroup>
-            <div>
-              <Button type="submit" size="sm" disabled={disabled || pwSaving}>
-                <ButtonBusyContent pending={pwSaving}>更新密码</ButtonBusyContent>
-              </Button>
-            </div>
-          </form>
+          <PasswordForm disabled={disabled} onChanged={sessionsQuery.refetch} />
         </SettingsSectionRow>
 
         <SettingsSectionRow

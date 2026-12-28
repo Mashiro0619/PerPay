@@ -1075,6 +1075,45 @@ describe("pre-release audit UI regressions", () => {
     expect(lookup).toHaveBeenCalledTimes(2);
   });
 
+  it("reads autofilled credentials at submit, keeps them on failure and clears them only on success", async () => {
+    vi.spyOn(api, "listAdminTokens").mockResolvedValue(apiOk([]));
+    vi.spyOn(api, "listAdministratorSessions").mockResolvedValue(apiOk([]));
+    vi.spyOn(api, "getAdminAccessSettings").mockResolvedValue(apiOk({
+      ...baseSettings.admin_access, revision: baseSettings.revision, current_ip: "192.0.2.1",
+    }));
+    const first = Promise.withResolvers<never>();
+    const update = vi.spyOn(api, "changeAdministratorPassword")
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue({ data: undefined, error: undefined, response: new Response(null, { status: 204 }) });
+    renderRoute("/settings/:tab", <SettingsPage />, { entry: "/settings/security" });
+
+    const current = await screen.findByLabelText<HTMLInputElement>("当前密码");
+    const next = screen.getByLabelText<HTMLInputElement>("新密码");
+    const confirm = screen.getByLabelText<HTMLInputElement>("确认新密码");
+    // A password manager can fill all three controls without firing React change events.
+    current.value = "old-password";
+    next.value = confirm.value = "another-password";
+    const form = current.form!;
+    act(() => {
+      form.requestSubmit();
+      form.requestSubmit();
+    });
+    expect(update).toHaveBeenCalledOnce();
+    expect(update).toHaveBeenCalledWith({
+      body: { current_password: "old-password", new_password: "another-password" },
+    });
+    await act(async () => first.reject(new Error("当前密码错误")));
+    expect(current).toHaveAttribute("aria-invalid", "true");
+    expect(next).toHaveValue("another-password");
+    fireEvent.change(current, { target: { value: "correct-password" } });
+    expect(current).not.toHaveAttribute("aria-invalid");
+    fireEvent.submit(form);
+    await waitFor(() => expect(current).toHaveValue(""));
+    expect(next).toHaveValue("");
+    expect(confirm).toHaveValue("");
+    expect(update).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps confirmed access rules after failed IP refresh, then clears them on denial", async () => {
     const user = userEvent.setup();
     const access = { ...baseSettings.admin_access, revision: baseSettings.revision, current_ip: "192.0.2.17" };
