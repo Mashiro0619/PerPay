@@ -99,8 +99,14 @@ export function growObservationHistory({ modules: m, database, providerAccountKe
 function captureObservationHistory(db, maximum = Number.MAX_SAFE_INTEGER) {
   const hash = createHash("sha256");
   let count = 0;
-  for (const row of db.prepare("SELECT * FROM ingest_run_page_observations WHERE observation_sequence <= ? ORDER BY observation_sequence").iterate(maximum)) {
-    hash.update(JSON.stringify(canonical(row)) + "\n");
+  // Each statement returns the same columns. Preserve the old canonical bytes
+  // without sorting and allocating a second object for every observation.
+  const rows = db.prepare("SELECT * FROM ingest_run_page_observations WHERE observation_sequence <= ? ORDER BY observation_sequence");
+  const fields = rows.columns().map(column => column.name).sort();
+  const ordered = Object.create(null);
+  for (const row of rows.iterate(maximum)) {
+    for (const field of fields) ordered[field] = canonical(row[field]);
+    hash.update(JSON.stringify(ordered) + "\n");
     count++;
   }
   return { count, sha256: hash.digest("hex") };
@@ -219,6 +225,19 @@ export async function seedBusinessData({ modules: m, database, config, prefix = 
     accountId: account.id, siteId: site.clientId, providerAccountKey: account.provider_account_key, fixture };
 }
 
+function snapshotKey(primary, row) {
+  return primary.map(name => canonical(row[name]));
+}
+
+function auditTrail(db, through = null) {
+  const rows = db.prepare(`SELECT sequence, event_id, occurred_at, actor_type, actor_id, action, outcome,
+    subject_type, subject_id, request_id, remote_address_hash, details_json
+    FROM audit_events WHERE ? IS NULL OR sequence <= ? ORDER BY sequence`);
+  return Array.from(rows.iterate(through, through), row => ({
+    sequence: Number(row.sequence), eventId: row.event_id, digest: digest(row),
+  }));
+}
+
 /** Hash complete rows, including ciphertext and original column types, but never export their contents. */
 export function captureSnapshot(database, fixture, imageVersion) {
   return database.read(db => {
@@ -230,22 +249,25 @@ export function captureSnapshot(database, fixture, imageVersion) {
       const primary = columns.filter(column => Number(column.pk) > 0).sort((left, right) => Number(left.pk) - Number(right.pk)).map(column => String(column.name));
       requireCondition(primary.length > 0, "snapshot_primary_key_missing:" + table);
       const names = columns.map(column => String(column.name));
-      const rows = db.prepare(`SELECT * FROM ${quote(table)}`).all().map(row => ({
-        key: primary.map(name => row[name]), digest: digest(row),
-        ...(schemaVersion === 54 && exchangeColumns[table] ? { exchangeDigest: stableExchangeDigest(table, row) } : {}),
-      }));
-      rows.sort((left, right) => JSON.stringify(canonical(left.key)).localeCompare(JSON.stringify(canonical(right.key))));
-      tables[table] = { columns: names, primary, rows: canonical(rows) };
+      const rows = Array.from(db.prepare(`SELECT * FROM ${quote(table)}`).iterate(), row => {
+        const key = snapshotKey(primary, row);
+        const saved = {
+          digest: digest(row),
+          ...(schemaVersion === 54 && exchangeColumns[table] ? { exchangeDigest: stableExchangeDigest(table, row) } : {}),
+          key,
+        };
+        return [JSON.stringify(key), saved];
+      });
+      rows.sort(([left], [right]) => left.localeCompare(right));
+      tables[table] = { columns: names, primary, rows: rows.map(([, saved]) => saved) };
     }
-    const audit = db.prepare(`SELECT sequence, event_id, occurred_at, actor_type, actor_id, action, outcome,
-      subject_type, subject_id, request_id, remote_address_hash, details_json FROM audit_events ORDER BY sequence`).all().map(row => ({
-      sequence: Number(row.sequence), eventId: String(row.event_id), digest: digest(row) }));
+    const audit = auditTrail(db);
     return { format: 1, imageVersion, schemaVersion,
       instanceId: database.instanceId(), accountId: fixture.accountId, siteId: fixture.siteId,
       orders: Object.fromEntries(Object.entries(fixture.orders).map(([kind, order]) => [kind, { orderId: order.orderId, checkoutTokenFingerprint: digest(order.checkoutToken) }])),
       credentialFingerprints: { api: digest(fixture.apiSecret), notification: digest(fixture.webhookSecret), application: fixture.applicationKeyFingerprint },
       ledgerEntryId: fixture.ledgerEntryId, paymentMatchId: fixture.paymentMatchId, deliveryId: fixture.deliveryId, eventId: fixture.eventId,
-       tables, audit, observationHistory: captureObservationHistory(db), externalSimulation: ["Alipay application verification", "Alipay statement page and signature-verification result"],
+      tables, audit, observationHistory: captureObservationHistory(db), externalSimulation: ["Alipay application verification", "Alipay statement page and signature-verification result"],
     };
   });
 }
@@ -322,30 +344,29 @@ export async function verifyBusinessData({ modules: m, database, config, fixture
     for (const [table, saved] of Object.entries(baseline.tables)) {
       requireCondition(TABLES.includes(table) || EPAY_TABLES.includes(table), "unknown_snapshot_table");
       const currentColumns = new Set(db.prepare(`PRAGMA table_info(${quote(table)})`).all().map(column => String(column.name)));
-      const selectableColumns = saved.columns;
-      requireCondition(selectableColumns.every(column => currentColumns.has(column)), "preserved_column_missing:" + table);
-      const actual = new Map(db.prepare(`SELECT ${selectableColumns.map(quote).join(",")} FROM ${quote(table)}`).all()
-        .map(row => [JSON.stringify(canonical(saved.primary.map(name => row[name]))), row]));
-      for (const row of saved.rows) {
-        const current = actual.get(JSON.stringify(row.key));
-        if (current && digest(current) === row.digest) {
-          checked++;
-        } else if (exchanging && validExchange(table, current, row)) {
+      requireCondition(saved.columns.every(column => currentColumns.has(column)), "preserved_column_missing:" + table);
+      // Keep only the expected evidence in memory, not all rows and secret values from the live database.
+      const pending = new Map(saved.rows.map(row => [JSON.stringify(row.key), row]));
+      requireCondition(pending.size === saved.rows.length, "duplicate_snapshot_key:" + table);
+      const rows = db.prepare(`SELECT ${saved.columns.map(quote).join(",")} FROM ${quote(table)}`);
+      for (const current of rows.iterate()) {
+        const key = JSON.stringify(snapshotKey(saved.primary, current));
+        const row = pending.get(key);
+        if (!row) continue;
+        pending.delete(key);
+        if (digest(current) === row.digest || (exchanging && validExchange(table, current, row))) {
           checked++;
         } else {
           requireCondition(table === "epay_sites" && isInitializedEpayDefault(db, current, baseline, row.digest), "preserved_row_changed:" + table);
           initializedEpaySites++;
         }
       }
+      requireCondition(pending.size === 0, "preserved_row_changed:" + table);
     }
-    const audit = db.prepare(`SELECT sequence, event_id, occurred_at, actor_type, actor_id, action, outcome,
-      subject_type, subject_id, request_id, remote_address_hash, details_json FROM audit_events WHERE sequence <= ? ORDER BY sequence`).all(baseline.audit.at(-1)?.sequence ?? 0);
+    const audit = auditTrail(db, baseline.audit.at(-1)?.sequence ?? 0);
     requireCondition(audit.length === baseline.audit.length, "historical_audit_count_changed");
-    for (let index = 0; index < audit.length; index++) {
-      const saved = baseline.audit[index], row = audit[index];
-      requireCondition(row.event_id === saved.eventId && digest(row) === saved.digest,
-        "historical_audit_bytes_changed");
-    }
+    requireCondition(audit.every((row, i) => row.eventId === baseline.audit[i].eventId && row.digest === baseline.audit[i].digest),
+      "historical_audit_bytes_changed");
     if (typeof m.inspectAuditContexts === "function") {
       requireCondition(m.inspectAuditContexts(db) === 0, "audit_context_integrity_failed");
     }

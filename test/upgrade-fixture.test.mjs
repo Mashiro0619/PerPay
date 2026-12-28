@@ -134,6 +134,12 @@ describe("isolated cross-version business fixture", () => {
       const missingColumn = structuredClone(baseline);
       missingColumn.tables.payment_orders.columns.push("not_a_real_column");
       await assert.rejects(verify(missingColumn), /preserved_column_missing:payment_orders/);
+      const missingKey = structuredClone(baseline);
+      missingKey.tables.payment_orders.rows[0].key = ["missing"];
+      await assert.rejects(verify(missingKey), /preserved_row_changed:payment_orders/);
+      const duplicate = structuredClone(baseline);
+      duplicate.tables.payment_orders.rows.push(duplicate.tables.payment_orders.rows[0]);
+      await assert.rejects(verify(duplicate), /duplicate_snapshot_key:payment_orders/);
       const changed = structuredClone(baseline);
       changed.tables.webhook_attempts.rows[0].digest = "0".repeat(64);
       await assert.rejects(verify(changed), /preserved_row_changed:webhook_attempts/);
