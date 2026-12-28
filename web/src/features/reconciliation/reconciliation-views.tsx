@@ -59,9 +59,11 @@ import {
   CONFLICT_TYPE_HINT,
   CONFLICT_TYPE_LABEL,
   EXCEPTION_REASON_LABEL,
+  EXCEPTION_RESOLUTION_LABEL,
   EXCEPTION_TYPE_LABEL,
   LEDGER_DIRECTION_LABEL,
-  LEDGER_STATE_META,
+  ledgerStateSpec,
+  RESOLVED_EXCEPTION_FACT_LABEL,
   MATCH_EVIDENCE_LABEL,
   MATCH_STATUS_META,
   orderPrimaryStatus,
@@ -78,15 +80,6 @@ import {
   fetchReconciliationLedgerCandidates,
   submitReverseMatch,
 } from "@/lib/site-api";
-
-function ledgerStateSpec(state: string): LabelSpec {
-  return (
-    (LEDGER_STATE_META as Record<string, LabelSpec | undefined>)[state] ?? {
-      label: state,
-      tone: "muted",
-    }
-  );
-}
 
 function readDetailString(details: Record<string, unknown> | undefined, key: string): string | null {
   const v = details?.[key];
@@ -121,41 +114,6 @@ function compactTailId(value: string): string {
   return value.length > 15 ? `${value.slice(0, 4)}…${value.slice(-8)}` : value;
 }
 
-const EXCEPTION_RESOLUTION_LABEL: Record<string, string> = {
-  auto_settled: "系统自动确认收款",
-  manually_settled: "管理员人工确认收款",
-  dispute_reconfirmed: "已重新确认争议订单",
-  superseded_by_settlement: "流水已确认至其他订单",
-};
-
-const RESOLVED_EXCEPTION_FACT_LABEL: Record<string, string> = {
-  possible_underpayment: "发现时入账金额低于应付金额。",
-  possible_overpayment: "发现时入账金额高于应付金额。",
-  exact_amount_arrived_after_checkout_end: "收银台结束后收到同额付款。",
-  no_exact_amount_slot_interval: "付款时段内未找到应付金额一致的订单。",
-  order_already_has_primary_settlement: "发现时该订单已有一笔确认收款。",
-  disputed_order_reconfirmed_with_another_payment: "原订单已用另一笔流水重新确认。",
-  settlement_reversed: "原收款关联曾被管理员撤销。",
-  checkout_closed: "收银台关闭后收到付款流水。",
-  checkout_expired: "收银台过期后收到付款流水。",
-  amount_mismatch: "发现时实收金额与订单应付金额不一致。",
-  duplicate_payment: "发现时订单已确认收款，又收到一笔同额付款。",
-  multiple_candidates: "发现时多笔订单或流水符合条件。",
-};
-
-const KNOWN_CONFLICT_REASON_LABELS: Record<string, string> = {
-  "amount is missing": "账单记录缺少金额。",
-  "amount is outside the supported range": "金额为零或超出支持范围。",
-  "occurred time is missing": "账单记录缺少入账时间。",
-  "occurred time offset is invalid": "入账时间的时区偏移无效。",
-  "occurred time is invalid": "入账时间格式无效，无法识别。",
-  "direction is missing": "账单记录缺少收支方向。",
-  "direction is invalid": "收支方向无法识别为收入或支出。",
-  "provider event has no account-scoped external ID": "账单记录缺少外部流水号。",
-  "provider event fields are outside the persistence contract": "账单记录字段超长或结构不符合要求。",
-  "provider event normalization failed": "账单记录格式异常，无法解析。",
-};
-
 function describeConflictReason(
   raw: string | null,
   amountText: string | null | undefined,
@@ -172,10 +130,6 @@ function describeConflictReason(
         : "金额格式不符合人民币数值要求（最多两位小数）。",
       technicalRaw: trimmed,
     };
-  }
-  const known = KNOWN_CONFLICT_REASON_LABELS[trimmed];
-  if (known) {
-    return { display: known, technicalRaw: trimmed };
   }
   const labelTranslated = conflictReasonLabel(trimmed);
   if (labelTranslated !== trimmed) {

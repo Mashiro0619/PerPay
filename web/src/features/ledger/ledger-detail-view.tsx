@@ -32,20 +32,11 @@ import {
   CONFLICT_STATUS_META,
   CONFLICT_TYPE_LABEL,
   LEDGER_DIRECTION_LABEL,
-  LEDGER_STATE_META,
+  ledgerStateSpec,
   MATCH_EVIDENCE_LABEL,
   MATCH_STATUS_META,
   type LabelSpec,
 } from "@/lib/labels";
-
-function ledgerStateSpec(state: string): LabelSpec {
-  return (
-    (LEDGER_STATE_META as Record<string, LabelSpec | undefined>)[state] ?? {
-      label: state,
-      tone: "muted",
-    }
-  );
-}
 
 export function LedgerDetailView({
   ledgerEntryId,

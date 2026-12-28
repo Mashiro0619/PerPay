@@ -56,13 +56,13 @@ import {
   ACTOR_TYPE_LABEL,
   HEALTH_STATE_META,
   auditActionLabel,
+  auditCategoryLabel,
 } from "@/lib/labels";
 import { formatAuditClient } from "@/lib/session-device";
 import { parseMultiSiteParam, serializeMultiSiteParam } from "@/lib/site-filter";
 import {
   AUDIT_ACTOR_TYPES,
   AUDIT_CATEGORIES,
-  AUDIT_CATEGORY_LABELS,
   AUDIT_UNASSOCIATED_SITE,
   type AuditCategory,
   type AuditEventItem,
@@ -275,7 +275,7 @@ export function AuditPage() {
       : AUDIT_CATEGORIES.filter((c) => !AUDIT_ACTIVITY_ONLY_CATEGORIES.has(c));
     return [
       { value: "ALL", label: "全部分类" },
-      ...allowed.map((c) => ({ value: c, label: AUDIT_CATEGORY_LABELS[c] })),
+      ...allowed.map((c) => ({ value: c, label: auditCategoryLabel(c) })),
     ];
   }, [includeActivity]);
 
@@ -461,7 +461,7 @@ export function AuditPage() {
         className: "w-[88px] px-2",
         cell: (r) => (
           <span className="text-xs text-muted-foreground">
-            {AUDIT_CATEGORY_LABELS[r.category] ?? r.category}
+            {auditCategoryLabel(r.category)}
           </span>
         ),
       },

@@ -1,3 +1,4 @@
+import { AUDIT_CATEGORY_LABELS, type AuditCategory } from "../../../src/shared/audit";
 import type {
   AdminLedgerEntryState,
   AdminOrderEvent,
@@ -18,6 +19,12 @@ export interface LabelSpec {
   readonly tone: StatusTone;
 }
 
+// Keys come from query parameters, log fields and server responses, including unknown values.
+// A missing label must not resolve to an inherited property such as "constructor".
+function labelTable<T extends object>(entries: T): T {
+  return Object.assign(Object.create(null), entries);
+}
+
 export function accountCollectionStatus(account: AlipayAccount): LabelSpec {
   if (account.environment === "SANDBOX") return { label: "旧沙箱账号", tone: "danger" };
   if (!account.enabled) return { label: "已停用", tone: "muted" };
@@ -32,101 +39,99 @@ export function accountCollectionStatus(account: AlipayAccount): LabelSpec {
   return { label: "等待查账", tone: "warning" };
 }
 
-export const PAYMENT_STATUS_META: Record<PaymentStatus, LabelSpec> = {
+export const PAYMENT_STATUS_META: Record<PaymentStatus, LabelSpec> = labelTable({
   UNPAID: { label: "待付款", tone: "muted" },
   CONFIRMED: { label: "已确认", tone: "success" },
   DISPUTED: { label: "有争议", tone: "danger" },
-};
+});
 
-export const CHECKOUT_STATUS_META: Record<CheckoutStatus, LabelSpec> = {
+export const CHECKOUT_STATUS_META: Record<CheckoutStatus, LabelSpec> = labelTable({
   OPEN: { label: "开放中", tone: "neutral" },
   EXPIRED: { label: "已过期", tone: "muted" },
   CLOSED: { label: "已关闭", tone: "muted" },
-};
+});
 
 export function orderPrimaryStatus(payment: PaymentStatus, checkout: CheckoutStatus): LabelSpec {
-  if (payment === "CONFIRMED") return { label: "已确认", tone: "success" };
-  if (payment === "DISPUTED") return { label: "有争议", tone: "danger" };
-  if (checkout === "OPEN") return { label: "待付款", tone: "warning" };
-  if (checkout === "CLOSED") return { label: "已关闭", tone: "muted" };
-  return { label: "已过期", tone: "muted" };
+  if (payment === "CONFIRMED" || payment === "DISPUTED") return PAYMENT_STATUS_META[payment];
+  if (checkout === "OPEN") return { label: PAYMENT_STATUS_META.UNPAID.label, tone: "warning" };
+  return CHECKOUT_STATUS_META[checkout === "CLOSED" ? "CLOSED" : "EXPIRED"];
 }
 
-export const PAYMENT_BASIS_LABEL: Record<string, string> = {
+export const PAYMENT_BASIS_LABEL: Record<string, string> = labelTable({
   NONE: "未确认",
   INFERRED: "自动匹配",
   MANUAL: "人工确认",
-};
+});
 
-export const REFUND_STATUS_META: Record<string, LabelSpec> = {
+export const REFUND_STATUS_META: Record<string, LabelSpec> = labelTable({
   NONE: { label: "无退款", tone: "muted" },
   PARTIAL: { label: "部分退款", tone: "warning" },
   FULL: { label: "全额退款", tone: "neutral" },
-};
+});
+
+export const WEBHOOK_STATUS_META: Record<WebhookDeliveryStatus, LabelSpec> = labelTable({
+  PENDING: { label: "待发送", tone: "muted" },
+  LEASED: { label: "发送中", tone: "neutral" },
+  RETRY_WAIT: { label: "等待重试", tone: "warning" },
+  ACKNOWLEDGED: { label: "已送达", tone: "success" },
+  DEAD_LETTER: { label: "投递失败", tone: "danger" },
+});
 
 export const ORDER_NOTIFICATION_META: Record<
   NonNullable<AdminOrderNotificationSummary["status"]>,
   LabelSpec
-> = {
+> = labelTable({
   NOT_CONFIGURED: { label: "未配置", tone: "muted" },
   NO_EVENT: { label: "无需通知", tone: "muted" },
   UNMATERIALIZED: { label: "无投递记录", tone: "muted" },
-  PENDING: { label: "待发送", tone: "muted" },
-  LEASED: { label: "发送中", tone: "neutral" },
-  RETRY_WAIT: { label: "等待重试", tone: "warning" },
-  ACKNOWLEDGED: { label: "已送达", tone: "success" },
-  DEAD_LETTER: { label: "投递失败", tone: "danger" },
-};
+  ...WEBHOOK_STATUS_META,
+});
 
-export const WEBHOOK_STATUS_META: Record<WebhookDeliveryStatus, LabelSpec> = {
-  PENDING: { label: "待发送", tone: "muted" },
-  LEASED: { label: "发送中", tone: "neutral" },
-  RETRY_WAIT: { label: "等待重试", tone: "warning" },
-  ACKNOWLEDGED: { label: "已送达", tone: "success" },
-  DEAD_LETTER: { label: "投递失败", tone: "danger" },
-};
-
-export const WEBHOOK_OUTCOME_META: Record<WebhookAttemptOutcome, LabelSpec> = {
+export const WEBHOOK_OUTCOME_META: Record<WebhookAttemptOutcome, LabelSpec> = labelTable({
   STARTED: { label: "进行中", tone: "neutral" },
-  ACKNOWLEDGED: { label: "已送达", tone: "success" },
+  ACKNOWLEDGED: WEBHOOK_STATUS_META.ACKNOWLEDGED,
   RETRYABLE_FAILURE: { label: "可重试失败", tone: "warning" },
   PERMANENT_FAILURE: { label: "永久失败", tone: "danger" },
   OUTCOME_UNKNOWN: { label: "结果未知", tone: "warning" },
-};
+});
 
-export const WEBHOOK_FORMAT_LABEL: Record<string, string> = {
+export const WEBHOOK_FORMAT_LABEL: Record<string, string> = labelTable({
   NATIVE_JSON_V2: "原生 JSON",
   EPAY_V1: "易支付 V1",
   EPAY_V2: "易支付 V2",
   native: "原生 JSON",
   epay_v1: "易支付 V1",
   epay_v2: "易支付 V2",
-};
+});
 
-export const ORDER_EVENT_LABEL: Record<AdminOrderEvent["event_type"], string> = {
+export const ORDER_EVENT_LABEL: Record<AdminOrderEvent["event_type"], string> = labelTable({
   CREATED: "创建订单",
   CHECKOUT_CLOSED: "关闭收银台",
   CHECKOUT_EXPIRED: "收银台过期",
   PAYMENT_CONFIRMED: "确认收款",
   PAYMENT_DISPUTED: "付款争议",
   REFUND_UPDATED: "退款状态变更",
-};
+});
 
-export const LEDGER_STATE_META: Record<AdminLedgerEntryState, LabelSpec> = {
+export const LEDGER_STATE_META: Record<AdminLedgerEntryState, LabelSpec> = labelTable({
   UNALLOCATED: { label: "未关联", tone: "muted" },
   CANDIDATE: { label: "待核对", tone: "warning" },
   ALLOCATED: { label: "已入账", tone: "success" },
   CONFLICT: { label: "有冲突", tone: "danger" },
   ISOLATED: { label: "已隔离", tone: "danger" },
   IGNORED: { label: "已忽略", tone: "muted" },
-};
+});
 
-export const LEDGER_DIRECTION_LABEL: Record<string, string> = {
+export function ledgerStateSpec(state: string): LabelSpec {
+  return LEDGER_STATE_META[state as AdminLedgerEntryState] ?? { label: state, tone: "muted" };
+}
+
+export const LEDGER_DIRECTION_LABEL: Record<string, string> = labelTable({
   CREDIT: "收入",
   DEBIT: "支出",
-};
+});
 
-export const EXCEPTION_TYPE_LABEL: Record<FinancialException["exception_type"], string> = {
+export const EXCEPTION_TYPE_LABEL: Record<FinancialException["exception_type"], string> = labelTable({
   UNMATCHED_CREDIT: "未匹配收款",
   UNMATCHED_DEBIT: "未匹配支出",
   AMBIGUOUS_MATCH: "多笔候选冲突",
@@ -135,9 +140,9 @@ export const EXCEPTION_TYPE_LABEL: Record<FinancialException["exception_type"], 
   AMOUNT_MISMATCH: "金额不一致",
   UNLINKED_REFUND: "未关联退款",
   RECONCILIATION_CONFLICT: "对账状态冲突",
-};
+});
 
-export const CONFLICT_TYPE_LABEL: Record<LedgerConflictType, string> = {
+export const CONFLICT_TYPE_LABEL: Record<LedgerConflictType, string> = labelTable({
   RAW_PAGE_VARIANT: "账单页内容变化",
   DUPLICATE_EXTERNAL_ID: "同一流水号的记录不一致",
   MISSING_EXTERNAL_ID: "缺少流水号",
@@ -145,21 +150,31 @@ export const CONFLICT_TYPE_LABEL: Record<LedgerConflictType, string> = {
   INVALID_TIMESTAMP: "时间格式异常",
   INVALID_DIRECTION: "收支方向异常",
   INVALID_SHAPE: "记录结构异常",
-};
+});
 
-const CONFLICT_REASON_TRANSLATIONS: Record<string, string> = {
+const CONFLICT_REASON_TRANSLATIONS: Record<string, string> = labelTable({
+  "amount is missing": "账单记录缺少金额。",
+  "amount is outside the supported range": "金额为零或超出支持范围。",
+  "occurred time is missing": "账单记录缺少入账时间。",
+  "occurred time offset is invalid": "入账时间的时区偏移无效。",
+  "occurred time is invalid": "入账时间格式无效，无法识别。",
+  "direction is missing": "账单记录缺少收支方向。",
+  "direction is invalid": "收支方向无法识别为收入或支出。",
+  "provider event has no account-scoped external ID": "账单记录缺少外部流水号。",
+  "provider event fields are outside the persistence contract": "账单记录字段超长或结构不符合要求。",
+  "provider event normalization failed": "账单记录格式异常，无法解析。",
   "same external ID has a different normalized semantic fingerprint":
     "同一流水号的金额、时间或账户等信息不一致",
   "same external ID has a different declared timestamp precision":
     "同一流水号的时间精度不一致",
-};
+});
 
 export function conflictReasonLabel(raw: string | null | undefined): string {
   if (!raw) return "—";
   return CONFLICT_REASON_TRANSLATIONS[raw.trim()] ?? raw;
 }
 
-export const CONFLICT_TYPE_HINT: Record<LedgerConflictType, string> = {
+export const CONFLICT_TYPE_HINT: Record<LedgerConflictType, string> = labelTable({
   RAW_PAGE_VARIANT:
     "同一时段的支付宝账单有变化。系统会在补查结果稳定后自动处理，无需手动确认。",
   DUPLICATE_EXTERNAL_ID:
@@ -174,24 +189,24 @@ export const CONFLICT_TYPE_HINT: Record<LedgerConflictType, string> = {
     "无法判断是收入还是支出，记录已隔离，未入账。",
   INVALID_SHAPE:
     "账单信息不全或格式有误，记录已隔离，未入账。",
-};
+});
 
-export const CONFLICT_ACTION_LABEL: Record<string, string> = {
+export const CONFLICT_ACTION_LABEL: Record<string, string> = labelTable({
   KEEP_EXISTING: "保留原流水",
   ACKNOWLEDGE_ISOLATED: "确认隔离",
   CONFIRM_VARIANT: "自动确认变动",
-};
+});
 
-export const BACKUP_ERROR_STAGE_LABEL: Record<string, string> = {
+export const BACKUP_ERROR_STAGE_LABEL: Record<string, string> = labelTable({
   state: "状态读取",
   database_backup: "数据库备份",
   verification: "校验归档",
   retention: "清理旧备份",
   restore: "恢复备份",
   unknown: "未知阶段",
-};
+});
 
-export const MANUAL_SCAN_UNAVAILABLE_LABEL: Record<string, string> = {
+export const MANUAL_SCAN_UNAVAILABLE_LABEL: Record<string, string> = labelTable({
   demo_read_only: "本地演示环境未连接支付宝，暂不支持手动查账",
   not_configured: "尚未完成收款账号密钥配置",
   account_disabled: "该收款账号已停用",
@@ -203,42 +218,34 @@ export const MANUAL_SCAN_UNAVAILABLE_LABEL: Record<string, string> = {
   in_progress: "已有查账任务正在执行",
   maintenance: "系统维护期间暂停查账",
   unavailable: "支付宝查账服务暂不可用",
-};
+});
 
-export const OFFICIAL_UPDATE_DISABLED_LABEL: Record<string, string> = {
+export const OFFICIAL_UPDATE_DISABLED_LABEL: Record<string, string> = labelTable({
   demo_read_only: "当前演示环境未启用官方更新检查。",
   disabled_by_config: "已通过配置关闭官方更新检查。",
   not_configured: "未配置官方更新检查地址。",
-};
+});
 
-export const ALIPAY_ENV_LABEL: Record<string, string> = {
+export const ALIPAY_ENV_LABEL: Record<string, string> = labelTable({
   PRODUCTION: "正式环境",
   SANDBOX: "沙箱环境",
-};
+});
 
-export const AUDIT_SOURCE_LABEL: Record<string, string> = {
+export const AUDIT_SOURCE_LABEL: Record<string, string> = labelTable({
   CORE: "核心审计",
   HTTP: "接口访问",
   BACKGROUND: "后台任务",
   MAINTENANCE: "系统维护",
   INTERNAL: "内部事件",
-};
+});
 
-export const CANDIDATE_STATUS_LABEL: Record<string, LabelSpec> = {
+export const CANDIDATE_STATUS_LABEL: Record<string, LabelSpec> = labelTable({
   ELIGIBLE: { label: "待选", tone: "warning" },
   SELECTED: { label: "已选用", tone: "success" },
   SUPERSEDED: { label: "已替代", tone: "muted" },
-};
+});
 
-export const FINANCIAL_OPERATION_LABEL: Record<string, string> = {
-  AUTO_SETTLEMENT: "自动确认收款",
-  MANUAL_SETTLEMENT: "人工确认收款",
-  REVERSE_SETTLEMENT: "撤销收款关联",
-  SUPERSEDE_CANDIDATE: "替换候选匹配",
-  RECORD_REFUND: "记录退款",
-};
-
-export const WEBHOOK_ERROR_CODE_LABEL: Record<string, string> = {
+export const WEBHOOK_ERROR_CODE_LABEL: Record<string, string> = labelTable({
   // Transport errors (src/notifications/transport.ts)
   payment_confirmation_revoked: "付款确认已撤销",
   webhook_target_invalid: "回调地址无效",
@@ -281,9 +288,31 @@ export const WEBHOOK_ERROR_CODE_LABEL: Record<string, string> = {
   attempt_lease_expired: "投递任务超时",
   lease_expired_outcome_unknown: "投递任务超时，结果未知",
   signing_key_unavailable: "签名密钥不可用",
-};
+});
 
-export const EXCEPTION_REASON_LABEL: Record<string, string> = {
+export const EXCEPTION_RESOLUTION_LABEL: Record<string, string> = labelTable({
+  auto_settled: "系统自动确认收款",
+  manually_settled: "管理员人工确认收款",
+  dispute_reconfirmed: "已重新确认争议订单",
+  superseded_by_settlement: "流水已确认至其他订单",
+});
+
+export const RESOLVED_EXCEPTION_FACT_LABEL: Record<string, string> = labelTable({
+  possible_underpayment: "发现时入账金额低于应付金额。",
+  possible_overpayment: "发现时入账金额高于应付金额。",
+  exact_amount_arrived_after_checkout_end: "收银台结束后收到同额付款。",
+  no_exact_amount_slot_interval: "付款时段内未找到应付金额一致的订单。",
+  order_already_has_primary_settlement: "发现时该订单已有一笔确认收款。",
+  disputed_order_reconfirmed_with_another_payment: "原订单已用另一笔流水重新确认。",
+  settlement_reversed: "原收款关联曾被管理员撤销。",
+  checkout_closed: "收银台关闭后收到付款流水。",
+  checkout_expired: "收银台过期后收到付款流水。",
+  amount_mismatch: "发现时实收金额与订单应付金额不一致。",
+  duplicate_payment: "发现时订单已确认收款，又收到一笔同额付款。",
+  multiple_candidates: "发现时多笔订单或流水符合条件。",
+});
+
+export const EXCEPTION_REASON_LABEL: Record<string, string> = labelTable({
   possible_underpayment: "入账金额低于应付金额，请核对付款凭证。",
   possible_overpayment: "入账金额高于应付金额，请核对付款凭证。",
   exact_amount_arrived_after_checkout_end: "收银台结束后收到同额付款。",
@@ -296,37 +325,37 @@ export const EXCEPTION_REASON_LABEL: Record<string, string> = {
   amount_mismatch: "实收金额与订单应付金额不一致。",
   duplicate_payment: "订单已确认收款，又收到一笔同额付款。",
   multiple_candidates: "多笔订单或流水符合条件，请核对付款凭证。",
-};
+});
 
 export function webhookErrorLabel(code: string | null | undefined): string {
   if (!code) return "";
   return WEBHOOK_ERROR_CODE_LABEL[code] ?? code;
 }
 
-export const CONFLICT_STATUS_META: Record<string, LabelSpec> = {
+export const CONFLICT_STATUS_META: Record<string, LabelSpec> = labelTable({
   OPEN: { label: "待处理", tone: "danger" },
   RESOLVED: { label: "已解决", tone: "success" },
   IGNORED: { label: "已忽略", tone: "muted" },
-};
+});
 
-export const MATCH_STATUS_META: Record<string, LabelSpec> = {
+export const MATCH_STATUS_META: Record<string, LabelSpec> = labelTable({
   SETTLED: { label: "已关联", tone: "success" },
   REVERSED: { label: "已撤销", tone: "muted" },
-};
+});
 
-export const MATCH_EVIDENCE_LABEL: Record<string, string> = {
+export const MATCH_EVIDENCE_LABEL: Record<string, string> = labelTable({
   AMOUNT_INFERRED: "金额自动匹配",
   MANUAL: "人工确认",
-};
+});
 
-export const WORK_ITEM_TYPE_LABEL: Record<string, string> = {
+export const WORK_ITEM_TYPE_LABEL: Record<string, string> = labelTable({
   ALL: "全部类型",
   FINANCIAL_EXCEPTION: "账务异常",
   LEDGER_CONFLICT: "账本冲突",
   NOTIFICATION_FAILURE: "需关注的通知",
-};
+});
 
-export const HEALTH_STATE_META: Record<string, LabelSpec> = {
+export const HEALTH_STATE_META: Record<string, LabelSpec> = labelTable({
   ready: { label: "运行正常", tone: "success" },
   healthy: { label: "正常", tone: "success" },
   running: { label: "运行中", tone: "success" },
@@ -338,41 +367,41 @@ export const HEALTH_STATE_META: Record<string, LabelSpec> = {
   disabled: { label: "未启用", tone: "muted" },
   unhealthy: { label: "异常", tone: "danger" },
   unavailable: { label: "不可用", tone: "danger" },
-};
+});
 
-export const ACTOR_TYPE_LABEL: Record<string, string> = {
+export const ACTOR_TYPE_LABEL: Record<string, string> = labelTable({
   ADMIN: "管理员",
   API_CLIENT: "业务网站",
   SYSTEM: "系统",
   ANONYMOUS: "匿名",
-};
+});
 
-export const COLLECTION_MODE_LABEL: Record<string, string> = {
+export const COLLECTION_MODE_LABEL: Record<string, string> = labelTable({
   FIXED: "固定单账号",
   RANDOM: "随机分配",
   WEIGHTED: "按权重分配",
-};
+});
 
-export const MAINTENANCE_KIND_LABEL: Record<string, string> = {
+export const MAINTENANCE_KIND_LABEL: Record<string, string> = labelTable({
   BACKUP: "数据库备份",
   RESTORE: "数据库恢复",
   DELETE_BACKUP: "删除备份",
   ARCHIVE: "历史归档",
-};
+});
 
-export const MAINTENANCE_STATUS_META: Record<string, LabelSpec> = {
+export const MAINTENANCE_STATUS_META: Record<string, LabelSpec> = labelTable({
   QUEUED: { label: "排队中", tone: "muted" },
   RUNNING: { label: "执行中", tone: "warning" },
   SUCCEEDED: { label: "已完成", tone: "success" },
   FAILED: { label: "失败", tone: "danger" },
-};
+});
 
-export const SCAN_KIND_LABEL: Record<string, string> = {
+export const SCAN_KIND_LABEL: Record<string, string> = labelTable({
   NORMAL: "常规轮询",
   COMPENSATION_10M: "10 分钟补查",
   COMPENSATION_1H: "1 小时补查",
   COMPENSATION_1D: "24 小时补查",
-};
+});
 
 export function formatBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return "—";
@@ -393,22 +422,25 @@ export function formatRelativeAge(ms: number | null | undefined): string {
   return `${Math.floor(hour / 24)} 天前`;
 }
 
+const WEBHOOK_EVENT_LABEL: Record<string, string> = labelTable({
+  ...ORDER_EVENT_LABEL,
+  "payment.confirmed": ORDER_EVENT_LABEL.PAYMENT_CONFIRMED,
+  "payment.disputed": ORDER_EVENT_LABEL.PAYMENT_DISPUTED,
+  "order.expired": "订单过期",
+  "order.closed": "订单关闭",
+  "refund.updated": ORDER_EVENT_LABEL.REFUND_UPDATED,
+});
+
 export function webhookEventLabel(eventType: string | null | undefined): string {
   if (!eventType) return "—";
-  if (eventType in ORDER_EVENT_LABEL) {
-    return ORDER_EVENT_LABEL[eventType as AdminOrderEvent["event_type"]];
-  }
-  const map: Record<string, string> = {
-    "payment.confirmed": "确认收款",
-    "payment.disputed": "付款争议",
-    "order.expired": "订单过期",
-    "order.closed": "订单关闭",
-    "refund.updated": "退款状态变更",
-  };
-  return map[eventType] ?? eventType;
+  return WEBHOOK_EVENT_LABEL[eventType] ?? eventType;
 }
 
-export const AUDIT_ACTION_LABEL: Record<string, string> = {
+export function auditCategoryLabel(category: AuditCategory): string {
+  return Object.hasOwn(AUDIT_CATEGORY_LABELS, category) ? AUDIT_CATEGORY_LABELS[category] : category;
+}
+
+export const AUDIT_ACTION_LABEL: Record<string, string> = labelTable({
   "activity.capture_gap": "活动记录采样缺口",
   "admin.allowlist_disabled": "关闭 IP 白名单",
   "admin.initialized": "初始化管理员账号",
@@ -543,14 +575,14 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   "work_items.ignore_all": "全部忽略待处理提醒",
   "work_items.ignore_selected": "批量忽略待处理提醒",
   "work_items.restore": "恢复待处理提醒",
-};
+});
 
 export function auditActionLabel(action: string | null | undefined): string {
   if (!action) return "—";
   return AUDIT_ACTION_LABEL[action] ?? action;
 }
 
-export const AUDIT_SUBJECT_TYPE_LABEL: Record<string, string> = {
+export const AUDIT_SUBJECT_TYPE_LABEL: Record<string, string> = labelTable({
   order: "收款订单",
   website: "业务网站",
   site: "业务网站",
@@ -582,14 +614,14 @@ export const AUDIT_SUBJECT_TYPE_LABEL: Record<string, string> = {
   instance: "系统实例",
   work_item: "待处理事项",
   work_items: "待处理事项集",
-};
+});
 
 export function auditSubjectTypeLabel(type: string | null | undefined): string {
   if (!type) return "—";
   return AUDIT_SUBJECT_TYPE_LABEL[type] ?? type;
 }
 
-export const AUDIT_FIELD_LABEL: Record<string, string> = {
+export const AUDIT_FIELD_LABEL: Record<string, string> = labelTable({
   name: "名称",
   enabled: "启用状态",
   deleted: "已删除",
@@ -753,12 +785,12 @@ export const AUDIT_FIELD_LABEL: Record<string, string> = {
   status: "状态",
   outcome: "结果",
   duration_ms: "耗时（毫秒）",
-};
+});
 
 export function auditFieldLabel(field: string): string {
-  const leaf = field.split(".").at(-1) ?? field;
-  if (AUDIT_FIELD_LABEL[field]) return AUDIT_FIELD_LABEL[field];
-  if (AUDIT_FIELD_LABEL[leaf]) return AUDIT_FIELD_LABEL[leaf];
+  const leaf = field.slice(field.lastIndexOf(".") + 1);
+  const known = AUDIT_FIELD_LABEL[field] ?? AUDIT_FIELD_LABEL[leaf];
+  if (known) return known;
   if (leaf.startsWith("checkout_show_")) return `收银台显示 · ${leaf.slice("checkout_show_".length)}`;
   if (leaf.startsWith("checkout_")) return `收银台 · ${leaf.slice("checkout_".length)}`;
   return field;

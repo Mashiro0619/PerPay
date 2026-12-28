@@ -18,12 +18,12 @@ import {
   ACTOR_TYPE_LABEL,
   AUDIT_SOURCE_LABEL,
   auditActionLabel,
+  auditCategoryLabel,
   auditFieldLabel,
   auditSubjectTypeLabel,
 } from "@/lib/labels";
 import { formatAuditClient } from "@/lib/session-device";
 import {
-  AUDIT_CATEGORY_LABELS,
   type AuditJsonValue,
   type AuditSource,
 } from "../../../../src/shared/audit";
@@ -212,7 +212,7 @@ export function AuditDetailView({
               size="xs"
             />
             <span className="text-xs text-muted-foreground">
-              {AUDIT_CATEGORY_LABELS[ev.category] ?? ev.category}
+              {auditCategoryLabel(ev.category)}
             </span>
             {sourceBadgeLabel && (
               <Badge variant="secondary" className="h-5 text-[10.5px]">

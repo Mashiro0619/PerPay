@@ -12,7 +12,6 @@ import {
   api,
   refreshOperationalData,
   result,
-  type AdminLedgerEntryState,
   type AdminLedgerSummary,
   type PaymentMatchDetail,
 } from "@/api/client";
@@ -70,7 +69,7 @@ import {
   formatRelativeAge,
   HEALTH_STATE_META,
   LEDGER_DIRECTION_LABEL,
-  LEDGER_STATE_META,
+  ledgerStateSpec,
   MANUAL_SCAN_UNAVAILABLE_LABEL,
   MATCH_EVIDENCE_LABEL,
   MATCH_STATUS_META,
@@ -85,14 +84,10 @@ const DIRECTION_OPTIONS = [
   { value: "DEBIT", label: "支出" },
 ] as const;
 
+const LEDGER_STATES = ["ALLOCATED", "UNALLOCATED", "CANDIDATE", "CONFLICT", "ISOLATED", "IGNORED"] as const;
 const STATE_OPTIONS = [
   { value: "ALL", label: "全部状态" },
-  { value: "ALLOCATED", label: "已入账" },
-  { value: "UNALLOCATED", label: "未关联" },
-  { value: "CANDIDATE", label: "待核对" },
-  { value: "CONFLICT", label: "有冲突" },
-  { value: "ISOLATED", label: "已隔离" },
-  { value: "IGNORED", label: "已忽略" },
+  ...LEDGER_STATES.map((value) => ({ value, label: ledgerStateSpec(value).label })),
 ] as const;
 
 const ASSOC_OPTIONS = [
@@ -272,15 +267,6 @@ const ASSOC_VALUES = ["ALL", "MATCHED", "UNMATCHED", "MULTIPLE"] as const;
 const MATCH_STATUS_VALUES = ["ALL", "SETTLED", "REVERSED"] as const;
 const LEDGER_SORT_KEYS = ["occurred_at", "amount_cents"] as const;
 
-function ledgerStateSpec(st: string) {
-  return (
-    LEDGER_STATE_META[st as AdminLedgerEntryState] ?? {
-      label: st,
-      tone: "muted" as const,
-    }
-  );
-}
-
 const LEDGER_PARAM_DEFAULTS = {
   direction: "ALL",
   state: "ALL",
@@ -328,10 +314,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const q = searchParams.get("q") ?? "";
 
   const direction = parseParam(searchParams.get("direction"), DIRECTION_VALUES, "ALL");
-  const rawState = searchParams.get("state");
-  const state = (
-    rawState && rawState in LEDGER_STATE_META ? rawState : "ALL"
-  ) as "ALL" | AdminLedgerEntryState;
+  const state = parseParam(searchParams.get("state"), LEDGER_STATES, "ALL");
   const assoc = parseParam(searchParams.get("assoc"), ASSOC_VALUES, "ALL");
   const accountFilter = searchParams.get("account") ?? "ALL";
   const hasReversals = searchParams.get("rev") === "YES";

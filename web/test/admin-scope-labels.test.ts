@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  auditActionLabel,
+  auditFieldLabel,
+  auditSubjectTypeLabel,
+  conflictReasonLabel,
   formatBytes,
+  ledgerStateSpec,
   formatRelativeAge,
   orderPrimaryStatus,
+  webhookErrorLabel,
   webhookEventLabel,
 } from "../src/lib/labels";
 import { formatPercent } from "../src/lib/format";
@@ -79,6 +85,19 @@ describe("admin domain labels & formatters", () => {
     expect(formatPercent(1, 200)).toBe("<1%");
     expect(formatPercent(0, 200)).toBe("0%");
     expect(formatPercent(83, 100)).toBe("83%");
+  });
+
+  it("treats inherited object names as unknown fields and never as ledger states", () => {
+    for (const key of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
+      expect(ledgerStateSpec(key)).toEqual({ label: key, tone: "muted" });
+      expect(auditFieldLabel(key)).toBe(key);
+      expect(auditFieldLabel(`metadata.${key}`)).toBe(`metadata.${key}`);
+      expect(auditActionLabel(key)).toBe(key);
+      expect(auditSubjectTypeLabel(key)).toBe(key);
+      expect(conflictReasonLabel(` ${key} `)).toBe(` ${key} `);
+      expect(webhookErrorLabel(key)).toBe(key);
+      expect(webhookEventLabel(key)).toBe(key);
+    }
   });
 
   it("maps combined payment and checkout statuses cleanly", () => {
