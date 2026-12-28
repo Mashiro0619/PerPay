@@ -3,6 +3,7 @@ import {
   formatCheckoutTemplate,
   resolveCheckoutDisplay,
   DEFAULT_CHECKOUT_PAYMENT_BLOCKS,
+  type CheckoutPaymentBlock,
   type CheckoutSummaryBlock,
 } from "../../../src/shared/checkout-display";
 import {
@@ -204,6 +205,56 @@ const BRAND_MARKS = {
   receipt: { size: 28, className: "size-7", icon: "size-3.5" },
   showcase: { size: 36, className: "checkout-showcase-mark", icon: "size-4" },
 } as const;
+
+const NOTICE_ICONS = { info: Info, warning: AlertTriangle, danger: ShieldAlert, success: Sparkles };
+
+function paymentBlocks(
+  order: readonly CheckoutPaymentBlock[],
+  twoColumns: boolean,
+  blocks: Record<CheckoutPaymentBlock, ReactNode> & { guide: ReactNode },
+) {
+  const { header, amount, guide, qr, instructions } = blocks;
+  const inset = twoColumns && "md:px-6 lg:px-8";
+  // The default layout groups the amount and QR into a single card body.
+  if (DEFAULT_CHECKOUT_PAYMENT_BLOCKS.every((block, i) => order[i] === block)) {
+    return (
+      <>
+        {header}
+        {(amount || guide || qr) && (
+          <CardContent className={cn("flex min-w-0 flex-col gap-5 md:gap-4", inset)}>
+            {amount}
+            {guide}
+            {qr && (
+              <div className="flex flex-col items-center gap-3.5">
+                {qr}
+                {instructions}
+              </div>
+            )}
+          </CardContent>
+        )}
+      </>
+    );
+  }
+
+  return order.map(block => {
+    if (block === "header") return <Fragment key={block}>{header}</Fragment>;
+    const content = block === "amount" && guide ? <>{amount}{guide}</> : blocks[block];
+    if (!content) return null;
+    return (
+      <div
+        key={block}
+        className={cn(
+          "px-(--card-spacing)",
+          block === "amount" && "flex min-w-0 flex-col gap-3",
+          block === "qr" && "flex min-w-0 flex-col items-center",
+          inset,
+        )}
+      >
+        {content}
+      </div>
+    );
+  });
+}
 
 export function CheckoutApp({
   initial,
@@ -707,9 +758,6 @@ export function CheckoutApp({
 
   const hasActions = Boolean(canLaunchAlipay || showMobileSave || retryAllowed || returnUrl);
   const terminalNoteText = isTerminalOrder ? status.detail : "";
-  const showOpenInstructions = Boolean(
-    canPay && !qrFailed && display.show_payment_instructions,
-  );
   const sideBySideTerminalActions = Boolean(!canPay && returnUrl && retryAllowed);
 
   const hasOrderProduct = Boolean(order && showProductName && order.product_name);
@@ -719,20 +767,16 @@ export function CheckoutApp({
   const shortOrderNo = orderNo.length <= 14 ? orderNo : "…" + (suffix.replace(/^[._-]+/u, "") || suffix);
   const hasOrderMeta = hasOrderProduct || hasOrderNumber;
   const hasRefundAlert = Boolean(order && order.refund.status !== "NONE");
-  const customNotice = order ? display.notice : null;
-  const hasHighlights = Boolean(order && display.highlights.length > 0);
-  const hasTrustBadges = Boolean(order && display.trust_badges.length > 0);
-  const hasFaq = Boolean(order && display.faq.length > 0);
-  const hasSummaryBody = Boolean(
-    order &&
-      (hasOrderMeta ||
-        showAdjustmentDetails ||
-        customNotice ||
-        hasRefundAlert ||
-        hasHighlights ||
-        hasTrustBadges ||
-        hasFaq),
-  );
+  const visibleSummary = {
+    notice: display.notice,
+    order_meta: hasOrderMeta,
+    breakdown: showAdjustmentDetails,
+    highlights: display.highlights.length,
+    trust_badges: display.trust_badges.length,
+    faq: display.faq.length,
+  };
+  const summaryBlocks = order ? display.summary_blocks.filter(block => visibleSummary[block]) : [];
+  const hasSummaryBody = hasRefundAlert || summaryBlocks.length > 0;
   const desktopLayout = display.desktop_layout;
   const isShowcaseLayout = desktopLayout === "showcase";
   const isTerminalLayout = desktopLayout === "terminal";
@@ -1298,73 +1342,70 @@ export function CheckoutApp({
     );
   }
 
-  function renderAmountBlock(): ReactNode {
-    if (!order || !showHeroAmount) return null;
-    return (
-      <div className="checkout-amount-block" {...studioTargetProps("amount")}>
-        {openPayment && hasOrderMeta && (
-          <div className="checkout-mobile-order" data-checkout-mobile-order>
-            {hasOrderProduct && <span className="truncate">{order.product_name}</span>}
-            {hasOrderNumber && (
-              <span className="shrink-0 font-mono text-muted-foreground" title={order.merchant_order_no}>
-                #{shortOrderNo}
-              </span>
-            )}
-          </div>
-        )}
-        <div
-          className="flex w-full min-w-0 flex-wrap items-baseline justify-center gap-x-1 gap-y-1 text-center"
-          data-checkout-amount
-        >
-          <span className="sr-only" data-amount-label>
-            {amountLabel}
-          </span>
-          {canPay ? (
-            <Button
-              type="button"
-              variant="ghost"
-              className="group checkout-copy-trigger inline-flex h-auto min-h-0 min-w-0 max-w-full items-baseline justify-center gap-0 rounded-lg border-0 bg-transparent! px-1.5 py-0.5 text-[2.25rem] leading-none font-bold tracking-[-0.035em] whitespace-nowrap tabular-nums text-foreground hover:bg-muted/60! lg:text-[2.625rem]"
-              data-payable-amount
-              data-checkout-money-digits={amountIntegerDigits}
-              aria-label={messages.copyAmountAria(formattedAmount)}
-              title={messages.copyAmountTitle}
-              onClick={() => void copyField("amount")}
-            >
-              <span aria-hidden="true" className="w-[0.56em] shrink-0" />
-              {renderCheckoutAmount(formattedAmount)}
-              {copiedField === "amount" ? (
-                <Check
-                  className="ml-[0.18em] size-[0.38em] shrink-0 self-center text-emerald-600 dark:text-emerald-400"
-                  aria-hidden="true"
-                />
-              ) : (
-                <Copy
-                  className="ml-[0.18em] size-[0.38em] shrink-0 self-center text-muted-foreground transition-colors group-hover:text-foreground"
-                  aria-hidden="true"
-                />
-              )}
-            </Button>
-          ) : (
-            <strong
-              className="min-w-0 text-[2.25rem] leading-none font-bold tracking-[-0.035em] whitespace-nowrap tabular-nums lg:text-[2.625rem]"
-              data-payable-amount
-              data-checkout-money-digits={amountIntegerDigits}
-            >
-              {formattedAmount}
-            </strong>
+  const amountBlock = order && showHeroAmount && (
+    <div className="checkout-amount-block" {...studioTargetProps("amount")}>
+      {openPayment && hasOrderMeta && (
+        <div className="checkout-mobile-order" data-checkout-mobile-order>
+          {hasOrderProduct && <span className="truncate">{order.product_name}</span>}
+          {hasOrderNumber && (
+            <span className="shrink-0 font-mono text-muted-foreground" title={order.merchant_order_no}>
+              #{shortOrderNo}
+            </span>
           )}
         </div>
-        {customAdjustmentHint && (
-          <p
-            className="checkout-adjustment-pill text-center text-xs text-muted-foreground"
-            data-checkout-amount-hint
+      )}
+      <div
+        className="flex w-full min-w-0 flex-wrap items-baseline justify-center gap-x-1 gap-y-1 text-center"
+        data-checkout-amount
+      >
+        <span className="sr-only" data-amount-label>
+          {amountLabel}
+        </span>
+        {canPay ? (
+          <Button
+            type="button"
+            variant="ghost"
+            className="group checkout-copy-trigger inline-flex h-auto min-h-0 min-w-0 max-w-full items-baseline justify-center gap-0 rounded-lg border-0 bg-transparent! px-1.5 py-0.5 text-[2.25rem] leading-none font-bold tracking-[-0.035em] whitespace-nowrap tabular-nums text-foreground hover:bg-muted/60! lg:text-[2.625rem]"
+            data-payable-amount
+            data-checkout-money-digits={amountIntegerDigits}
+            aria-label={messages.copyAmountAria(formattedAmount)}
+            title={messages.copyAmountTitle}
+            onClick={() => void copyField("amount")}
           >
-            {customAdjustmentHint}
-          </p>
+            <span aria-hidden="true" className="w-[0.56em] shrink-0" />
+            {renderCheckoutAmount(formattedAmount)}
+            {copiedField === "amount" ? (
+              <Check
+                className="ml-[0.18em] size-[0.38em] shrink-0 self-center text-emerald-600 dark:text-emerald-400"
+                aria-hidden="true"
+              />
+            ) : (
+              <Copy
+                className="ml-[0.18em] size-[0.38em] shrink-0 self-center text-muted-foreground transition-colors group-hover:text-foreground"
+                aria-hidden="true"
+              />
+            )}
+          </Button>
+        ) : (
+          <strong
+            className="min-w-0 text-[2.25rem] leading-none font-bold tracking-[-0.035em] whitespace-nowrap tabular-nums lg:text-[2.625rem]"
+            data-payable-amount
+            data-checkout-money-digits={amountIntegerDigits}
+          >
+            {formattedAmount}
+          </strong>
         )}
       </div>
-    );
-  }
+      {customAdjustmentHint && (
+        <p
+          className="checkout-adjustment-pill text-center text-xs text-muted-foreground"
+          data-checkout-amount-hint
+        >
+          {customAdjustmentHint}
+        </p>
+      )}
+    </div>
+  );
 
   function renderConfirmedGuide(): ReactNode {
     if (state.visual !== "CONFIRMED" || !display.confirmed_guide) return null;
@@ -1519,9 +1560,12 @@ export function CheckoutApp({
     );
   }
 
-  function renderInstructionsBlock(): ReactNode {
-    if (!showOpenInstructions) return null;
-    return (
+  const orderedPaymentBlocks = paymentBlocks(display.payment_blocks, useTwoColumns, {
+    header: renderPayHeader(),
+    amount: amountBlock,
+    guide: renderConfirmedGuide(),
+    qr: renderQrBlock(),
+    instructions: canPay && !qrFailed && display.show_payment_instructions && (
       <p
         className="mx-auto max-w-full text-center text-[0.8125rem] leading-relaxed text-balance text-muted-foreground md:max-w-[24rem]"
         data-checkout-payment-instructions
@@ -1537,12 +1581,8 @@ export function CheckoutApp({
         </span>
         {customPaymentInstructions && <span className="block">{customPaymentInstructions}</span>}
       </p>
-    );
-  }
-
-  function renderInlineActionsBlock(): ReactNode {
-    if (!hasActions || !actionsInlineInPayment) return null;
-    return (
+    ),
+    actions: actionsInlineInPayment && hasActions && (
       <div
         className="checkout-inline-actions flex w-full flex-col items-stretch gap-2"
         data-checkout-actions
@@ -1552,95 +1592,17 @@ export function CheckoutApp({
         {actionsContent}
         {feedback}
       </div>
-    );
-  }
+    ),
+  });
 
-  const showConfirmedGuide = Boolean(state.visual === "CONFIRMED" && display.confirmed_guide);
-  const hasPaymentContent = Boolean(
-    showHeroAmount || showConfirmedGuide || showQrBlock,
-  );
-
-  const orderedPaymentBlocks = ((): ReactNode => {
-    const isDefaultOrder = DEFAULT_CHECKOUT_PAYMENT_BLOCKS.every(
-      (block, index) => display.payment_blocks[index] === block,
-    );
-
-    if (isDefaultOrder) {
-      return (
-        <>
-          {renderPayHeader()}
-          {order && hasPaymentContent && (
-            <CardContent
-              className={cn(
-                "flex min-w-0 flex-col gap-5 md:gap-4",
-                useTwoColumns && "md:px-6 lg:px-8",
-              )}
-            >
-              {renderAmountBlock()}
-              {renderConfirmedGuide()}
-              {showQrBlock && (
-                <div className="flex flex-col items-center gap-3.5">
-                  {renderQrBlock()}
-                  {renderInstructionsBlock()}
-                </div>
-              )}
-            </CardContent>
-          )}
-        </>
-      );
-    }
-
-    return display.payment_blocks.map((block) => {
-      if (block === "header") return <Fragment key={block}>{renderPayHeader()}</Fragment>;
-
-      let content: ReactNode;
-      if (block === "amount") {
-        if (!order || (!showHeroAmount && !showConfirmedGuide)) return null;
-        content = (
-          <>
-            {renderAmountBlock()}
-            {renderConfirmedGuide()}
-          </>
-        );
-      } else if (block === "qr") {
-        content = renderQrBlock();
-      } else if (block === "instructions") {
-        content = renderInstructionsBlock();
-      } else {
-        content = renderInlineActionsBlock();
-      }
-      if (!content) return null;
-      return (
-        <div
-          key={block}
-          className={cn(
-            "px-(--card-spacing)",
-            block === "amount" && "flex min-w-0 flex-col gap-3",
-            block === "qr" && "flex min-w-0 flex-col items-center",
-            useTwoColumns && "md:px-6 lg:px-8",
-          )}
-        >
-          {content}
-        </div>
-      );
-    });
-  })();
-
-  function renderSummaryBlock(block: CheckoutSummaryBlock, hasPriorBlock: boolean): ReactNode {
-    const dividerClass = hasPriorBlock
+  function renderSummaryBlock(block: CheckoutSummaryBlock, index: number): ReactNode {
+    if (!order) return null;
+    const dividerClass = index > 0
       ? "border-t border-border/60 pt-2.5 md:border-border/70 md:pt-3"
       : undefined;
 
     if (block === "notice") {
-      if (!customNotice) return null;
-      const NoticeIcon =
-        display.notice_tone === "warning"
-          ? AlertTriangle
-          : display.notice_tone === "danger"
-            ? ShieldAlert
-            : display.notice_tone === "success"
-              ? Sparkles
-              : Info;
+      const NoticeIcon = NOTICE_ICONS[display.notice_tone];
       return (
         <div
           key="notice"
@@ -1650,13 +1612,12 @@ export function CheckoutApp({
           {...studioTargetProps("notice")}
         >
           <NoticeIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <p className="min-w-0 wrap-anywhere">{customNotice}</p>
+          <p className="min-w-0 wrap-anywhere">{display.notice}</p>
         </div>
       );
     }
 
     if (block === "order_meta") {
-      if (!hasOrderMeta || !order) return null;
       return (
         <dl
           key="order_meta"
@@ -1723,7 +1684,6 @@ export function CheckoutApp({
     }
 
     if (block === "breakdown") {
-      if (!showAdjustmentDetails || !order) return null;
       return (
         <div
           key="breakdown"
@@ -1752,7 +1712,6 @@ export function CheckoutApp({
     }
 
     if (block === "highlights") {
-      if (!hasHighlights) return null;
       return (
         <div
           key="highlights"
@@ -1774,7 +1733,6 @@ export function CheckoutApp({
     }
 
     if (block === "trust_badges") {
-      if (!hasTrustBadges) return null;
       return (
         <ul
           key="trust_badges"
@@ -1793,7 +1751,6 @@ export function CheckoutApp({
     }
 
     if (block === "faq") {
-      if (!hasFaq) return null;
       return (
         <div
           key="faq"
@@ -1820,12 +1777,6 @@ export function CheckoutApp({
     }
 
     return null;
-  }
-
-  const renderedSummaryBlocks: ReactNode[] = [];
-  for (const block of display.summary_blocks) {
-    const node = renderSummaryBlock(block, renderedSummaryBlocks.length > 0);
-    if (node) renderedSummaryBlocks.push(node);
   }
 
   const hasFooterRow = Boolean(helpUrl || supportQrUrl || display.footer_text);
@@ -2075,7 +2026,7 @@ export function CheckoutApp({
                     useTwoColumns && "md:gap-4",
                   )}
                 >
-                  {renderedSummaryBlocks}
+                  {summaryBlocks.map(renderSummaryBlock)}
                   {hasRefundAlert && (
                     <Alert className="checkout-refund-alert">
                       <AlertCircle aria-hidden="true" />
