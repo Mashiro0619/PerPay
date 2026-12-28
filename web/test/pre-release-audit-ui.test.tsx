@@ -23,6 +23,7 @@ import { NotificationDetailView } from "../src/features/notifications/notificati
 import { OrderDetailView } from "../src/features/orders/order-detail-view";
 import { SiteIntegrationPanel } from "../src/features/sites/site-integration-panel";
 import { AccountDetailPage } from "../src/pages/account-detail-page";
+import { AccountsPage } from "../src/pages/accounts-page";
 import { NotificationsPage } from "../src/pages/notifications-page";
 import { OrdersPage } from "../src/pages/orders-page";
 import { SettingsPage } from "../src/pages/settings-page";
@@ -937,6 +938,43 @@ describe("pre-release audit UI regressions", () => {
     } finally {
       mockWorkspaceState.settings = originalSettings;
     }
+  });
+
+  it("keeps account conflict feedback and late navigation local to the creation form", async () => {
+    const user = userEvent.setup();
+    const pending = delayedRead<ReturnType<typeof apiOk<AlipayAccount>>>();
+    const create = vi.spyOn(api, "createAlipayAccount")
+      .mockRejectedValueOnce(new ApiError(new Response(null, { status: 409 }), {
+        error: { code: "alipay_account_app_conflict", message: "AppID 已被占用" },
+      }))
+      .mockImplementation(pending.read);
+    renderInRouter(
+      <Routes>
+        <Route path="/accounts" element={<><Link to="/other">离开</Link><AccountsPage /></>} />
+        <Route path="/other" element={<input aria-label="其他草稿" />} />
+        <Route path="*" element={<div>账号详情</div>} />
+      </Routes>,
+      { initialEntries: ["/accounts"] },
+    );
+    const leave = screen.getByText("离开");
+    await user.click(screen.getByRole("button", { name: "添加收款账号" }));
+    const submit = screen.getByRole("button", { name: "创建并配置" });
+    const name = screen.getByLabelText("账号备注名称 *");
+    const appId = screen.getByLabelText("开放平台 AppID（可选）");
+    await user.type(name, "收款号");
+    await user.type(appId, "2021009988776655");
+    await user.click(submit);
+    expect(appId).toHaveAttribute("aria-invalid", "true");
+    expect(name).not.toHaveAttribute("aria-invalid", "true");
+
+    await user.click(submit);
+    expect(submit).toBeDisabled();
+    expect(create.mock.calls[1]![0].body.operation_id).toBe(create.mock.calls[0]![0].body.operation_id);
+    act(() => leave.click());
+    await user.type(await screen.findByLabelText("其他草稿"), "未保存");
+    await act(async () => pending.resolve(apiOk(alipayAccount)));
+    expect(appQueryClient.getQueryState(["alipay-accounts"])?.isInvalidated).toBe(true);
+    expect(screen.getByLabelText("其他草稿")).toHaveValue("未保存");
   });
 
   it("syncs untouched AccountDetailPage on background refetch without showing a spurious DirtyBar", async () => {
