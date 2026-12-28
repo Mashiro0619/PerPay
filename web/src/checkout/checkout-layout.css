@@ -370,9 +370,6 @@
 @media (min-width: 768px) {
   .checkout-brand {
     gap: 0.625rem;
-    background-color: transparent;
-    box-shadow: none;
-    padding: 0;
   }
 
   .checkout-brand-mark {
@@ -380,9 +377,6 @@
     background-color: color-mix(in oklab, var(--muted) 90%, var(--foreground) 5%);
     border-color: color-mix(in oklab, var(--foreground) 10%, transparent);
     box-shadow: none;
-  }
-  .checkout-brand-mark[data-logo-shape="circle"] {
-    border-radius: 9999px;
   }
 
   .checkout-theme-control button:not([aria-expanded="true"]) {
@@ -392,7 +386,6 @@
   }
   .checkout-theme-control button[aria-expanded="true"] {
     border-color: color-mix(in oklab, var(--border) 90%, transparent);
-    background-color: var(--accent);
   }
 }
 @media (hover: hover) {
@@ -1483,7 +1476,7 @@ button[data-payable-amount][data-checkout-money-digits] {
   }
   [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-summary],
   [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-terminal-note] {
-    grid-column: 1;
+    grid-column: var(--_summary-column, 1);
   }
   [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-terminal-note] {
     grid-row: 4;
@@ -1491,7 +1484,7 @@ button[data-payable-amount][data-checkout-money-digits] {
   }
   [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-payment],
   [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-layout] > [data-checkout-actions] {
-    grid-column: 3;
+    grid-column: var(--_payment-column, 3);
   }
   [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-payment] {
     grid-row: 2;
@@ -1505,13 +1498,9 @@ button[data-payable-amount][data-checkout-money-digits] {
     grid-row: 3;
     align-self: start;
   }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"])[data-split-reverse="true"] [data-checkout-summary],
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"])[data-split-reverse="true"] [data-checkout-terminal-note] {
-    grid-column: 3;
-  }
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"])[data-split-reverse="true"] [data-checkout-payment],
-  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"])[data-split-reverse="true"] [data-checkout-layout] > [data-checkout-actions] {
-    grid-column: 1;
+  [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"])[data-split-reverse="true"] {
+    --_summary-column: 3;
+    --_payment-column: 1;
   }
   [data-checkout-page]:is([data-split-active="true"], [data-showcase-active="true"]) [data-checkout-help] {
     position: absolute;
@@ -1547,14 +1536,11 @@ button[data-payable-amount][data-checkout-money-digits] {
       var(--checkout-split-b) 100%
     );
     background-color: var(--checkout-split-b);
-    background-image:
-      linear-gradient(
-        to right,
-        transparent calc(50% - 24px),
-        oklch(0 0 0 / 3.2%) 50%,
-        transparent 50%
-      ),
-      var(--checkout-split-base);
+    --_split-spine:
+      transparent calc(50% - 24px),
+      oklch(0 0 0 / 3.2%) 50%,
+      transparent 50%;
+    background-image: linear-gradient(to right, var(--_split-spine)), var(--checkout-split-base);
   }
   .dark [data-checkout-page][data-split-active="true"] {
     background-image:
@@ -1569,14 +1555,7 @@ button[data-payable-amount][data-checkout-money-digits] {
   [data-checkout-page][data-split-active="true"][data-split-reverse="true"] {
     --checkout-split-a: var(--checkout-split-right);
     --checkout-split-b: var(--checkout-split-left);
-    background-image:
-      linear-gradient(
-        to left,
-        transparent calc(50% - 24px),
-        oklch(0 0 0 / 3.2%) 50%,
-        transparent 50%
-      ),
-      var(--checkout-split-base);
+    background-image: linear-gradient(to left, var(--_split-spine)), var(--checkout-split-base);
   }
   [data-checkout-page][data-split-active="true"][data-surface-style="tinted"] {
     background-image:
@@ -1788,7 +1767,7 @@ button[data-payable-amount][data-checkout-money-digits] {
 
   /* Layout B & Banner: Focused two-column card with integrated topbar or top brand banner. */
   [data-checkout-page]:is([data-desktop-layout="card"], [data-desktop-layout="banner"])[data-has-two-columns="true"] {
-    --checkout-card-width: 48rem;
+    --checkout-card-width: var(--_two-column-width, 48rem);
   }
   [data-checkout-page]:is([data-desktop-layout="card"], [data-desktop-layout="banner"])[data-has-two-columns="true"][data-narrow-two-column="true"][data-card-width="standard"] {
     --checkout-card-width: 46rem;
@@ -2087,7 +2066,7 @@ button[data-payable-amount][data-checkout-money-digits] {
 
   /* LAYOUT F: Developer Terminal — 1px Technical Bento Console */
   [data-checkout-page][data-desktop-layout="terminal"][data-has-two-columns="true"] {
-    --checkout-card-width: 52rem;
+    --checkout-card-width: var(--_two-column-width, 52rem);
   }
   [data-checkout-page][data-desktop-layout="terminal"] > header {
     padding: 0 0 0.5rem;
@@ -2195,10 +2174,10 @@ button[data-payable-amount][data-checkout-money-digits] {
 
   /* ── Custom Token Modifiers (Width, Density, Amount Emphasis) ────────────── */
   [data-checkout-page][data-card-width="narrow"][data-has-two-columns="true"] {
-    --checkout-card-width: 44rem;
+    --checkout-card-width: var(--_two-column-narrow, 44rem);
   }
   [data-checkout-page][data-card-width="wide"][data-has-two-columns="true"] {
-    --checkout-card-width: 60rem;
+    --checkout-card-width: var(--_two-column-wide, 60rem);
   }
   [data-checkout-page][data-desktop-layout="cashier"][data-card-width="narrow"] {
     --checkout-card-width: 32rem;
@@ -2329,6 +2308,9 @@ button[data-payable-amount][data-checkout-money-digits] {
     --checkout-money-size: 3.125rem;
   }
   [data-checkout-page] {
+    --_two-column-width: 52rem;
+    --_two-column-narrow: 46rem;
+    --_two-column-wide: 62rem;
     --checkout-qr-md: 224px;
     --checkout-qr-sm: 184px;
     --checkout-qr-lg: 268px;
@@ -2347,15 +2329,6 @@ button[data-payable-amount][data-checkout-money-digits] {
   [data-checkout-page][data-split-active="true"] [data-checkout-help] {
     bottom: 1.5rem;
   }
-  [data-checkout-page]:is([data-desktop-layout="card"], [data-desktop-layout="banner"], [data-desktop-layout="terminal"])[data-has-two-columns="true"] {
-    --checkout-card-width: 52rem;
-  }
-  [data-checkout-page][data-card-width="narrow"][data-has-two-columns="true"] {
-    --checkout-card-width: 46rem;
-  }
-  [data-checkout-page][data-card-width="wide"][data-has-two-columns="true"] {
-    --checkout-card-width: 62rem;
-  }
   [data-checkout-page]:is([data-desktop-layout="card"], [data-desktop-layout="banner"])[data-has-two-columns="true"][data-narrow-two-column="true"][data-card-width="standard"] {
     --checkout-card-width: 48rem;
   }
@@ -2363,6 +2336,9 @@ button[data-payable-amount][data-checkout-money-digits] {
 
 @media (min-width: 1280px) {
   [data-checkout-page] {
+    --_two-column-width: 50rem;
+    --_two-column-narrow: 48rem;
+    --_two-column-wide: 64rem;
     --checkout-qr-md: 256px;
     --checkout-qr-sm: 204px;
     --checkout-qr-lg: 292px;
@@ -2374,15 +2350,6 @@ button[data-payable-amount][data-checkout-money-digits] {
   }
   [data-checkout-page][data-desktop-layout="cashier"] {
     --checkout-qr-md: 196px;
-  }
-  [data-checkout-page]:is([data-desktop-layout="card"], [data-desktop-layout="banner"], [data-desktop-layout="terminal"])[data-has-two-columns="true"] {
-    --checkout-card-width: 50rem;
-  }
-  [data-checkout-page][data-card-width="narrow"][data-has-two-columns="true"] {
-    --checkout-card-width: 48rem;
-  }
-  [data-checkout-page][data-card-width="wide"][data-has-two-columns="true"] {
-    --checkout-card-width: 64rem;
   }
 }
 
