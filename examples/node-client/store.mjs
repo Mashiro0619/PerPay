@@ -36,7 +36,38 @@ function samePayment(current, snapshot) {
     (current.version === snapshot.version || Boolean(snapshot.confirmed_by_operation_id));
 }
 
+const orderRows = `
+  SELECT o.*, r.order_id AS review_id, r.order_version AS review_version,
+    r.resume_state, r.known_snapshot_json, j.state AS job_state
+  FROM orders o
+  LEFT JOIN payment_reviews r USING (merchant_order_no)
+  LEFT JOIN fulfillment_jobs j USING (merchant_order_no)`;
+
+function readOrder(row) {
+  if (!row) return null;
+  const snapshot = row.snapshot_json ? JSON.parse(row.snapshot_json) : null;
+  const fulfilledDispute = row.job_state === 'DONE' && snapshot?.payment_status === 'DISPUTED';
+  // A recovery hold outlives failed lookups even if they overwrite the last error.
+  let warning;
+  if (fulfilledDispute) warning = fulfilledDisputeWarning;
+  else if (row.review_version !== null) warning = reviewWarning;
+  else if (row.job_state === 'HELD' && snapshot?.payment_status === 'CONFIRMED' && snapshot.refund_status === 'NONE') {
+    warning = recoveryWarning;
+  }
+  return {
+    ...row,
+    snapshot,
+    request: JSON.parse(row.request_json),
+    fulfilledDispute,
+    needsReview: Boolean(warning) || row.job_state === 'VERIFYING',
+    last_error: warning ?? row.last_error,
+  };
+}
+
 export class DemoStore {
+  #byNumber;
+  #recent;
+
   constructor(filename, origin, siteId, protocol = 'native') {
     if (!['native', 'epay_v1', 'epay_v2'].includes(protocol)) throw new Error('支付协议无效。');
     if (protocol === 'native') siteId = validateSiteId(siteId);
@@ -101,30 +132,19 @@ export class DemoStore {
     }
   }
   get(no) {
-    const row = this.db.prepare(`SELECT o.*, r.order_id AS review_id, r.order_version AS review_version,
-        r.resume_state, r.known_snapshot_json, j.state AS job_state
-      FROM orders o LEFT JOIN payment_reviews r USING (merchant_order_no)
-      LEFT JOIN fulfillment_jobs j USING (merchant_order_no) WHERE o.merchant_order_no = ?`).get(no);
-    if (!row) return null;
-    const snapshot = row.snapshot_json ? JSON.parse(row.snapshot_json) : null;
-    const fulfilledDispute = row.job_state === 'DONE' && snapshot?.payment_status === 'DISPUTED';
-    // A saved confirmation can outlive the server backup. Its job remains
-    // on hold even if a later failed lookup overwrites the last error.
-    const recoveryHold = row.job_state === 'HELD' && snapshot?.payment_status === 'CONFIRMED' && snapshot.refund_status === 'NONE';
-    let lastError = row.last_error;
-    if (fulfilledDispute) lastError = fulfilledDisputeWarning;
-    else if (row.review_version !== null) lastError = reviewWarning;
-    else if (recoveryHold) lastError = recoveryWarning;
-    return { ...row, snapshot, request: JSON.parse(row.request_json), fulfilledDispute,
-      needsReview: fulfilledDispute || row.review_version !== null || row.job_state === 'VERIFYING' || recoveryHold,
-      last_error: lastError };
+    this.#byNumber ??= this.db.prepare(`${orderRows} WHERE o.merchant_order_no = ?`);
+    return readOrder(this.#byNumber.get(no));
   }
   prepare(payload) {
     return this.transaction(() => {
       const existing = this.get(payload.merchant_order_no);
       const serialized = JSON.stringify(payload);
-      if (existing && existing.request_json !== serialized) throw new DemoError(409, '同一业务单号的参数已固定。重试请用原订单；修改金额或商品时新建业务单号。');
-      if (!existing) this.db.prepare('INSERT INTO orders (merchant_order_no, request_json, created_at, updated_at) VALUES (?, ?, ?, ?)').run(payload.merchant_order_no, serialized, Date.now(), Date.now());
+      if (existing) {
+        if (existing.request_json !== serialized) throw new DemoError(409, '同一业务单号的参数已固定。重试请用原订单；修改金额或商品时新建业务单号。');
+        return existing;
+      }
+      this.db.prepare('INSERT INTO orders (merchant_order_no, request_json, created_at, updated_at) VALUES (?, ?, ?, ?)')
+        .run(payload.merchant_order_no, serialized, Date.now(), Date.now());
       return this.get(payload.merchant_order_no);
     });
   }
@@ -390,9 +410,25 @@ export class DemoStore {
     return disposition;
   }
   list() {
-    return this.db.prepare('SELECT merchant_order_no FROM orders ORDER BY created_at DESC LIMIT 30').all().map(({ merchant_order_no }) => {
-      const row = this.get(merchant_order_no);
-      return { merchant_order_no, product_name: row.request.product_name, amount_cents: row.request.amount_cents, note: row.request.note ?? '', notifications: Boolean(row.request.notify_url), snapshot: row.snapshot, needs_review: row.needsReview, fulfilled_dispute: row.fulfilledDispute, last_error: row.last_error, updated_at: row.updated_at };
+    // Limit first so older orders do not need review or job lookups.
+    this.#recent ??= this.db.prepare(`${orderRows}
+      JOIN (SELECT merchant_order_no FROM orders ORDER BY created_at DESC LIMIT 30)
+        USING (merchant_order_no)
+      ORDER BY o.created_at DESC`);
+    return this.#recent.all().map(item => {
+      const row = readOrder(item);
+      return {
+        merchant_order_no: row.merchant_order_no,
+        product_name: row.request.product_name,
+        amount_cents: row.request.amount_cents,
+        note: row.request.note ?? '',
+        notifications: Boolean(row.request.notify_url),
+        snapshot: row.snapshot,
+        needs_review: row.needsReview,
+        fulfilled_dispute: row.fulfilledDispute,
+        last_error: row.last_error,
+        updated_at: row.updated_at,
+      };
     });
   }
   events() {

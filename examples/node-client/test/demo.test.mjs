@@ -140,6 +140,24 @@ describe('standalone PerPay caller demo', () => {
     try { store.prepare(payload()); assert.deepEqual(store.prepare(payload()).request, payload()); assert.throws(() => store.prepare({ ...payload(), amount_cents: 99 })); assert.equal(store.list().length, 1); }
     finally { store.close(); }
   });
+  it('keeps the latest 30 orders in creation order when old orders change', t => {
+    const store = new DemoStore(':memory:', origin, config.clientId);
+    t.after(() => store.close());
+    let tick = Date.now();
+    t.mock.method(Date, 'now', () => ++tick);
+    const numbers = Array.from({ length: 32 }, (_, i) => 'DEMO-' + i);
+    for (const merchant_order_no of numbers) {
+      store.prepare(orderPayload({ ...input, merchant_order_no }, config));
+    }
+    store.failure(numbers[0], '需要重新查单');
+    store.apply({ ...snapshot(2, 'CONFIRMED'), merchant_order_no: numbers[2] }, 'api');
+    const rows = store.list();
+    assert.deepEqual(rows.map(row => row.merchant_order_no), numbers.slice(2).reverse());
+    assert.deepEqual(rows.at(-1).snapshot, store.get(numbers[2]).snapshot);
+    assert.equal(rows.at(-1).needs_review, false);
+    assert.equal(rows[0].snapshot, null);
+  });
+
   it('accepts signed raw bytes but rejects tampering, stale seconds and header/body ID mismatch', () => {
     const signed = webhook(); assert.equal(verifyWebhook(signed.headers, signed.bytes, secret, config.siteId).event.event_id, signed.event.event_id);
     assert.throws(() => verifyWebhook(signed.headers, Buffer.concat([signed.bytes, Buffer.from(' ')]), secret, config.siteId));
