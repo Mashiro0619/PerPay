@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { DetailLink } from "@/components/detail-navigation";
 import { ChevronRightIcon } from "lucide-react";
@@ -22,6 +23,7 @@ import {
 } from "@/lib/labels";
 import { formatAuditClient } from "@/lib/session-device";
 import {
+  type AuditEventDetail,
   type AuditJsonValue,
   type AuditSource,
 } from "../../../../src/shared/audit";
@@ -29,17 +31,13 @@ import {
 const TECH_DETAIL_KEY_RE =
   /(?:hash|fingerprint|sequence|token_id|request_id|nonce|signature|cursor|key_id|raw_page_id|raw_event_id|operation_id)$/i;
 
-function formatAuditValue(v: AuditJsonValue | undefined, field?: string): {
-  text: string;
-  multiline: boolean;
-} {
+function formatAuditValue(v: AuditJsonValue | undefined, field: string) {
   if (v === undefined || v === null) return { text: "—", multiline: false };
   if (typeof v === "boolean") return { text: v ? "是" : "否", multiline: false };
   if (typeof v === "number") {
-    const leaf = field?.split(".").at(-1) ?? "";
-    if (leaf.endsWith("_cents")) return { text: money(v), multiline: false };
-    if (leaf.endsWith("_seconds") && v >= 0) return { text: durationLabel(v), multiline: false };
-    if ((leaf.endsWith("_milliseconds") || leaf.endsWith("_ms")) && v >= 0) {
+    if (field.endsWith("_cents")) return { text: money(v), multiline: false };
+    if (field.endsWith("_seconds") && v >= 0) return { text: durationLabel(v), multiline: false };
+    if ((field.endsWith("_milliseconds") || field.endsWith("_ms")) && v >= 0) {
       return { text: `${v} ms`, multiline: false };
     }
     return { text: String(v), multiline: false };
@@ -53,6 +51,169 @@ function formatAuditValue(v: AuditJsonValue | undefined, field?: string): {
   } catch {
     return { text: String(v), multiline: false };
   }
+}
+
+function valueProps(field: string, label: string, value: AuditJsonValue | undefined) {
+  const { text, multiline } = formatAuditValue(value, field);
+  return { value: text, multiline, wrap: !multiline, mono: typeof value === "object" || label === field };
+}
+
+function diffLine(field: string, value: AuditJsonValue | undefined, side: "before" | "after") {
+  const { text, multiline } = formatAuditValue(value, field);
+  const before = side === "before";
+  return (
+    <div
+      className={cn(
+        "flex items-start gap-2.5 px-3.5 py-2",
+        before ? "bg-danger/15 text-muted-foreground" : "bg-success/15 text-foreground",
+      )}
+    >
+      <span
+        aria-label={before ? "变更前" : "变更后"}
+        className={cn(
+          "mt-0.5 shrink-0 text-[11px] font-semibold select-none",
+          before ? "text-danger-foreground" : "text-success-foreground",
+        )}
+      >
+        {before ? "−" : "+"}
+      </span>
+      <span className={cn("min-w-0 flex-1 wrap-anywhere", multiline && "whitespace-pre-wrap")}>
+        {text}
+      </span>
+    </div>
+  );
+}
+
+function nameText(value: AuditJsonValue | undefined) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+const redactionBadge = <Badge variant="outline" className="h-5 text-[11px]">已脱敏</Badge>;
+
+function describeChanges(ev: AuditEventDetail) {
+  const created = /(?:^|[._])(?:created|initialized)$/.test(ev.action);
+  const addedOnly = created && ev.changes.every((ch) =>
+    ch.kind === "redacted_change" ? !ch.configured_before : ch.before == null,
+  );
+  const fieldKeys = new Map<string, string>();
+  let name = nameText(ev.details?.account_name) || nameText(ev.details?.name);
+
+  const rows = ev.changes.map((ch, index) => {
+    const { field } = ch;
+    const label = auditFieldLabel(field);
+    const key = `${field}-${index}`;
+    if (label !== field) fieldKeys.set(field, `${label}：${field}`);
+    if (!name && field === "name" && ch.kind === "value") name = nameText(ch.after);
+
+    const redacted = ch.kind === "redacted_change";
+    const configured = ch.configured_after ? "已配置" : "未配置";
+    if (addedOnly) {
+      const props = redacted
+        ? {
+            value: (
+              <span className="inline-flex items-center gap-1.5">
+                {redactionBadge}
+                <span>{configured}</span>
+              </span>
+            ),
+          }
+        : valueProps(field, label, ch.after);
+      return (
+        <MetaRow
+          key={key}
+          label={label}
+          labelClassName={
+            label === field ? "max-w-[48%] shrink font-mono text-[12px] wrap-anywhere" : undefined
+          }
+          {...props}
+        />
+      );
+    }
+
+    const heading = (
+      <span
+        title={field}
+        className={cn(
+          !redacted && "truncate",
+          "text-xs text-foreground",
+          label === field ? "font-mono" : "font-medium",
+        )}
+      >
+        {label}
+      </span>
+    );
+    if (redacted) {
+      return (
+        <div
+          key={key}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3.5 py-2.5"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            {heading}
+            {redactionBadge}
+          </div>
+          <span className="text-xs text-muted-foreground">
+            {ch.configured_before ? "已配置" : "未配置"} →{" "}
+            <span className="font-medium text-foreground">{configured}</span>
+          </span>
+        </div>
+      );
+    }
+    return (
+      <div key={key} className="overflow-hidden rounded-lg border bg-card">
+        <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/40 px-3.5 py-1.5">
+          {heading}
+        </div>
+        <div className="flex flex-col divide-y divide-border/60 font-mono text-xs">
+          {(!created || ch.before != null) && diffLine(field, ch.before, "before")}
+          {diffLine(field, ch.after, "after")}
+        </div>
+      </div>
+    );
+  });
+
+  return {
+    name,
+    keys: [...fieldKeys.values()].join("\n"),
+    content: (
+      <div className={addedOnly ? "rounded-lg border bg-card px-4 py-3" : "flex flex-col gap-2.5"}>
+        {rows}
+      </div>
+    ),
+  };
+}
+
+function describeDetails(details: AuditEventDetail["details"]) {
+  const readable = [];
+  const technical = [];
+  for (const [field, value] of Object.entries(details ?? {})) {
+    const label = auditFieldLabel(field);
+    if (TECH_DETAIL_KEY_RE.test(field)) {
+      technical.push(
+        <MetaRow
+          key={field}
+          label={label}
+          labelClassName={label === field ? "max-w-[48%] shrink font-mono text-xs wrap-anywhere" : undefined}
+          value={
+            typeof value === "string" && value.length > 8
+              ? <CopyText subtle value={value} label={label} truncate />
+              : formatAuditValue(value, field).text
+          }
+          mono
+        />,
+      );
+    } else {
+      readable.push(
+        <MetaRow
+          key={field}
+          label={label}
+          labelClassName={label === field ? "max-w-[44%] shrink font-mono text-[12px] break-all" : undefined}
+          {...valueProps(field, label, value)}
+        />,
+      );
+    }
+  }
+  return { readable, technical };
 }
 
 function subjectEntityPath(subjectType: string | null, subjectId: string | null): string | null {
@@ -81,7 +242,30 @@ function subjectEntityPath(subjectType: string | null, subjectId: string | null)
   }
 }
 
-export function AuditDetailView({
+function auditIdentity(label: string | null, id: string | null, idLabel: string, to?: string | null) {
+  return (
+    <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+      <span>{label}</span>
+      {id && (
+        <>
+          <span aria-hidden="true" className="text-muted-foreground">·</span>
+          <CopyText subtle value={id} label={idLabel} truncate />
+        </>
+      )}
+      {to && (
+        <DetailLink
+          to={to}
+          aria-label={`查看${label}`}
+          className="inline-flex items-center text-muted-foreground hover:text-foreground"
+        >
+          <ChevronRightIcon className="size-3.5" aria-hidden="true" />
+        </DetailLink>
+      )}
+    </span>
+  );
+}
+
+export const AuditDetailView = memo(function AuditDetailView({
   source,
   eventId,
   mode = "page",
@@ -110,61 +294,29 @@ export function AuditDetailView({
   const actorLabel = ACTOR_TYPE_LABEL[ev.actor_type] ?? ev.actor_type;
   const subjectTypeLabel = ev.subject_type ? auditSubjectTypeLabel(ev.subject_type) : null;
   const isSiteSubject = ev.subject_type === "site" || ev.subject_type === "website";
-  const changedName = ev.changes.find(
-    (ch) =>
-      ch.kind === "value" &&
-      ch.field === "name" &&
-      typeof ch.after === "string" &&
-      ch.after.trim().length > 0,
-  );
-  const detailAccountName =
-    typeof ev.details?.account_name === "string" ? ev.details.account_name.trim() : "";
-  const detailName = typeof ev.details?.name === "string" ? ev.details.name.trim() : "";
-  const changedAfterName =
-    changedName && typeof changedName.after === "string" ? changedName.after.trim() : "";
-  const detailTargetName = detailAccountName || detailName || changedAfterName || null;
-  const subjectSummary = isSiteSubject
-    ? (ev.site_name ?? detailTargetName ?? (ev.subject_id ? shortId(ev.subject_id) : null))
-    : (detailTargetName ?? (ev.subject_id ? shortId(ev.subject_id) : null));
-  const targetText = subjectTypeLabel
-    ? subjectSummary
-      ? `${subjectTypeLabel} · ${subjectSummary}`
-      : subjectTypeLabel
-    : null;
-  const isCreateAction = /(?:^|[._])(?:created|initialized)$/.test(ev.action);
-  const isAddedOnly =
-    isCreateAction &&
-    ev.changes.length > 0 &&
-    ev.changes.every((ch) =>
-      ch.kind === "redacted_change"
-        ? !ch.configured_before
-        : ch.before === undefined || ch.before === null,
-    );
-  const internalChangeFields = ev.changes
-    .map((ch) => ({ field: ch.field, label: auditFieldLabel(ch.field) }))
-    .filter(
-      (item, idx, arr) =>
-        item.label !== item.field && arr.findIndex((other) => other.field === item.field) === idx,
-    );
+  const changes = describeChanges(ev);
+  const fallbackName = changes.name || (ev.subject_id ? shortId(ev.subject_id) : null);
+  const subjectSummary = isSiteSubject ? ev.site_name ?? fallbackName : fallbackName;
+  const targetText = subjectTypeLabel && subjectSummary
+    ? `${subjectTypeLabel} · ${subjectSummary}`
+    : subjectTypeLabel;
   const clientLabel = formatAuditClient(ev.user_agent);
   const hasRawUserAgent = Boolean(ev.user_agent && clientLabel && ev.user_agent !== clientLabel);
-  const allDetails = Object.entries(ev.details ?? {});
-  const readableDetails = allDetails.filter(([k]) => !TECH_DETAIL_KEY_RE.test(k));
-  const techDetails = allDetails.filter(([k]) => TECH_DETAIL_KEY_RE.test(k));
+  const { readable, technical } = describeDetails(ev.details);
   const hasIntegrityInfo = Boolean(
     hasRawAction ||
-      internalChangeFields.length > 0 ||
+      changes.keys ||
       ev.request_id ||
       ev.context_fingerprint ||
       hasRawUserAgent ||
-      techDetails.length > 0,
+      technical.length,
   );
   const subjectHref = subjectEntityPath(ev.subject_type, ev.subject_id);
   const sourceBadgeLabel = AUDIT_SOURCE_LABEL[ev.source_type] ?? (ev.source === "core" ? "核心审计" : null);
-  const aggregateWindow =
+  const eventTime =
     ev.is_aggregate && ev.first_occurred_at !== ev.last_occurred_at
       ? `${preciseDateTime(ev.first_occurred_at)} – ${preciseDateTime(ev.last_occurred_at)}`
-      : null;
+      : mode === "page" ? preciseDateTime(ev.occurred_at) : null;
 
   const headerSummary = (
     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
@@ -224,35 +376,21 @@ export function AuditDetailView({
           </div>
           <RawJsonAction key={`${source}:${eventId}`} size="icon-xs" title="审计事件原始数据" value={ev} />
         </div>
-        {mode === "page" ? (
-          <>
-            <h1 className="text-xl leading-snug font-semibold tracking-tight text-foreground md:text-2xl">
-              {actionLabel}
-            </h1>
-            {headerSummary}
-            <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
-              <span>{aggregateWindow ?? preciseDateTime(ev.occurred_at)}</span>
-              {ev.duration_ms !== null && (
-                <span>
-                  {ev.is_aggregate ? "累计耗时" : "耗时"} {ev.duration_ms} ms
-                </span>
-              )}
-            </p>
-          </>
-        ) : (
-          <>
-            {headerSummary}
-            {(aggregateWindow || ev.duration_ms !== null) && (
-              <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
-                {aggregateWindow && <span>{aggregateWindow}</span>}
-                {ev.duration_ms !== null && (
-                  <span>
-                    {ev.is_aggregate ? "累计耗时" : "耗时"} {ev.duration_ms} ms
-                  </span>
-                )}
-              </p>
+        {mode === "page" && (
+          <h1 className="text-xl leading-snug font-semibold tracking-tight text-foreground md:text-2xl">
+            {actionLabel}
+          </h1>
+        )}
+        {headerSummary}
+        {(eventTime || ev.duration_ms !== null) && (
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
+            {eventTime && <span>{eventTime}</span>}
+            {ev.duration_ms !== null && (
+              <span>
+                {ev.is_aggregate ? "累计耗时" : "耗时"} {ev.duration_ms} ms
+              </span>
             )}
-          </>
+          </p>
         )}
       </div>
 
@@ -260,163 +398,13 @@ export function AuditDetailView({
         <SectionBlock
           title={<span className="tabular-nums">字段变更（{ev.changes.length}）</span>}
         >
-          {isAddedOnly ? (
-            <div className="rounded-lg border bg-card px-4 py-3">
-              {ev.changes.map((ch, idx) => {
-                const fieldLabel = auditFieldLabel(ch.field);
-                if (ch.kind === "redacted_change") {
-                  return (
-                    <MetaRow
-                      key={`${ch.field}-${idx}`}
-                      label={fieldLabel}
-                      labelClassName={
-                        fieldLabel === ch.field
-                          ? "max-w-[48%] shrink font-mono text-[12px] wrap-anywhere"
-                          : undefined
-                      }
-                      value={
-                        <span className="inline-flex items-center gap-1.5">
-                          <Badge variant="outline" className="h-5 text-[11px]">
-                            已脱敏
-                          </Badge>
-                          <span>{ch.configured_after ? "已配置" : "未配置"}</span>
-                        </span>
-                      }
-                    />
-                  );
-                }
-                const after = formatAuditValue(ch.after, ch.field);
-                return (
-                  <MetaRow
-                    key={`${ch.field}-${idx}`}
-                    label={fieldLabel}
-                    labelClassName={
-                      fieldLabel === ch.field
-                        ? "max-w-[48%] shrink font-mono text-[12px] wrap-anywhere"
-                        : undefined
-                    }
-                    value={after.text}
-                    mono={typeof ch.after === "object" || fieldLabel === ch.field}
-                    wrap={!after.multiline}
-                    multiline={after.multiline}
-                  />
-                );
-              })}
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2.5">
-              {ev.changes.map((ch, idx) => {
-                const fieldLabel = auditFieldLabel(ch.field);
-                if (ch.kind === "redacted_change") {
-                  return (
-                    <div
-                      key={`${ch.field}-${idx}`}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3.5 py-2.5"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          title={ch.field}
-                          className={cn(
-                            "text-xs text-foreground",
-                            fieldLabel === ch.field ? "font-mono" : "font-medium",
-                          )}
-                        >
-                          {fieldLabel}
-                        </span>
-                        <Badge variant="outline" className="h-5 text-[11px]">
-                          已脱敏
-                        </Badge>
-                      </div>
-                      <span className="text-xs text-muted-foreground">
-                        {ch.configured_before ? "已配置" : "未配置"} →{" "}
-                        <span className="font-medium text-foreground">
-                          {ch.configured_after ? "已配置" : "未配置"}
-                        </span>
-                      </span>
-                    </div>
-                  );
-                }
-                const showBefore = !(isCreateAction && (ch.before === undefined || ch.before === null));
-                const before = formatAuditValue(ch.before, ch.field);
-                const after = formatAuditValue(ch.after, ch.field);
-                return (
-                  <div
-                    key={`${ch.field}-${idx}`}
-                    className="overflow-hidden rounded-lg border bg-card"
-                  >
-                    <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/40 px-3.5 py-1.5">
-                      <span
-                        title={ch.field}
-                        className={cn(
-                          "truncate text-xs text-foreground",
-                          fieldLabel === ch.field ? "font-mono" : "font-medium",
-                        )}
-                      >
-                        {fieldLabel}
-                      </span>
-                    </div>
-                    <div className="flex flex-col divide-y divide-border/60 font-mono text-xs">
-                      {showBefore && (
-                        <div className="flex items-start gap-2.5 bg-danger/15 px-3.5 py-2 text-muted-foreground">
-                          <span
-                            aria-label="变更前"
-                            className="mt-0.5 shrink-0 text-[11px] font-semibold text-danger-foreground select-none"
-                          >
-                            −
-                          </span>
-                          <span
-                            className={cn(
-                              "min-w-0 flex-1 wrap-anywhere",
-                              before.multiline && "whitespace-pre-wrap",
-                            )}
-                          >
-                            {before.text}
-                          </span>
-                        </div>
-                      )}
-                      <div className="flex items-start gap-2.5 bg-success/15 px-3.5 py-2 text-foreground">
-                        <span
-                          aria-label="变更后"
-                          className="mt-0.5 shrink-0 text-[11px] font-semibold text-success-foreground select-none"
-                        >
-                          +
-                        </span>
-                        <span
-                          className={cn(
-                            "min-w-0 flex-1 wrap-anywhere",
-                            after.multiline && "whitespace-pre-wrap",
-                          )}
-                        >
-                          {after.text}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          {changes.content}
         </SectionBlock>
       )}
 
       <SectionBlock title="操作详情">
         <div className="rounded-lg border bg-card px-4 py-3">
-          <MetaRow
-            label="操作主体"
-            value={
-              <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                <span>{ACTOR_TYPE_LABEL[ev.actor_type] ?? ev.actor_type}</span>
-                {ev.actor_id && (
-                  <>
-                    <span aria-hidden="true" className="text-muted-foreground">
-                      ·
-                    </span>
-                    <CopyText subtle value={ev.actor_id} label="操作者标识" truncate />
-                  </>
-                )}
-              </span>
-            }
-          />
+          <MetaRow label="操作主体" value={auditIdentity(actorLabel, ev.actor_id, "操作者标识")} />
           {ev.site_id && (
             <MetaRow
               label="所属网站"
@@ -433,28 +421,7 @@ export function AuditDetailView({
           {ev.subject_type && (
             <MetaRow
               label="目标对象"
-              value={
-                <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                  <span>{auditSubjectTypeLabel(ev.subject_type)}</span>
-                  {ev.subject_id && (
-                    <>
-                      <span aria-hidden="true" className="text-muted-foreground">
-                        ·
-                      </span>
-                      <CopyText subtle value={ev.subject_id} label="对象 ID" truncate />
-                    </>
-                  )}
-                  {subjectHref && (
-                    <DetailLink
-                      to={subjectHref}
-                      aria-label={`查看${auditSubjectTypeLabel(ev.subject_type)}`}
-                      className="inline-flex items-center text-muted-foreground hover:text-foreground"
-                    >
-                      <ChevronRightIcon className="size-3.5" aria-hidden="true" />
-                    </DetailLink>
-                  )}
-                </span>
-              }
+              value={auditIdentity(subjectTypeLabel, ev.subject_id, "对象 ID", subjectHref)}
             />
           )}
           {ev.http_method && ev.route && (
@@ -483,26 +450,10 @@ export function AuditDetailView({
         </div>
       </SectionBlock>
 
-      {readableDetails.length > 0 && (
+      {readable.length > 0 && (
         <SectionBlock title="附加属性">
           <div className="rounded-lg border bg-card px-4 py-3">
-            {readableDetails.map(([k, v]) => {
-              const label = auditFieldLabel(k);
-              const formatted = formatAuditValue(v, k);
-              return (
-                <MetaRow
-                  key={k}
-                  label={label}
-                  labelClassName={
-                    label === k ? "max-w-[44%] shrink font-mono text-[12px] break-all" : undefined
-                  }
-                  value={formatted.text}
-                  mono={typeof v === "object" || label === k}
-                  wrap={!formatted.multiline}
-                  multiline={formatted.multiline}
-                />
-              );
-            })}
+            {readable}
           </div>
         </SectionBlock>
       )}
@@ -524,8 +475,12 @@ export function AuditDetailView({
             <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
               {ev.related_events.map((rel) => {
                 const relLabel = auditActionLabel(rel.action);
-                const rowContent = (
-                  <>
+                return (
+                  <DetailLink
+                    key={`${rel.source}-${rel.event_id}`}
+                    to={`/audit/${rel.source}/${encodeURIComponent(rel.event_id)}`}
+                    className="flex items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors hover:bg-muted/45"
+                  >
                     <span className="inline-flex min-w-0 items-center gap-2">
                       <span
                         aria-hidden="true"
@@ -552,15 +507,6 @@ export function AuditDetailView({
                     <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                       {preciseDateTime(rel.occurred_at)}
                     </span>
-                  </>
-                );
-                return (
-                  <DetailLink
-                    key={`${rel.source}-${rel.event_id}`}
-                    to={`/audit/${rel.source}/${encodeURIComponent(rel.event_id)}`}
-                    className="flex items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors hover:bg-muted/45"
-                  >
-                    {rowContent}
                   </DetailLink>
                 );
               })}
@@ -573,16 +519,7 @@ export function AuditDetailView({
         <Disclosure label="校验与技术标识">
           <div className="rounded-lg border border-border/75 bg-muted/20 px-4 py-2.5">
             {hasRawAction && <MetaRow label="动作标识" value={ev.action} mono wrap />}
-            {internalChangeFields.length > 0 && (
-              <MetaRow
-                label="变更字段键"
-                value={internalChangeFields
-                  .map((item) => `${item.label}：${item.field}`)
-                  .join("\n")}
-                mono
-                multiline
-              />
-            )}
+            {changes.keys && <MetaRow label="变更字段键" value={changes.keys} mono multiline />}
             {hasRawUserAgent && ev.user_agent && (
               <MetaRow
                 label="User-Agent"
@@ -605,30 +542,10 @@ export function AuditDetailView({
                 }
               />
             )}
-            {techDetails.map(([k, v]) => {
-              const str = typeof v === "string" ? v : formatAuditValue(v, k).text;
-              const label = auditFieldLabel(k);
-              return (
-                <MetaRow
-                  key={k}
-                  label={label}
-                  labelClassName={
-                    label === k ? "max-w-[48%] shrink font-mono text-xs wrap-anywhere" : undefined
-                  }
-                  value={
-                    typeof v === "string" && v.length > 8 ? (
-                      <CopyText subtle value={v} label={label} truncate />
-                    ) : (
-                      str
-                    )
-                  }
-                  mono
-                />
-              );
-            })}
+            {technical}
           </div>
         </Disclosure>
       )}
     </div>
   );
-}
+});
