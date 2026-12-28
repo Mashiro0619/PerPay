@@ -75,7 +75,7 @@ export function NotificationDetailView({
   const { siteName, sites } = useWorkspace();
   const getOpKey = useOperationKey();
   const [retrying, setRetrying] = useState(false);
-  const [reminderBusyId, changeReminder] = useReminderAction(getOpKey, siteId, "NOTIFICATION_FAILURE");
+  const [reminderBusyId, changeReminder] = useReminderAction(siteId, "NOTIFICATION_FAILURE");
   const toggling = reminderBusyId !== null;
   const [redeliverOpen, setRedeliverOpen] = useState(false);
   const [redelivering, setRedelivering] = useState(false);

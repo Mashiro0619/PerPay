@@ -397,6 +397,36 @@ describe("pre-release audit UI regressions", () => {
     expect(screen.queryByRole("button", { name: "补发通知" })).not.toBeInTheDocument();
   });
 
+  it("keeps a failed redelivery id when an independent reminder finishes", async () => {
+    const detail = makeDeliveryDetail("del_A", "ord_A");
+    const gate = Promise.withResolvers<void>();
+    mockWorkspaceState.sites = [];
+    vi.spyOn(siteApi, "fetchWebhookDelivery").mockResolvedValue({ data: {
+      ...detail, delivery: { ...detail.delivery, status: "DEAD_LETTER" },
+    } });
+    vi.spyOn(siteApi, "fetchWebhookAttempts").mockResolvedValue({ data: [] });
+    const ignore = vi.spyOn(siteApi, "ignoreSelectedWorkItems").mockImplementation(async (_, body) => {
+      await gate.promise;
+      return { data: { ...body, type: "ALL", ignored_count: 1 } };
+    });
+    const send = vi.spyOn(siteApi, "redeliverWebhook").mockRejectedValue(new Error("timeout"));
+    renderInRouter(<NotificationDetailView deliveryId="del_A" mode="sheet" />, { client: createIsolatedQueryClient() });
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "忽略提醒" }));
+    expect(ignore).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: "补发通知" }));
+    await user.type(await screen.findByLabelText(/补发原因/), "核对回执");
+    const confirm = screen.getByRole("button", { name: "确认补发" });
+    await user.click(confirm);
+    expect(send).toHaveBeenCalledOnce();
+    await act(async () => gate.resolve());
+    await user.click(confirm);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[0]![2].redelivery_id).toBeTruthy();
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+  });
+
   it("prevents NotificationDetailView from retrying delivery B while displaying placeholder data for delivery A", async () => {
     const pendingB = delayedRead<{ data: WebhookDeliveryDetail }>();
     vi.spyOn(siteApi, "fetchWebhookDelivery").mockImplementation((_siteId, id) =>

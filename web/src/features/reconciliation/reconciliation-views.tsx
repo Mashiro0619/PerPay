@@ -245,9 +245,8 @@ export function ExceptionDetailView({
   backLabel?: string;
 }) {
   const { demoReadOnly } = useAuth();
-  const getOpKey = useOperationKey();
   const [manualExceptionId, setManualExceptionId] = useState<string | null>(null);
-  const [reminderBusyId, changeReminder] = useReminderAction(getOpKey, siteId, "FINANCIAL_EXCEPTION");
+  const [reminderBusyId, changeReminder] = useReminderAction(siteId, "FINANCIAL_EXCEPTION");
   const toggling = reminderBusyId !== null;
 
   const query = useQuery({
@@ -768,7 +767,7 @@ export function ConflictDetailView({
   if (resolveAction) lastResolveActionRef.current = resolveAction;
   const dialogResolveAction = resolveAction ?? lastResolveActionRef.current;
   const [resolving, setResolving] = useState(false);
-  const [reminderBusyId, changeReminder] = useReminderAction(getOpKey, null, "LEDGER_CONFLICT");
+  const [reminderBusyId, changeReminder] = useReminderAction(null, "LEDGER_CONFLICT");
   const toggling = reminderBusyId !== null;
 
   const query = useQuery({

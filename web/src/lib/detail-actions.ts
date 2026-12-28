@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { refreshOperationalData, type AdminWorkItem } from "@/api/client";
 import { toast } from "@/components/ui/toast";
-import type { OperationKeyGetter } from "@/lib/idempotency";
+import { useOperationKey } from "@/lib/idempotency";
 import { ignoreAllWorkItems, ignoreSelectedWorkItems, restoreWorkItem } from "@/lib/site-api";
 
 export async function runDetailAction(
@@ -26,24 +26,19 @@ export async function runDetailAction(
   }
 }
 
-const reminderKeys = {
-  FINANCIAL_EXCEPTION: "exceptionId",
-  LEDGER_CONFLICT: "conflictId",
-  NOTIFICATION_FAILURE: "deliveryId",
-} as const;
-
 export function useReminderAction(
-  getOpKey: OperationKeyGetter,
   siteId: string | null,
   type: AdminWorkItem["type"],
   labels = { ignored: "已忽略此提醒", restored: "已恢复待处理提醒", failure: "操作失败" },
 ) {
+  // Reminder completion must not reset a failed redelivery or settlement's operation ID.
+  const getOpKey = useOperationKey();
   const [pendingId, setPendingId] = useState<string | null>(null);
 
   function toggle(id: string, ignored: boolean) {
     const markPending = (pending: boolean) => setPendingId(pending ? id : null);
     return runDetailAction(markPending, labels.failure, async () => {
-      const operationId = getOpKey({ [reminderKeys[type]]: id, ignore: !ignored });
+      const operationId = getOpKey({ siteId, type, id, ignore: !ignored });
       if (ignored) {
         await restoreWorkItem(siteId, type, id, operationId);
       } else if (type === "FINANCIAL_EXCEPTION") {

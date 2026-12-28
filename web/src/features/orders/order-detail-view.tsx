@@ -172,7 +172,7 @@ export function OrderDetailView({
   const [redeliverId, setRedeliverId] = useState<string | null>(null);
   const [redelivering, setRedelivering] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
-  const [reminderBusyId, changeReminder] = useReminderAction(getOpKey, siteId, "FINANCIAL_EXCEPTION", {
+  const [reminderBusyId, changeReminder] = useReminderAction(siteId, "FINANCIAL_EXCEPTION", {
     ignored: "已忽略此异常提醒",
     restored: "已恢复异常提醒",
     failure: "更新提醒状态失败",
