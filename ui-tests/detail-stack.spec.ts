@@ -225,6 +225,24 @@ test("related drawers open to the left, scroll independently and keep older reco
   await expect(top.getByRole("heading", { name: "对应流水" })).toBeVisible();
 });
 
+test("a cold mobile inbox keeps the same notification when widening to the desktop inspector", async ({ page, manifest }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page, manifest);
+  const list = manifest.origin + "/admin/work-items?type=NOTIFICATION_FAILURE";
+  await page.goto(list);
+  const rows = page.locator("main button:visible").filter({ has: page.locator(".wrap-anywhere") });
+  await rows.nth(1).click();
+  const drawer = page.locator("[data-detail-pane]");
+  const open = 'a[aria-label="在独立页面打开"][href^="/admin/notifications/"]';
+  await expect(drawer.locator(open)).toBeVisible();
+  const href = await drawer.locator(open).getAttribute("href");
+
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(drawer).toHaveCount(0);
+  await expect(page.locator("main").locator(open)).toHaveAttribute("href", href!);
+  await expect(page).toHaveURL(list);
+});
+
 test("returning to a notification in the desktop inbox closes its linked order", async ({ page, manifest }) => {
   await page.setViewportSize({ width: 1920, height: 900 });
   await login(page, manifest);
