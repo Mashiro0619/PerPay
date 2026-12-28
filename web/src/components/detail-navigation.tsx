@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useRef, type ComponentProps } from "react";
+import { createContext, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, type ComponentProps } from "react";
 import { Link, matchRoutes, parsePath, useLocation, useNavigate } from "react-router";
 import { detailRoutes, splitSiteScope } from "@/lib/scope";
 
@@ -26,7 +26,17 @@ export function useDetailSelection<T = string>() {
     });
   }
 
-  return [active, select] as const;
+  // A filtered-out record must not leave the page or discard unrelated history state.
+  function forget() {
+    const { detailSelection, relatedDetails, ...rest } = state ?? {};
+    void navigate({ pathname, search, hash }, {
+      preventScrollReset: true,
+      replace: true,
+      state: Object.keys(rest).length ? rest : null,
+    });
+  }
+
+  return [active, select, forget] as const;
 }
 
 /** Keep navigation in the current result set and remember the open row during a refetch. */
@@ -36,28 +46,36 @@ export function useListDetailSheet<T, K = string>({
   toId = String,
   disabled = false,
   resetOn,
+  dismissMissing = false,
 }: {
   rows: readonly T[];
   getKey: (row: T) => K;
   toId?: (key: K) => string;
   disabled?: boolean;
   resetOn?: string | null;
+  dismissMissing?: boolean;
 }) {
-  const [active, setActive] = useDetailSelection<K>();
+  const [active, setActive, forget] = useDetailSelection<K>();
+  const getRowId = (row: T) => toId(getKey(row));
   const activeId = active === null ? null : toId(active);
   const activeIndex = disabled || activeId === null
     ? -1
-    : rows.findIndex((row) => toId(getKey(row)) === activeId);
+    : rows.findIndex((row) => getRowId(row) === activeId);
   const match = rows[activeIndex];
   const last = useRef<{ owner: typeof resetOn; id: string; row: T } | null>(null);
-  const clearCache = useCallback(() => {
-    last.current = null;
-  }, []);
 
   useLayoutEffect(() => {
     if (match && activeId !== null) last.current = { owner: resetOn, id: activeId, row: match };
-    else if (last.current?.owner !== resetOn) clearCache();
-  }, [match, activeId, resetOn, clearCache]);
+    else if (last.current?.owner !== resetOn) last.current = null;
+  }, [match, activeId, resetOn]);
+
+  const closeMissing = useEffectEvent(() => {
+    last.current = null;
+    forget();
+  });
+  useEffect(() => {
+    if (dismissMissing && !disabled && activeId !== null && activeIndex < 0) closeMissing();
+  }, [dismissMissing, disabled, activeId, activeIndex]);
 
   const cached = last.current;
   const previous = activeIndex > 0 ? rows[activeIndex - 1] : undefined;
@@ -65,10 +83,10 @@ export function useListDetailSheet<T, K = string>({
   return {
     active,
     activeId,
-    activeIndex,
     activeRow: match ?? (cached && cached.id === activeId && cached.owner === resetOn ? cached.row : null),
     setActive,
-    clearCache,
+    getRowId,
+    selectRow: (row: T) => setActive(getKey(row)),
     sheetProps: {
       open: active !== null,
       onOpenChange: (open: boolean) => {

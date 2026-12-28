@@ -34,7 +34,7 @@ import {
   ToolbarSelect,
 } from "@/components/page-toolbar";
 import { ToolbarDateRange } from "@/components/toolbar-date-range";
-import { recordTable, useRecordRoute } from "@/components/record-list";
+import { recordTable, useRecordRoute, variableHeightRows } from "@/components/record-list";
 import { StatusDot, StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
@@ -1051,7 +1051,8 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
       {tab === "entries" && (
         <DataTable
           tableLabel="支付宝流水列表"
-          {...recordTable(entriesQuery, paging, detail, (row) => row.ledger_entry_id, cancelPendingSearch)}
+          {...variableHeightRows}
+          {...recordTable(entriesQuery, paging, detail, cancelPendingSearch)}
           {...controls.sort}
           columns={entryCols}
           emptyTitle={dirty ? "没有匹配的流水记录" : "暂无流水记录"}
@@ -1107,7 +1108,8 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
       {tab === "matches" && (
         <DataTable
           tableLabel="收款关联列表"
-          {...recordTable(matchesQuery, paging, detail, (row) => row.payment_match_id, cancelPendingSearch)}
+          {...variableHeightRows}
+          {...recordTable(matchesQuery, paging, detail, cancelPendingSearch)}
           columns={matchCols}
           emptyTitle={dirty ? "没有匹配的收款关联" : "暂无收款关联"}
           emptyDescription={dirty ? "" : "订单自动匹配或人工确认后会生成收款关联。"}

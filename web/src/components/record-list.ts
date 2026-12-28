@@ -62,15 +62,18 @@ export function useRecordRoute<Sort extends string>(
 export function recordTable<Row>(
   query: UseQueryResult<Page<Row>>,
   paging: Paging,
-  detail: { activeId: string | null; setActive: (key: string) => void },
-  getRowId: (row: Row) => string,
+  detail: {
+    activeId: string | null;
+    getRowId: (row: Row) => string;
+    selectRow: (row: Row) => void;
+  },
   cancelSearch: () => void,
   onNavigate?: () => void,
 ) {
   const { data, isPlaceholderData: stale } = query;
   return {
     rows: data?.data ?? [],
-    getRowId,
+    getRowId: detail.getRowId,
     loading: query.isPending,
     error: query.error,
     onRetry: () => void query.refetch(),
@@ -79,13 +82,16 @@ export function recordTable<Row>(
     onRowClick(row: Row) {
       if (stale) return;
       cancelSearch();
-      detail.setActive(getRowId(row));
+      detail.selectRow(row);
     },
     pagination: cursorPagination(paging, stale ? null : data?.page.next_cursor, query.isFetching, onNavigate),
-    rowClassName: "h-auto",
-    cellClassName: "h-auto py-2.5",
   };
 }
+
+export const variableHeightRows = {
+  rowClassName: "h-auto",
+  cellClassName: "h-auto py-2.5",
+};
 
 export function useSiteRecords<Sort extends string, Where extends object, Row>(
   route: ReturnType<typeof useRecordRoute<Sort>>,
@@ -130,6 +136,9 @@ export function useSiteRecords<Sort extends string, Where extends object, Row>(
     owner: paging.owner,
     query,
     detail,
-    table: recordTable(query, paging, detail, options.getId, route.cancelPendingSearch, options.clearSelection),
+    table: {
+      ...variableHeightRows,
+      ...recordTable(query, paging, detail, route.cancelPendingSearch, options.clearSelection),
+    },
   };
 }

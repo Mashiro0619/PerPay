@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useLocation, useNavigate, useParams } from "react-router";
+import { useParams } from "react-router";
 import { DownloadIcon, RefreshCwIcon, XIcon } from "lucide-react";
 import { cn } from "cn";
 import {
@@ -15,7 +15,6 @@ import { api, csvResult, queryClient } from "@/api/client";
 import { CompactId, CopyText } from "@/components/copy-text";
 import {
   ColumnToggleButton,
-  cursorPagination,
   DataTable,
   useHiddenColumns,
   type ColumnDef,
@@ -40,6 +39,7 @@ import {
   ToolbarSearch,
   ToolbarSelect,
 } from "@/components/page-toolbar";
+import { recordTable } from "@/components/record-list";
 import { ToolbarDateRange } from "@/components/toolbar-date-range";
 import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -161,11 +161,6 @@ function AuditRequest({ item }: { item: AuditEventItem }) {
  * toggled on-demand inside "更多筛选".
  */
 export function AuditPage() {
-  const navigate = useNavigate();
-  const location = useLocation();
-  const locationRef = useRef(location);
-  locationRef.current = location;
-
   const {
     searchParams,
     searchRef,
@@ -229,7 +224,6 @@ export function AuditPage() {
   };
 
   const rows: readonly AuditEventItem[] = listQuery.data?.data ?? [];
-  const nextCursor = listQuery.data?.page.next_cursor ?? null;
   const retention = metaQuery.data?.data.retention;
   const isTransitioning = listQuery.isPlaceholderData;
 
@@ -238,36 +232,8 @@ export function AuditPage() {
     getKey: (r) => ({ source: r.source, event_id: r.event_id }),
     toId: (k) => `${k.source}:${k.event_id}`,
     disabled: isTransitioning,
+    dismissMissing: listQuery.isSuccess,
   });
-
-  useEffect(() => {
-    if (!detail.active || listQuery.isPending || isTransitioning || listQuery.isError) return;
-    if (detail.activeIndex >= 0) return;
-    detail.clearCache();
-    const loc = locationRef.current;
-    const nextState: Record<string, unknown> = {
-      ...((loc.state as Record<string, unknown> | null) ?? {}),
-    };
-    delete nextState.detailSelection;
-    delete nextState.relatedDetails;
-    void navigate(
-      { pathname: loc.pathname, search: loc.search, hash: loc.hash },
-      {
-        preventScrollReset: true,
-        replace: true,
-        state: Object.keys(nextState).length > 0 ? nextState : null,
-      },
-    );
-  }, [
-    detail.active,
-    detail.activeIndex,
-    detail.clearCache,
-    rows,
-    listQuery.isPending,
-    isTransitioning,
-    listQuery.isError,
-    navigate,
-  ]);
 
   const categoryOptions = useMemo(() => {
     const allowed = includeActivity
@@ -729,26 +695,14 @@ export function AuditPage() {
 
       <DataTable
         tableLabel="审计日志列表"
-        rows={rows}
+        {...recordTable(listQuery, paging, detail, cancelPendingSearch)}
         className={cn(isTransitioning && "opacity-60")}
         columns={columns}
         hiddenColumnIds={hiddenColumns}
-        getRowId={(r) => `${r.source}:${r.event_id}`}
-        loading={listQuery.isPending}
-        error={listQuery.error}
-        onRetry={() => void listQuery.refetch()}
-        activeRowId={detail.activeId}
-        isRowClickable={() => !isTransitioning}
-        onRowClick={(r) => {
-          if (isTransitioning) return;
-          cancelPendingSearch();
-          detail.setActive({ source: r.source, event_id: r.event_id });
-        }}
         footerSummary={includeActivity && `接口请求与后台任务保留 ${retention?.activity_days ?? 30} 天，核心审计长期保留`}
         emptyTitle={hasFilters ? "没有匹配的审计事件" : "暂无审计事件"}
         emptyDescription=""
         onResetFilters={hasFilters ? resetAllFilters : undefined}
-        pagination={cursorPagination(paging, isTransitioning ? null : nextCursor, listQuery.isFetching)}
         renderMobileCard={(r) => {
           const label = auditActionLabel(r.action);
           const targetSite = r.site_name;
