@@ -6,14 +6,19 @@
   const allowStored = document.querySelector('meta[name="perpay-theme-toggle"]')?.getAttribute("content") !== "false";
   const defaultMeta = document.querySelector('meta[name="perpay-default-theme"]')?.getAttribute("content");
   const defaultTheme = valid(defaultMeta) ? defaultMeta : "system";
-  let stored = null;
+  const getSystemTheme = () => media.matches ? "dark" : "light";
+  const savedPreference = value => valid(value) ? value : defaultTheme;
+  let preference = defaultTheme;
   if (allowStored) {
-    try { stored = window.localStorage.getItem(key); } catch {}
+    try { preference = savedPreference(window.localStorage.getItem(key)); } catch {}
+    window.addEventListener("storage", event => {
+      if (event.key !== key && event.key !== null) return;
+      preference = savedPreference(event.newValue);
+      apply();
+    });
   }
-  let preference = stored === "light" || stored === "dark" ? stored : defaultTheme;
   function apply() {
-    const systemTheme = media.matches ? "dark" : "light";
-    const resolved = preference === "system" ? systemTheme : preference;
+    const resolved = preference === "system" ? getSystemTheme() : preference;
     const scheme = preference === "system" ? "light dark" : preference;
     document.documentElement.classList.toggle("dark", resolved === "dark");
     document.documentElement.dataset.theme = resolved;
@@ -23,7 +28,7 @@
   }
   window.perpayTheme = Object.freeze({
     getPreference: () => preference,
-    getSystemTheme: () => (media.matches ? "dark" : "light"),
+    getSystemTheme,
     setPreference(value) {
       if (!valid(value)) return;
       preference = value;
@@ -37,13 +42,6 @@
     },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
   });
-  media.addEventListener("change", () => { apply(); });
-  window.addEventListener("storage", (event) => {
-    if (!allowStored) return;
-    if (event.key === key || event.key === null) {
-      preference = event.newValue === "light" || event.newValue === "dark" ? event.newValue : defaultTheme;
-      apply();
-    }
-  });
+  media.addEventListener("change", apply);
   apply();
 })();

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 const css = readFileSync(resolve(process.cwd(), "web/src/styles/theme.css"), "utf8");
 function rawVariables(selector: string) {
@@ -241,4 +242,22 @@ describe("checkout brand accent presets", () => {
     expect(checkoutCss).toContain('[data-slot="button"][data-variant="default"]');
     expect(checkoutCss).not.toMatch(/\[data-checkout-accent\][^\{]*(?<!\[data-slot="button"\])\[data-variant="default"\]/);
   });
+});
+
+it.each([true, false])("respects saved system mode only when buyer theme selection is enabled (%s)", enabled => {
+  const script = readFileSync(resolve(process.cwd(), "web/public/theme.js"), "utf8");
+  const page = document.implementation.createHTMLDocument();
+  page.head.innerHTML = `<meta name="perpay-default-theme" content="dark">
+    <meta name="perpay-theme-toggle" content="${enabled}">`;
+  const tab = Object.assign(new EventTarget(), {
+    matchMedia: () => Object.assign(new EventTarget(), { matches: false }),
+    localStorage: { getItem: () => "system" },
+  });
+  runInNewContext(script, { window: tab, document: page });
+  const expected = enabled ? "light" : "dark";
+  expect(page.documentElement.dataset.theme).toBe(expected);
+  for (const newValue of ["dark", "system", "invalid", null]) {
+    tab.dispatchEvent(new StorageEvent("storage", { key: "perpay:theme", newValue }));
+    expect(page.documentElement.dataset.theme).toBe(newValue === "system" ? expected : "dark");
+  }
 });
