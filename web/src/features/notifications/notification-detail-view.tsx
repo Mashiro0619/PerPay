@@ -1,21 +1,16 @@
-import { useEffect, useState } from "react";
 import { DetailLink } from "@/components/detail-navigation";
 import {
   AlertTriangleIcon,
   ChevronRightIcon,
   EyeIcon,
   EyeOffIcon,
-  RefreshCwIcon,
-  SendIcon,
 } from "lucide-react";
 import { cn } from "cn";
-import { type WebhookAttempt } from "@/api/client";
-import { ConfirmDialog } from "@/components/confirm-dialog";
+import type { WebhookAttempt, WebhookDeliveryDetail } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
 import {
   MetaRow,
   MobileBackLink,
-  safeUrlOrigin,
   SectionBlock,
 } from "@/components/detail-layout";
 import { Disclosure } from "@/components/disclosure";
@@ -32,12 +27,10 @@ import { CodeBlock } from "@/components/ui/code-block";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
-import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
 import { preciseDateTime, shortId } from "@/lib/format";
-import { runDetailAction, useReminderAction } from "@/lib/detail-actions";
-import { useOperationKey } from "@/lib/idempotency";
+import { useReminderAction } from "@/lib/detail-actions";
 import {
   formatBytes,
   WEBHOOK_FORMAT_LABEL,
@@ -47,13 +40,8 @@ import {
   webhookEventLabel,
 } from "@/lib/labels";
 import { scopedPath } from "@/lib/scope";
-import { canRedeliverWebhook } from "@/lib/webhook-actions";
-import {
-  fetchWebhookAttempts,
-  fetchWebhookDelivery,
-  redeliverWebhook,
-  retryWebhook,
-} from "@/lib/site-api";
+import { fetchWebhookAttempts, fetchWebhookDelivery } from "@/lib/site-api";
+import { DeliveryAction } from "./delivery-action";
 
 export function NotificationDetailView({
   deliveryId,
@@ -71,21 +59,7 @@ export function NotificationDetailView({
   /** Suppress duplicate ignore/restore button when parent triage frame already owns it. */
   hideReminderAction?: boolean;
 }) {
-  const { demoReadOnly } = useAuth();
-  const { siteName, sites } = useWorkspace();
-  const getOpKey = useOperationKey();
-  const [retrying, setRetrying] = useState(false);
-  const [reminderBusyId, changeReminder] = useReminderAction(siteId, "NOTIFICATION_FAILURE");
-  const toggling = reminderBusyId !== null;
-  const [redeliverOpen, setRedeliverOpen] = useState(false);
-  const [redelivering, setRedelivering] = useState(false);
-  const isMobile = useIsMobile();
-
-  useEffect(() => {
-    setRedeliverOpen(false);
-    getOpKey.reset();
-  }, [deliveryId, getOpKey]);
-
+  const { siteName } = useWorkspace();
   const [detailQuery, attemptsQuery] = useDetailPair(
     [siteId, deliveryId],
     ["notification-detail", (signal) => fetchWebhookDelivery(siteId, deliveryId, signal)],
@@ -138,38 +112,16 @@ export function NotificationDetailView({
     label: delivery.status,
     tone: "muted" as const,
   };
-  const canRetry =
-    !staleDelivery &&
-    detail.is_latest &&
-    !detail.redelivery_blocked_reason &&
-    delivery.status === "RETRY_WAIT";
   const lastAttempt = staleDelivery ? undefined : attempts.at(-1);
   const latestAttemptKeyId = lastAttempt?.key_id ?? null;
   const failedHttp = delivery.last_error_code === "http_status_not_ack" &&
     lastAttempt?.attempt_number === delivery.attempt_count && lastAttempt.error_code === delivery.last_error_code
     ? lastAttempt.http_status
     : null;
-  const canRedeliver = !staleDelivery && canRedeliverWebhook(detail, delivery.status);
-  const payloadOrderNo =
-    typeof (event.payload as Record<string, unknown> | null)?.merchant_order_no === "string"
-      ? String((event.payload as Record<string, unknown>).merchant_order_no)
-      : null;
-  const deliverySite = sites.find((s) => s.client_id === target.api_client_id);
-  const targetOriginInactive = Boolean(
-    deliverySite &&
-      (Boolean(deliverySite.deleted_at) ||
-        (deliverySite.configuration.notification_origin ?? null) !== target.allowed_origin),
-  );
+  const merchantOrderNo = (event.payload as Record<string, unknown> | null)?.merchant_order_no;
+  const payloadOrderNo = typeof merchantOrderNo === "string" ? merchantOrderNo : null;
+  const orderNo = payloadOrderNo ?? event.order_id;
   const reminderIgnored = Boolean(detail.reminder_ignored);
-  const canToggleReminder =
-    !staleDelivery &&
-    !hideReminderAction &&
-    !demoReadOnly &&
-    detail.is_latest &&
-    !detail.redelivery_blocked_reason &&
-    !targetOriginInactive &&
-    delivery.status !== "ACKNOWLEDGED" &&
-    (delivery.status === "DEAD_LETTER" || delivery.status === "RETRY_WAIT" || reminderIgnored);
   const formatLabel = WEBHOOK_FORMAT_LABEL[target.format] ?? target.format;
   const resolvedSite = target.site_name ?? siteName(target.api_client_id);
   const isAcknowledged = delivery.status === "ACKNOWLEDGED";
@@ -179,108 +131,20 @@ export function NotificationDetailView({
       ? "下次重试"
       : "计划发送";
 
-  const handleRetry = () => {
-    if (staleDelivery) return;
-    const targetDeliveryId = delivery.delivery_id;
-    return runDetailAction(setRetrying, "重试失败", async () => {
-      await retryWebhook(siteId, targetDeliveryId);
-      toast.add({ title: "已安排立即重试", type: "success" });
-    });
-  };
-
-  const handleRedeliver = (reason: string) => {
-    if (!canRedeliver) return;
-    const targetDeliveryId = delivery.delivery_id;
-    return runDetailAction(setRedelivering, "补发失败", async () => {
-      const opId = getOpKey({ deliveryId: targetDeliveryId, reason });
-      await redeliverWebhook(siteId, targetDeliveryId, { redelivery_id: opId, reason });
-      setRedeliverOpen(false);
-      getOpKey.reset();
-      toast.add({ title: "已安排补发", type: "success" });
-    });
-  };
-
-  const toggleReminder = () => {
-    if (!staleDelivery) return changeReminder(delivery.delivery_id, reminderIgnored);
-  };
-
+  const inFlight = delivery.status === "PENDING" || delivery.status === "LEASED";
   const payloadText = JSON.stringify(event.payload, null, 2);
 
-  const orderLinkButton = (
-    <Button
-      variant={isAcknowledged ? "default" : "outline"}
-      size="sm"
-      render={<DetailLink returnLabel="返回订单" to={scopedPath(`/orders/${encodeURIComponent(event.order_id)}`, siteId)} />}
-      nativeButton={false}
-    >
-      关联订单
-      <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
-    </Button>
-  );
-
-  const redeliverButton = canRedeliver && !demoReadOnly && (
-    <Button
-      variant={canRetry || isAcknowledged ? "outline" : "default"}
-      size="sm"
-      onClick={() => setRedeliverOpen(true)}
-    >
-      <SendIcon data-icon="inline-start" aria-hidden="true" />
-      补发通知
-    </Button>
-  );
-
   const actionControls = (
-    <div className="flex shrink-0 flex-wrap items-center gap-2">
-      {canRetry && !demoReadOnly && (
-        <Button size="sm" disabled={retrying} onClick={() => void handleRetry()}>
-          {retrying ? (
-            <Spinner data-icon="inline-start" aria-hidden="true" />
-          ) : (
-            <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-          )}
-          立即重试
-        </Button>
-      )}
-      {isAcknowledged ? (
-        <>
-          {orderLinkButton}
-          {redeliverButton}
-        </>
-      ) : (
-        <>
-          {redeliverButton}
-          {canToggleReminder && !isMobile && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={toggling}
-              onClick={() => void toggleReminder()}
-            >
-              {toggling ? (
-                <Spinner data-icon="inline-start" aria-hidden="true" />
-              ) : reminderIgnored ? (
-                <EyeIcon data-icon="inline-start" aria-hidden="true" />
-              ) : (
-                <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
-              )}
-              {reminderIgnored ? "恢复提醒" : "忽略提醒"}
-            </Button>
-          )}
-          {orderLinkButton}
-        </>
-      )}
-      <RawJsonAction
-        key={delivery.delivery_id}
-        title="通知原始数据"
-        value={{ detail, attempts }}
-        extraItems={isMobile && !isAcknowledged && canToggleReminder && (
-          <DropdownMenuItem disabled={toggling} onClick={() => void toggleReminder()}>
-            {reminderIgnored ? <EyeIcon aria-hidden="true" /> : <EyeOffIcon aria-hidden="true" />}
-            {reminderIgnored ? "恢复提醒" : "忽略提醒"}
-          </DropdownMenuItem>
-        )}
-      />
-    </div>
+    <NotificationActions
+      key={JSON.stringify([siteId, deliveryId])}
+      siteId={siteId}
+      detail={detail}
+      attempts={attempts}
+      siteName={resolvedSite}
+      orderNo={orderNo}
+      stale={staleDelivery}
+      hideReminder={hideReminderAction}
+    />
   );
 
   const alerts = (
@@ -457,14 +321,14 @@ export function NotificationDetailView({
             {delivery.last_error_code && (
               <MetaRow
                 label={
-                  delivery.status === "LEASED" || delivery.status === "PENDING"
+                  inFlight
                     ? "上次失败原因"
                     : "最近错误"
                 }
                 value={
                   <span
                     className={
-                      delivery.status === "LEASED" || delivery.status === "PENDING"
+                      inFlight
                         ? "text-muted-foreground"
                         : "text-danger-foreground"
                     }
@@ -542,124 +406,171 @@ export function NotificationDetailView({
     </div>
   );
 
-  return (
-    <>
-      {mode === "page" ? (
-        <div className="flex flex-col gap-6">
-          <header className="flex flex-col gap-3 border-b border-border/75 pb-5">
-            {backTo && <MobileBackLink to={backTo} label={backLabel} />}
-            <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-              <div className="flex min-w-0 flex-col gap-1.5">
-                <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                  <span>回调通知</span>
-                  <span
-                    aria-hidden="true"
-                    className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
-                  />
-                  <span>{resolvedSite}</span>
-                  <span
-                    aria-hidden="true"
-                    className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
-                  />
-                  <span>{formatLabel}</span>
-                </p>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h1 className="min-w-0 text-[22px] leading-tight font-semibold tracking-[-0.025em] text-foreground md:text-2xl">
-                    {webhookEventLabel(event.event_type)}
-                  </h1>
-                  <StatusPill
-                    spec={statusMeta}
-                    pulse={delivery.status === "PENDING" || delivery.status === "LEASED"}
-                  />
-                  {isDeadLetter && <Badge variant="outline">已停止重试</Badge>}
-                  {!detail.is_latest && <Badge variant="secondary">历史批次</Badge>}
-                  {reminderIgnored && <Badge variant="secondary">已忽略提醒</Badge>}
-                </div>
-                <CopyText label={payloadOrderNo ? "复制商户单号" : "复制订单编号"}
-                  value={payloadOrderNo ?? event.order_id} wrap className="w-fit font-mono text-sm" />
-                <p className="break-all font-mono text-xs text-muted-foreground">
-                  {target.target_url}
-                </p>
-              </div>
-              {actionControls}
-            </div>
-          </header>
-
-          <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_336px] xl:gap-8">
-            <div className="flex min-w-0 flex-col gap-6">
-              {alerts}
-              {attemptsSection}
-              {payloadDisclosure}
-            </div>
-            <aside className="order-first min-w-0 self-start xl:sticky xl:top-[calc(var(--header-height)+1rem)] xl:order-none">
-              {metaCard}
-            </aside>
-          </div>
-        </div>
-      ) : (
-        <div className="flex flex-col gap-5">
-          <div className="flex flex-col gap-3 border-b border-border/75 pb-4">
-            <div className="flex flex-wrap items-center gap-2">
+  return mode === "page" ? (
+    <div className="flex flex-col gap-6">
+      <header className="flex flex-col gap-3 border-b border-border/75 pb-5">
+        {backTo && <MobileBackLink to={backTo} label={backLabel} />}
+        <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+              <span>回调通知</span>
+              <span
+                aria-hidden="true"
+                className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
+              />
+              <span>{resolvedSite}</span>
+              <span
+                aria-hidden="true"
+                className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
+              />
+              <span>{formatLabel}</span>
+            </p>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="min-w-0 text-[22px] leading-tight font-semibold tracking-[-0.025em] text-foreground md:text-2xl">
+                {webhookEventLabel(event.event_type)}
+              </h1>
               <StatusPill
                 spec={statusMeta}
-                size="xs"
-                pulse={delivery.status === "PENDING" || delivery.status === "LEASED"}
+                pulse={inFlight}
               />
-              {isDeadLetter && (
-                <Badge variant="outline" className="h-5 text-xs">
-                  已停止重试
-                </Badge>
-              )}
-              <span className="text-xs text-muted-foreground">
-                {formatLabel} · {resolvedSite}
-              </span>
-              {!detail.is_latest && (
-                <Badge variant="outline" className="h-5 text-xs">
-                  历史批次
-                </Badge>
-              )}
-              {reminderIgnored && (
-                <Badge variant="secondary" className="h-5 text-xs">
-                  已忽略提醒
-                </Badge>
-              )}
+              {isDeadLetter && <Badge variant="outline">已停止重试</Badge>}
+              {!detail.is_latest && <Badge variant="secondary">历史批次</Badge>}
+              {reminderIgnored && <Badge variant="secondary">已忽略提醒</Badge>}
             </div>
+            <CopyText label={payloadOrderNo ? "复制商户单号" : "复制订单编号"}
+              value={orderNo} wrap className="w-fit font-mono text-sm" />
             <p className="break-all font-mono text-xs text-muted-foreground">
               {target.target_url}
             </p>
-            {actionControls}
           </div>
+          {actionControls}
+        </div>
+      </header>
+
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_336px] xl:gap-8">
+        <div className="flex min-w-0 flex-col gap-6">
           {alerts}
-          {metaCard}
           {attemptsSection}
           {payloadDisclosure}
         </div>
-      )}
+        <aside className="order-first min-w-0 self-start xl:sticky xl:top-[calc(var(--header-height)+1rem)] xl:order-none">
+          {metaCard}
+        </aside>
+      </div>
+    </div>
+  ) : (
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-3 border-b border-border/75 pb-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusPill
+            spec={statusMeta}
+            size="xs"
+            pulse={inFlight}
+          />
+          {isDeadLetter && (
+            <Badge variant="outline" className="h-5 text-xs">
+              已停止重试
+            </Badge>
+          )}
+          <span className="text-xs text-muted-foreground">
+            {formatLabel} · {resolvedSite}
+          </span>
+          {!detail.is_latest && (
+            <Badge variant="outline" className="h-5 text-xs">
+              历史批次
+            </Badge>
+          )}
+          {reminderIgnored && (
+            <Badge variant="secondary" className="h-5 text-xs">
+              已忽略提醒
+            </Badge>
+          )}
+        </div>
+        <p className="break-all font-mono text-xs text-muted-foreground">
+          {target.target_url}
+        </p>
+        {actionControls}
+      </div>
+      {alerts}
+      {metaCard}
+      {attemptsSection}
+      {payloadDisclosure}
+    </div>
+  );
+}
 
-      <ConfirmDialog
-        open={redeliverOpen && canRedeliver}
-        onOpenChange={setRedeliverOpen}
-        title="补发回调通知"
-        description="将向业务网站再次发送这条通知。请先确认商户不会重复发货或充值。"
-        summary={
-          <>
-            <span>{resolvedSite} · {webhookEventLabel(event.event_type)}</span>
-            <span className="font-mono text-xs">{payloadOrderNo ?? event.order_id}</span>
-            <span className="text-xs text-muted-foreground">
-              目标域名{" "}
-              <span className="font-mono text-foreground">
-                {target.allowed_origin?.trim() || safeUrlOrigin(target.target_url) || "—"}
-              </span>
-            </span>
-          </>
-        }
-        confirmLabel="确认补发"
-        pending={redelivering}
-        reasonLabel="补发原因"
-        reasonRequired
-        reasonPlaceholder="例如：业务端回调接口已修复"
-        onConfirm={handleRedeliver}
+function NotificationActions({
+  siteId,
+  detail,
+  attempts,
+  siteName,
+  orderNo,
+  stale,
+  hideReminder,
+}: {
+  siteId: string | null;
+  detail: WebhookDeliveryDetail;
+  attempts: readonly WebhookAttempt[];
+  siteName: string;
+  orderNo: string;
+  stale: boolean;
+  hideReminder: boolean;
+}) {
+  const { demoReadOnly } = useAuth();
+  const { sites } = useWorkspace();
+  const isMobile = useIsMobile();
+  const [reminderBusyId, changeReminder] = useReminderAction(siteId, "NOTIFICATION_FAILURE", detail.delivery.delivery_id);
+  const { delivery, event, target } = detail;
+  const isAcknowledged = delivery.status === "ACKNOWLEDGED";
+  const canAct = !stale && !demoReadOnly;
+  const deliverySite = sites.find((s) => s.client_id === target.api_client_id);
+  const originInactive = deliverySite && (
+    deliverySite.deleted_at || (deliverySite.configuration.notification_origin ?? null) !== target.allowed_origin
+  );
+  const ignored = Boolean(detail.reminder_ignored);
+  const canToggleReminder = canAct && !hideReminder && !originInactive && !isAcknowledged &&
+    detail.is_latest && !detail.redelivery_blocked_reason &&
+    (delivery.status === "DEAD_LETTER" || delivery.status === "RETRY_WAIT" || ignored);
+  const toggling = reminderBusyId !== null;
+  const toggle = () => changeReminder(delivery.delivery_id, ignored);
+  const label = ignored ? "恢复提醒" : "忽略提醒";
+  const Eye = ignored ? EyeIcon : EyeOffIcon;
+  const ReminderIcon = toggling ? Spinner : Eye;
+
+  const orderLinkButton = (
+    <Button
+      variant={isAcknowledged ? "default" : "outline"}
+      size="sm"
+      render={<DetailLink returnLabel="返回订单" to={scopedPath(`/orders/${encodeURIComponent(event.order_id)}`, siteId)} />}
+      nativeButton={false}
+    >
+      关联订单
+      <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
+    </Button>
+  );
+
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-2">
+      {isAcknowledged && orderLinkButton}
+      {canAct && <DeliveryAction detail={detail} siteId={siteId} siteName={siteName} orderNo={orderNo} />}
+      {canToggleReminder && !isMobile && (
+        <Button variant="outline" size="sm" disabled={toggling} onClick={toggle}>
+          <ReminderIcon data-icon="inline-start" aria-hidden="true" />
+          {label}
+        </Button>
+      )}
+      {!isAcknowledged && orderLinkButton}
+      <RawJsonAction
+        key={delivery.delivery_id}
+        title="通知原始数据"
+        value={{ detail, attempts }}
+        extraItems={isMobile && canToggleReminder && (
+          <DropdownMenuItem disabled={toggling} onClick={toggle}>
+            <Eye aria-hidden="true" />
+            {label}
+          </DropdownMenuItem>
+        )}
       />
-    </>
+    </div>
   );
 }

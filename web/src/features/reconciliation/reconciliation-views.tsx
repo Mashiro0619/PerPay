@@ -47,7 +47,7 @@ import {
 } from "@/lib/format";
 import { useDetailPair } from "@/hooks/use-detail-pair";
 import { buildConflictComparison, type ConflictComparisonRow } from "@/lib/conflict-comparison";
-import { runDetailAction, useReminderAction } from "@/lib/detail-actions";
+import { useDetailActions, useReminderAction } from "@/lib/detail-actions";
 import { useOperationKey } from "@/lib/idempotency";
 import {
   auditFieldLabel,
@@ -246,7 +246,7 @@ export function ExceptionDetailView({
 }) {
   const { demoReadOnly } = useAuth();
   const [manualExceptionId, setManualExceptionId] = useState<string | null>(null);
-  const [reminderBusyId, changeReminder] = useReminderAction(siteId, "FINANCIAL_EXCEPTION");
+  const [reminderBusyId, changeReminder] = useReminderAction(siteId, "FINANCIAL_EXCEPTION", exceptionId);
   const toggling = reminderBusyId !== null;
 
   const query = useQuery({
@@ -766,8 +766,8 @@ export function ConflictDetailView({
   const lastResolveActionRef = useRef<"KEEP_EXISTING" | "ACKNOWLEDGE_ISOLATED" | null>(null);
   if (resolveAction) lastResolveActionRef.current = resolveAction;
   const dialogResolveAction = resolveAction ?? lastResolveActionRef.current;
-  const [resolving, setResolving] = useState(false);
-  const [reminderBusyId, changeReminder] = useReminderAction(null, "LEDGER_CONFLICT");
+  const [resolving, resolve] = useDetailActions("resolve-conflict", conflictId);
+  const [reminderBusyId, changeReminder] = useReminderAction(null, "LEDGER_CONFLICT", conflictId);
   const toggling = reminderBusyId !== null;
 
   const query = useQuery({
@@ -813,7 +813,7 @@ export function ConflictDetailView({
 
   const handleResolve = (reason: string) => {
     if (!resolveAction) return;
-    return runDetailAction(setResolving, "处理失败", async () => {
+    return resolve("resolve", "处理失败", async () => {
       const opId = getOpKey({ conflictId, action: resolveAction, reason });
       await result(
         api.resolveLedgerConflict({
@@ -1182,7 +1182,7 @@ export function ConflictDetailView({
           </>
         }
         confirmLabel={dialogResolveAction === "KEEP_EXISTING" ? "保留原流水" : "确认隔离"}
-        pending={resolving}
+        pending={resolving.length > 0}
         reasonLabel="核对说明"
         reasonRequired
         reasonPlaceholder="填写核对依据…"
@@ -1208,7 +1208,7 @@ export function MatchDetailView({
   const { demoReadOnly } = useAuth();
   const getOpKey = useOperationKey();
   const [reverseOpen, setReverseOpen] = useState(false);
-  const [reversing, setReversing] = useState(false);
+  const [reversing, reverse] = useDetailActions("reverse-match", siteId, paymentMatchId);
 
   useEffect(() => {
     setReverseOpen(false);
@@ -1233,7 +1233,7 @@ export function MatchDetailView({
   const handleReverse = (reason: string) => {
     if (staleMatch) return;
     const targetMatchId = m.payment_match_id;
-    return runDetailAction(setReversing, "撤销失败", async () => {
+    return reverse("reverse", "撤销失败", async () => {
       const opId = getOpKey({ paymentMatchId: targetMatchId, reason });
       await submitReverseMatch(siteId, targetMatchId, { financial_operation_id: opId, reason });
       toast.add({ title: "已撤销收款关联", type: "success" });
@@ -1393,7 +1393,7 @@ export function MatchDetailView({
         }
         confirmLabel="确认撤销"
         destructive
-        pending={reversing}
+        pending={reversing.length > 0}
         reasonLabel="撤销原因"
         reasonRequired
         reasonPlaceholder="例如：误关联至其他买家同额转账"

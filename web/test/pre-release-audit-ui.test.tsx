@@ -427,6 +427,39 @@ describe("pre-release audit UI regressions", () => {
     expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
   });
 
+  it("keeps a notification locked across drawer navigation until each request settles", async () => {
+    mockWorkspaceState.sites = [];
+    const retry = Promise.withResolvers<never>();
+    const ignore = Promise.withResolvers<never>();
+    vi.spyOn(siteApi, "fetchWebhookDelivery").mockImplementation(async (_, id) => ({
+      data: makeDeliveryDetail(id, "ord_A"),
+    }));
+    vi.spyOn(siteApi, "fetchWebhookAttempts").mockResolvedValue({ data: [] });
+    const send = vi.spyOn(siteApi, "retryWebhook").mockReturnValue(retry.promise);
+    vi.spyOn(siteApi, "ignoreSelectedWorkItems").mockReturnValue(ignore.promise);
+    const pane = (id: string) => <NotificationDetailView key={id} deliveryId={id} mode="sheet" />;
+    const { rerender } = renderInRouter(pane("del_A"), { client: createIsolatedQueryClient() });
+    const user = userEvent.setup();
+    const retryButton = () => screen.findByRole("button", { name: "立即重试" });
+    const reminder = () => screen.getByRole("button", { name: "忽略提醒" });
+
+    await user.click(await retryButton());
+    await user.click(reminder());
+    rerender(pane("del_B"));
+    expect(await retryButton()).toBeEnabled();
+    expect(reminder()).toBeEnabled();
+    rerender(pane("del_A"));
+    expect(await retryButton()).toBeDisabled();
+    expect(reminder()).toBeDisabled();
+    await user.click(await retryButton());
+    expect(send).toHaveBeenCalledOnce();
+    await act(async () => ignore.reject(new Error("timeout")));
+    await waitFor(() => expect(reminder()).toBeEnabled());
+    expect(await retryButton()).toBeDisabled();
+    await act(async () => retry.reject(new Error("timeout")));
+    await waitFor(async () => expect(await retryButton()).toBeEnabled());
+  });
+
   it("prevents NotificationDetailView from retrying delivery B while displaying placeholder data for delivery A", async () => {
     const pendingB = delayedRead<{ data: WebhookDeliveryDetail }>();
     vi.spyOn(siteApi, "fetchWebhookDelivery").mockImplementation((_siteId, id) =>

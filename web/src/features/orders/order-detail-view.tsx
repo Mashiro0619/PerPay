@@ -13,9 +13,7 @@ import {
   EyeOffIcon,
   Link2Icon,
   MoreHorizontalIcon,
-  RefreshCwIcon,
   RotateCcwIcon,
-  SendIcon,
   TagIcon,
 } from "lucide-react";
 import { cn } from "cn";
@@ -29,7 +27,6 @@ import { CopyText } from "@/components/copy-text";
 import {
   MetaRow,
   MobileBackLink,
-  safeUrlOrigin,
   SectionBlock,
   StepProgressBar,
 } from "@/components/detail-layout";
@@ -73,7 +70,8 @@ import {
   signedMoneyDelta,
 } from "@/lib/format";
 import { useDetailPair } from "@/hooks/use-detail-pair";
-import { runDetailAction, useReminderAction } from "@/lib/detail-actions";
+import { useDetailActions, useReminderAction } from "@/lib/detail-actions";
+import { DeliveryAction } from "@/features/notifications/delivery-action";
 import { useOperationKey } from "@/lib/idempotency";
 import {
   CHECKOUT_STATUS_META,
@@ -91,14 +89,11 @@ import {
   webhookEventLabel,
 } from "@/lib/labels";
 import { scopedPath } from "@/lib/scope";
-import { canRedeliverWebhook } from "@/lib/webhook-actions";
 import {
   closeOrder,
   fetchOrderDeliveries,
   fetchOrderDetail,
   orderCheckoutRedirectUrl,
-  redeliverWebhook,
-  retryWebhook,
   setOrderRefundMark,
   submitReverseMatch,
 } from "@/lib/site-api";
@@ -150,7 +145,7 @@ type OrderDetailProps = {
 type OrderDialog =
   | { kind: "close" | "json" }
   | { kind: "manual"; order: AdminOrderDetail }
-  | { kind: "reverse" | "redeliver"; id: string }
+  | { kind: "reverse"; id: string }
   | {
       kind: "refund";
       orderId: string;
@@ -188,18 +183,17 @@ function OrderPane({
   const systemName = settings?.display.system_name?.trim() || "PerPay";
   const getOpKey = useOperationKey();
   const [dialog, setDialog] = useState<OrderDialog | null>(null);
-  const [pending, setPending] = useState<string[]>([]);
+  const [pending, run] = useDetailActions("order", siteId, orderId);
   const [refundMarked, setRefundMarked] = useState(false);
   const [refundNote, setRefundNote] = useState("");
   const [noteExpanded, setNoteExpanded] = useState(false);
-  const [reminderBusyId, changeReminder] = useReminderAction(siteId, "FINANCIAL_EXCEPTION", {
+  const [reminderBusyId, changeReminder] = useReminderAction(siteId, "FINANCIAL_EXCEPTION", orderId, {
     ignored: "已忽略此异常提醒",
     restored: "已恢复异常提醒",
     failure: "更新提醒状态失败",
   });
 
   const reverseMatchId = dialog?.kind === "reverse" ? dialog.id : null;
-  const redeliverId = dialog?.kind === "redeliver" ? dialog.id : null;
   const manualOrder = dialog?.kind === "manual" ? dialog.order : null;
   const refundTarget = dialog?.kind === "refund" ? dialog : null;
   const refundSaving = pending.includes("refund");
@@ -371,11 +365,6 @@ function OrderPane({
     if (!open) setDialog(current => current === dialog ? null : current);
   }
 
-  // Distinct webhook deliveries can be retried concurrently.
-  function track(key: string) {
-    return (busy: boolean) => setPending(keys => busy ? [...keys, key] : keys.filter(value => value !== key));
-  }
-
   function confirm(
     failure: string,
     success: string,
@@ -385,7 +374,7 @@ function OrderPane({
   ) {
     if (!dialog || staleOrder || pending.includes(dialog.kind)) return;
     const target = "id" in dialog ? dialog.kind + ":" + dialog.id : dialog.kind;
-    return runDetailAction(track(dialog.kind), failure, async () => {
+    return run(dialog.kind, failure, async () => {
       await send(getOpKey(payload, target));
       toast.add({ title: success, type: "success" });
       dismiss(false);
@@ -439,26 +428,6 @@ function OrderPane({
         void queryClient.refetchQueries({ queryKey: ["order-detail", siteId, orderId], exact: true, type: "active" });
       }
     });
-  };
-
-  const handleRetry = (deliveryId: string) => {
-    const key = "retry:" + deliveryId;
-    if (staleDeliveries || pending.includes(key)) return;
-    return runDetailAction(track(key), "重试失败", async () => {
-      await retryWebhook(siteId, deliveryId);
-      toast.add({ title: "已安排立即重试通知", type: "success" });
-    });
-  };
-
-  const redeliveryTarget = deliveries.find((item) => item.delivery.delivery_id === redeliverId);
-  const canConfirmRedelivery = !staleDeliveries && !!redeliveryTarget &&
-    canRedeliverWebhook(redeliveryTarget, redeliveryTarget.delivery.status);
-  const handleRedeliver = (reason: string) => {
-    if (!canConfirmRedelivery || !redeliverId) return;
-    return confirm("补发失败", "已创建补发通知任务", reason, redelivery_id => redeliverWebhook(siteId, redeliverId, {
-      redelivery_id,
-      reason,
-    }));
   };
 
   const highlightManualSettle =
@@ -807,13 +776,6 @@ function OrderPane({
               label: d.status,
               tone: "muted" as const,
             };
-            const retrying = pending.includes("retry:" + d.delivery_id);
-            const canRetry =
-              !staleDeliveries &&
-              item.is_latest &&
-              !item.redelivery_blocked_reason &&
-              d.status === "RETRY_WAIT";
-            const canRedeliver = !staleDeliveries && canRedeliverWebhook(item, d.status);
             const lastHttp =
               [...item.attempts].reverse().find((a) => a.outcome !== "STARTED")?.http_status ??
               item.attempts.at(-1)?.http_status ??
@@ -893,32 +855,14 @@ function OrderPane({
                     >
                       详情
                     </Button>
-                    {canRetry && !demoReadOnly && (
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        disabled={retrying}
-                        onClick={() => void handleRetry(d.delivery_id)}
-                      >
-                        {retrying ? (
-                          <Spinner data-icon="inline-start" aria-hidden="true" />
-                        ) : (
-                          <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-                        )}
-                        重试
-                      </Button>
-                    )}
-                    {canRedeliver && !demoReadOnly && (
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={() => {
-                          if (!staleDeliveries) setDialog({ kind: "redeliver", id: d.delivery_id });
-                        }}
-                      >
-                        <SendIcon data-icon="inline-start" aria-hidden="true" />
-                        补发
-                      </Button>
+                    {!staleDeliveries && !demoReadOnly && (
+                      <DeliveryAction
+                        siteId={siteId}
+                        detail={item}
+                        siteName={resolvedSiteName}
+                        orderNo={order.merchant_order_no}
+                        compact
+                      />
                     )}
                   </div>
                 </div>
@@ -1248,33 +1192,6 @@ function OrderPane({
         reasonRequired
         reasonPlaceholder="例如：误关联至其他买家同额转账"
         onConfirm={handleReverse}
-      />
-
-      <ConfirmDialog
-        open={canConfirmRedelivery}
-        onOpenChange={dismiss}
-        title="补发回调通知"
-        description="将向业务网站再次发送这条通知。请先确认商户不会重复发货或充值。"
-        summary={redeliveryTarget && (
-          <>
-            <span>{resolvedSiteName} · {webhookEventLabel(redeliveryTarget.event.event_type)}</span>
-            <span className="font-mono text-xs">{order.merchant_order_no}</span>
-            <span className="text-xs text-muted-foreground">
-              目标域名{" "}
-              <span className="font-mono text-foreground">
-                {redeliveryTarget.target.allowed_origin?.trim() ||
-                  safeUrlOrigin(redeliveryTarget.target.target_url) ||
-                  "—"}
-              </span>
-            </span>
-          </>
-        )}
-        confirmLabel="确认补发"
-        pending={pending.includes("redeliver")}
-        reasonLabel="补发原因"
-        reasonRequired
-        reasonPlaceholder="例如：业务站短暂故障已恢复"
-        onConfirm={handleRedeliver}
       />
 
       <Dialog
