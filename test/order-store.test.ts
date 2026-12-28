@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { constants } from "node:sqlite";
 import { describe, it } from "node:test";
 
 import { AppDatabase } from "../src/database/database.ts";
@@ -1070,6 +1071,30 @@ describe("OrderStore", () => {
         undefined,
       );
       assert.equal(store.closeOrder("different-client", created.aggregate.order.orderId), undefined);
+    });
+  });
+
+  it("lists administrator orders without reading checkout credentials or QR payloads", async () => {
+    await withStore(async ({ database, store }) => {
+      syncProfile(store, "https://qr.example.test/admin-list");
+      const created = store.createOrder(createInput(requestFor("list-private", "list-private", 1500)));
+      assert.equal(created.kind, "created");
+      const connection = database.read(db => db);
+      connection.setAuthorizer((action, table, column) => {
+        if (action === constants.SQLITE_READ && (
+          (table === "checkout_sessions" && column === "token_digest") ||
+          (table === "collection_profiles" && column === "code_payload")
+        )) return constants.SQLITE_DENY;
+        return constants.SQLITE_OK;
+      });
+      try {
+        const filters = { checkoutStatus: null, paymentStatus: null };
+        const page = store.adminOrderPage(filters, null, 20);
+        assert.deepEqual(page.orders, [{ order: created.aggregate.order, webhookTarget: null }]);
+        assert.equal(store.adminOrderPage({ ...filters, checkoutStatus: "EXPIRED" }, null, 20).orders.length, 0);
+      } finally {
+        connection.setAuthorizer(null);
+      }
     });
   });
 

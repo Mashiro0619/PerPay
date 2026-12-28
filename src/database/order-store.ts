@@ -689,7 +689,7 @@ export class OrderStore {
     return this.#currentOrders(connection => {
       const rows = selectOrdersById(connection).all(requested, apiClientId) as unknown as AggregateRow[];
       if (rows.length !== ids.length || rows.some((row, index) => row.order_id !== ids[index])) return [];
-      return rows.map(mapAggregate);
+      return rows.map((row) => decodeOrder(row));
     }, withCheckoutToken);
   }
 
@@ -813,11 +813,11 @@ export class OrderStore {
       } else if (filters.checkoutStatus === "CLOSED") {
         where.push("orders.checkout_status = 'CLOSED'");
       }
-      select = AGGREGATE_SELECT + (where.length ? " WHERE " + where.join(" AND ") : "");
+      select = ADMIN_ORDER_SELECT + (where.length ? " WHERE " + where.join(" AND ") : "");
     }
 
     const statement = connection.prepare(`${select} ORDER BY ${seek.orderBy} LIMIT ?`);
-    const readRows = () => statement.all(...parameters, limit + 1) as unknown as AggregateRow[];
+    const readRows = () => statement.all(...parameters, limit + 1) as unknown as AdminOrderRow[];
     let rows = readRows();
     if (canExpire) {
       const due = rows.filter(row => row.checkout_status === "OPEN" && toSafeInteger(row.expires_at, "order expiry") <= now);
@@ -1292,7 +1292,7 @@ function insertOrderEvent(
   });
 }
 
-type AggregateRow = {
+type AdminOrderRow = {
   order_id: string;
   api_client_id: string;
   alipay_account_id: string;
@@ -1326,16 +1326,10 @@ type AggregateRow = {
   closed_at: bigint | number | null;
   updated_at: bigint | number;
   order_version: bigint | number;
-  checkout_id: string;
-  token_digest: string;
   token_key_version: bigint | number;
   terminal_observation_milliseconds: bigint | number;
   profile_version: bigint | number;
   provider_account_key: string;
-  code_payload: string;
-  payload_fingerprint: string;
-  profile_fingerprint: string;
-  evidence_policy: "UNIQUE_AMOUNT_AUTO";
   profile_created_at: bigint | number;
   webhook_target_request_fingerprint: string | null;
   target_id: string | null;
@@ -1348,9 +1342,29 @@ type AggregateRow = {
   target_created_at: bigint | number | null;
 };
 
-const AGGREGATE_SELECT = `
+type AggregateRow = AdminOrderRow & {
+  checkout_id: string;
+  token_digest: string;
+  code_payload: string;
+  payload_fingerprint: string;
+  profile_fingerprint: string;
+  evidence_policy: "UNIQUE_AMOUNT_AUTO";
+};
+
+// Keep the joins and integrity checks on every path. Only a full order needs
+// the checkout credentials and the actual collection code.
+const CHECKOUT_COLUMNS = `
+    checkout.checkout_id,
+    checkout.token_digest,
+    profile.code_payload,
+    profile.payload_fingerprint,
+    profile.profile_fingerprint,
+    profile.evidence_policy,`;
+
+function orderSelect(view: "page" | "full", index?: string) {
+  return `
   SELECT
-    orders.order_id,
+    orders.order_id,${view === "full" ? CHECKOUT_COLUMNS : ""}
     orders.api_client_id,
     orders.alipay_account_id,
     orders.merchant_order_no,
@@ -1383,17 +1397,11 @@ const AGGREGATE_SELECT = `
     orders.closed_at,
     orders.updated_at,
     orders.version AS order_version,
-    checkout.checkout_id,
-    checkout.token_digest,
     checkout.token_key_version,
     checkout.terminal_observation_milliseconds,
     profile.version AS profile_version,
     COALESCE(profile_provider.provider_account_key, profile.provider_account_key)
       AS provider_account_key,
-    profile.code_payload,
-    profile.payload_fingerprint,
-    profile.profile_fingerprint,
-    profile.evidence_policy,
     profile.created_at AS profile_created_at,
     orders.webhook_target_request_fingerprint,
     target.target_id,
@@ -1404,33 +1412,29 @@ const AGGREGATE_SELECT = `
     target.request_fingerprint AS target_request_fingerprint,
     target.request_fingerprint_version AS target_request_fingerprint_version,
     target.created_at AS target_created_at
-  FROM payment_orders AS orders
+  FROM payment_orders AS orders${index ? " INDEXED BY " + index : ""}
   JOIN checkout_sessions AS checkout ON checkout.order_id = orders.order_id
   JOIN collection_profiles AS profile ON profile.profile_id = orders.collection_profile_id
   LEFT JOIN collection_profile_provider_accounts AS profile_provider
     ON profile_provider.profile_id = profile.profile_id
   LEFT JOIN webhook_targets AS target ON target.order_id = orders.order_id
 `;
+}
 
-const ADMIN_ORDER_CHECKOUT_SELECT = AGGREGATE_SELECT.replace(
-  "FROM payment_orders AS orders",
-  "FROM payment_orders AS orders INDEXED BY payment_orders_checkout_created_idx",
-);
-
-const ADMIN_ORDER_CHECKOUT_PAYMENT_SELECT = AGGREGATE_SELECT.replace(
-  "FROM payment_orders AS orders",
-  "FROM payment_orders AS orders INDEXED BY payment_orders_checkout_payment_created_idx",
-);
+const AGGREGATE_SELECT = orderSelect("full");
+const ADMIN_ORDER_SELECT = orderSelect("page");
+const ADMIN_ORDER_CHECKOUT_SELECT = orderSelect("page", "payment_orders_checkout_created_idx");
+const ADMIN_ORDER_CHECKOUT_PAYMENT_SELECT = orderSelect("page", "payment_orders_checkout_payment_created_idx");
 
 function buildStoredAdminOrderPage(
-  rows: readonly AggregateRow[],
+  rows: readonly AdminOrderRow[],
   limit: number,
   query?: ListQuery<OrderSort>,
 ): StoredAdminOrderPage {
   const selected = rows.slice(0, limit);
   const last = selected.at(-1);
   return Object.freeze({
-    orders: Object.freeze(selected.map((row) => mapStoredAdminOrder(mapAggregate(row)))),
+    orders: Object.freeze(selected.map((row) => decodeOrder(row))),
     nextCursor: rows.length > limit && last
       ? Object.freeze({
           createdAt: toSafeInteger(last.created_at, "administrator order cursor time"),
@@ -1445,7 +1449,7 @@ function orderLookup<Keys extends [string] | [string, string]>(where: string) {
   const select = statementFor(`${AGGREGATE_SELECT} WHERE ${where}`);
   return (connection: DatabaseSync, ...keys: Keys): OrderSnapshot | undefined => {
     const row = select(connection).get(...keys) as AggregateRow | undefined;
-    return row ? mapAggregate(row) : undefined;
+    return row ? decodeOrder(row) : undefined;
   };
 }
 
@@ -1469,38 +1473,25 @@ const selectOrdersById = statementFor(`
   ORDER BY requested.key
 `);
 
-function mapAggregate(row: AggregateRow): OrderSnapshot {
-  const idempotencyDigestVersion = toSafeInteger(
-    row.idempotency_key_digest_version,
-    "idempotency key digest version",
+function checkedVersion<T extends number>(raw: bigint | number, label: string, current: T, legacy?: T): T {
+  const version = toSafeInteger(raw, `${label} version`);
+  if (version === current) return current;
+  if (version === legacy) return legacy;
+  throw new Error(`unsupported ${label} version ${version}`);
+}
+
+function decodeOrder(row: AggregateRow): OrderSnapshot;
+function decodeOrder(row: AdminOrderRow): StoredAdminOrder;
+function decodeOrder(row: AdminOrderRow | AggregateRow): StoredAdminOrder | OrderSnapshot {
+  checkedVersion(row.idempotency_key_digest_version, "idempotency key digest", IDEMPOTENCY_KEY_DIGEST_VERSION);
+  const fingerprintVersion = checkedVersion(
+    row.request_fingerprint_version, "request fingerprint", CREATE_ORDER_REQUEST_FINGERPRINT_VERSION, 1,
   );
-  if (idempotencyDigestVersion !== IDEMPOTENCY_KEY_DIGEST_VERSION) {
-    throw new Error(`unsupported idempotency key digest version ${idempotencyDigestVersion}`);
-  }
-  const fingerprintVersion = toSafeInteger(
-    row.request_fingerprint_version,
-    "request fingerprint version",
-  );
-  if (fingerprintVersion !== 1 && fingerprintVersion !== CREATE_ORDER_REQUEST_FINGERPRINT_VERSION) {
-    throw new Error(`unsupported request fingerprint version ${fingerprintVersion}`);
-  }
-  const noteFingerprintVersion = toSafeInteger(
-    row.note_fingerprint_version,
-    "order note fingerprint version",
-  );
-  if (noteFingerprintVersion !== ORDER_NOTE_FINGERPRINT_VERSION) {
-    throw new Error(`unsupported order note fingerprint version ${noteFingerprintVersion}`);
-  }
+  checkedVersion(row.note_fingerprint_version, "order note fingerprint", ORDER_NOTE_FINGERPRINT_VERSION);
   if (row.note_fingerprint !== fingerprintOrderNote(row.note)) {
     throw new Error("order note fingerprint does not match its note");
   }
-  const returnUrlFingerprintVersion = toSafeInteger(
-    row.return_url_fingerprint_version,
-    "order return URL fingerprint version",
-  );
-  if (returnUrlFingerprintVersion !== ORDER_RETURN_URL_FINGERPRINT_VERSION) {
-    throw new Error(`unsupported order return URL fingerprint version ${returnUrlFingerprintVersion}`);
-  }
+  checkedVersion(row.return_url_fingerprint_version, "order return URL fingerprint", ORDER_RETURN_URL_FINGERPRINT_VERSION);
   if (row.return_url_fingerprint !== fingerprintOrderReturnUrl(row.return_url)) {
     throw new Error("order return URL fingerprint does not match its return URL");
   }
@@ -1541,40 +1532,38 @@ function mapAggregate(row: AggregateRow): OrderSnapshot {
     updatedAt: toSafeInteger(row.updated_at, "updated time"),
     version: toSafeInteger(row.order_version, "order version"),
   };
+  const tokenKeyVersion = toSafeInteger(row.token_key_version, "checkout token key version");
+  const terminalObservationMilliseconds = toSafeInteger(
+    row.terminal_observation_milliseconds,
+    "checkout terminal observation interval",
+  );
+  const profileVersion = toSafeInteger(row.profile_version, "collection profile version");
+  const profileCreatedAt = toSafeInteger(row.profile_created_at, "collection profile creation time");
+  const webhookTarget = mapWebhookTarget(row);
+  if (!("checkout_id" in row)) return Object.freeze({ order, webhookTarget });
+
   return {
     order,
     checkout: {
       checkoutId: row.checkout_id,
       orderId: row.order_id,
       tokenDigest: row.token_digest,
-      tokenKeyVersion: toSafeInteger(row.token_key_version, "checkout token key version"),
-      terminalObservationMilliseconds: toSafeInteger(
-        row.terminal_observation_milliseconds,
-        "checkout terminal observation interval",
-      ),
+      tokenKeyVersion,
+      terminalObservationMilliseconds,
     },
     collectionProfile: {
       profileId: row.collection_profile_id,
       alipayAccountId: row.alipay_account_id,
-      version: toSafeInteger(row.profile_version, "collection profile version"),
+      version: profileVersion,
       providerAccountKey: row.provider_account_key,
       codePayload: row.code_payload,
       payloadFingerprint: row.payload_fingerprint,
       profileFingerprint: row.profile_fingerprint,
       evidencePolicy: row.evidence_policy,
-      createdAt: toSafeInteger(row.profile_created_at, "collection profile creation time"),
+      createdAt: profileCreatedAt,
     },
-    webhookTarget: mapWebhookTarget(row),
+    webhookTarget,
   };
-}
-
-function mapStoredAdminOrder(
-  aggregate: OrderSnapshot,
-): StoredAdminOrder {
-  return Object.freeze({
-    order: aggregate.order,
-    webhookTarget: aggregate.webhookTarget,
-  });
 }
 
 function mapStoredAdminOrderDetail(
@@ -1583,7 +1572,8 @@ function mapStoredAdminOrderDetail(
   now: number,
 ): StoredAdminOrderDetail {
   return {
-    ...mapStoredAdminOrder(aggregate),
+    order: aggregate.order,
+    webhookTarget: aggregate.webhookTarget,
     checkoutAvailable: checkoutAvailable(aggregate, now),
     events: readAdminOrderEvents(connection, aggregate.order.orderId),
   };
@@ -1618,7 +1608,7 @@ function readAdminOrderEvents(
   })));
 }
 
-function mapWebhookTarget(row: AggregateRow): StoredWebhookTarget | null {
+function mapWebhookTarget(row: AdminOrderRow): StoredWebhookTarget | null {
   const values = [
     row.target_id,
     row.target_format,
