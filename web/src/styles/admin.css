@@ -2,9 +2,9 @@
    admin sign-in and isolated checkout preview tokens.
    NOTE: Never use color-mix(in oklch, ...) — stick to oklab or OKLCH literals. */
 
-/* The admin lists reserve a scrollbar gutter. Let the sign-in background
-   reach both edges when the page fits without a scrollbar. */
-html:has([data-admin-auth]) {
+/* The admin lists reserve a scrollbar gutter. Let full-bleed views (sign-in,
+   checkout studio) reach both edges when the page fits without a scrollbar. */
+html:has([data-admin-auth], [data-checkout-studio]) {
   scrollbar-gutter: auto;
 }
 
@@ -271,15 +271,57 @@ html:has(#root) {
       box-shadow var(--motion-fast) ease,
       text-decoration-color var(--motion-fast) ease;
   }
+
+  /* Tactile architectural surface refinement (solid opaque backgrounds stay intact for WCAG AA) */
+  .admin-card-interactive {
+    transition:
+      border-color var(--motion-fast) var(--motion-ease-move),
+      box-shadow var(--motion-fast) var(--motion-ease-move),
+      background-color var(--motion-fast) var(--motion-ease-move);
+  }
+
   @media (hover: hover) {
     .admin-copy-inline:hover {
       text-decoration-color: color-mix(in oklab, var(--foreground) 38%, transparent);
     }
+    .admin-card-interactive:hover {
+      border-color: color-mix(in oklab, var(--foreground) 22%, var(--border));
+      box-shadow: 0 2px 10px -2px color-mix(in oklab, var(--foreground) 7%, transparent);
+    }
+  }
+
+  .admin-surface-elevated {
+    box-shadow:
+      0 1px 2px oklch(0.145 0 0 / 6%),
+      0 12px 32px -10px oklch(0.145 0 0 / 16%);
+  }
+  .dark .admin-surface-elevated {
+    box-shadow:
+      inset 0 1px 0 oklch(1 0 0 / 5%),
+      0 8px 28px -8px oklch(0 0 0 / 60%);
+  }
+
+  /* Floating bar smooth entry & exit using @starting-style when motion is allowed */
+  @media (prefers-reduced-motion: no-preference) {
+    .admin-float-enter {
+      transition:
+        opacity var(--motion-base) var(--motion-ease-enter),
+        translate var(--motion-base) var(--motion-ease-enter);
+      @starting-style {
+        opacity: 0;
+        translate: 0 10px;
+      }
+    }
+    .admin-float-enter[data-state="closed"] {
+      transition:
+        opacity var(--motion-fast) var(--motion-ease-exit),
+        translate var(--motion-fast) var(--motion-ease-exit);
+    }
   }
 }
 
-/* Horizontal scroll rails: hidden scrollbar + modern CSS scroll-driven edge-fade
-   masks (with IntersectionObserver `.is-fade-start`/`.is-fade-end` fallback). */
+/* Scroll-driven edge-fade masks: horizontal rails (with IntersectionObserver
+   `.is-fade-start`/`.is-fade-end` fallback) and vertical tall popovers. */
 @property --fade-start {
   syntax: "<length>";
   inherits: false;
@@ -341,6 +383,25 @@ html:has(#root) {
   }
 }
 
+/* Vertical scroll fade for tall popovers (e.g., workspace switcher list) */
+@supports (animation-timeline: scroll(self block)) and (mask-image: linear-gradient(to bottom, transparent, black)) {
+  .admin-vscroll-fade {
+    --fade-size: 1.25rem;
+    mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      black var(--fade-start),
+      black calc(100% - var(--fade-end)),
+      transparent
+    );
+    animation:
+      admin-reveal-fade-start 1ms linear both,
+      admin-hide-fade-end 1ms linear both;
+    animation-timeline: scroll(self block);
+    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+  }
+}
+
 /* Keep both inbox panes native. The transparent border leaves a wider drag target. */
 @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
   .work-items-scroll {
@@ -377,90 +438,6 @@ html:has(#root) {
 
     .work-items-scroll::-webkit-scrollbar-thumb:active {
       background-color: color-mix(in oklab, var(--foreground) 52%, transparent);
-    }
-  }
-}
-
-/* Vertical scroll fade for tall popovers (e.g., workspace switcher list) */
-@property --vfade-start {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
-}
-@property --vfade-end {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
-}
-@keyframes admin-reveal-vfade-start {
-  to {
-    --vfade-start: 1.25rem;
-  }
-}
-@keyframes admin-hide-vfade-end {
-  from {
-    --vfade-end: 1.25rem;
-  }
-}
-@supports (animation-timeline: scroll(self block)) and (mask-image: linear-gradient(to bottom, transparent, black)) {
-  .admin-vscroll-fade {
-    mask-image: linear-gradient(
-      to bottom,
-      transparent,
-      black var(--vfade-start),
-      black calc(100% - var(--vfade-end)),
-      transparent
-    );
-    animation:
-      admin-reveal-vfade-start 1ms linear both,
-      admin-hide-vfade-end 1ms linear both;
-    animation-timeline: scroll(self block);
-    animation-range: 0 1.25rem, calc(100% - 1.25rem) 100%;
-  }
-}
-
-@layer components {
-  /* Tactile architectural surface refinement (solid opaque backgrounds stay intact for WCAG AA) */
-  .admin-card-interactive {
-    transition:
-      border-color var(--motion-fast) var(--motion-ease-move),
-      box-shadow var(--motion-fast) var(--motion-ease-move),
-      background-color var(--motion-fast) var(--motion-ease-move);
-  }
-  @media (hover: hover) {
-    .admin-card-interactive:hover {
-      border-color: color-mix(in oklab, var(--foreground) 22%, var(--border));
-      box-shadow: 0 2px 10px -2px color-mix(in oklab, var(--foreground) 7%, transparent);
-    }
-  }
-  .admin-surface-elevated {
-    box-shadow:
-      0 1px 2px oklch(0.145 0 0 / 6%),
-      0 12px 32px -10px oklch(0.145 0 0 / 16%);
-  }
-  .dark .admin-surface-elevated {
-    box-shadow:
-      inset 0 1px 0 oklch(1 0 0 / 5%),
-      0 8px 28px -8px oklch(0 0 0 / 60%);
-  }
-}
-
-@layer components {
-  /* Floating bar smooth entry & exit using @starting-style when motion is allowed */
-  @media (prefers-reduced-motion: no-preference) {
-    .admin-float-enter {
-      transition:
-        opacity var(--motion-base) var(--motion-ease-enter),
-        translate var(--motion-base) var(--motion-ease-enter);
-      @starting-style {
-        opacity: 0;
-        translate: 0 10px;
-      }
-    }
-    .admin-float-enter[data-state="closed"] {
-      transition:
-        opacity var(--motion-fast) var(--motion-ease-exit),
-        translate var(--motion-fast) var(--motion-ease-exit);
     }
   }
 }
@@ -575,10 +552,6 @@ html:has(#root) {
 }
 .dark [data-accent-swatch="amber"] {
   background-color: oklch(0.79 0.14 75);
-}
-
-html:has([data-checkout-studio]) {
-  scrollbar-gutter: auto;
 }
 
 /* ── Studio v2: CSP-safe Auto-Fit Canvas Scaling (0 inline styles) ───────── */
