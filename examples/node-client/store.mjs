@@ -366,16 +366,17 @@ export class DemoStore {
         this.#moveJobs('SYNCING', 'PENDING');
         this.#moveReviews('SYNCING', 'PENDING');
       }
-      const pending = this.#statement(`WITH disputes AS (
-        SELECT merchant_order_no FROM fulfillment_jobs JOIN orders USING (merchant_order_no)
-          WHERE state='DONE' AND json_extract(snapshot_json,'$.payment_status')='DISPUTED'
-      ) SELECT count(*) AS total, (SELECT count(*) FROM disputes) AS fulfilled FROM (
-        SELECT merchant_order_no FROM payment_reviews
-        UNION SELECT merchant_order_no FROM disputes
-        UNION SELECT merchant_order_no FROM fulfillment_jobs JOIN orders USING (merchant_order_no)
-          WHERE state='HELD' AND json_extract(snapshot_json,'$.payment_status')='CONFIRMED'
-            AND json_extract(snapshot_json,'$.refund_status')='NONE'
-      )`).get();
+      // A job can also have an open review. Count the order once, but report every fulfilled dispute.
+      const pending = this.#statement(`SELECT
+          (SELECT count(*) FROM payment_reviews) + count(*) FILTER (WHERE r.merchant_order_no IS NULL) AS total,
+          count(*) FILTER (WHERE j.state='DONE') AS fulfilled
+        FROM fulfillment_jobs j JOIN orders USING (merchant_order_no)
+        LEFT JOIN payment_reviews r USING (merchant_order_no)
+        WHERE j.state IN ('DONE', 'HELD') AND (
+          (j.state='DONE' AND json_extract(snapshot_json,'$.payment_status')='DISPUTED')
+          OR (j.state='HELD' AND json_extract(snapshot_json,'$.payment_status')='CONFIRMED'
+              AND json_extract(snapshot_json,'$.refund_status')='NONE')
+        )`).get();
       this.#saveMeta('events_cursor', next);
       return { count: data.length, more: page.has_more || Boolean(this.recovery()), review: pending.total,
         ...(pending.fulfilled ? { fulfilled_disputes: pending.fulfilled } : {}) };
