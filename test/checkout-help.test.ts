@@ -12,6 +12,12 @@ it("validates navigation targets without fetching them", () => {
     checkoutHelpUrl("https://help.example.com:8443/support"),
     "https://help.example.com:8443/support",
   );
+  const root = "https://help.example.com/";
+  const boundary = root.padEnd(2048, "x");
+  assert.equal(checkoutHelpUrl(boundary), boundary);
+  assert.equal(checkoutHelpUrl(boundary + "x"), null);
+  // Encoding non-ASCII paths can cross the byte limit during URL normalization.
+  assert.equal(checkoutHelpUrl(root + "文".repeat(300)), null);
   for (const url of [
     "http://shop.example.com/help",
     "https://localhost/",

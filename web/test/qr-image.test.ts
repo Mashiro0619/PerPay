@@ -106,6 +106,9 @@ describe("local QR image decoding", () => {
   });
 
   it("enforces the UTF-8 byte limit rather than JavaScript string length", async () => {
+    const exact = "界".repeat(777);
+    mockImage(exact);
+    await expect(decodeQrImage(imageFile(), new AbortController().signal)).resolves.toBe(exact);
     mockImage("界".repeat(780));
     await expect(decodeQrImage(imageFile(), new AbortController().signal)).rejects.toThrow("收款码链接过长");
   });

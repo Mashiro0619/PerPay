@@ -1,3 +1,6 @@
+import { MAX_COLLECTION_CODE_PAYLOAD_BYTES } from "../../src/shared/collection-code.ts";
+import { withinCodePointLimit, withinUtf8Limit } from "../../src/shared/text.ts";
+
 const maximumFileBytes = 10 * 1024 * 1024;
 const maximumPixels = 24_000_000;
 const maximumImageEdge = 8192;
@@ -51,11 +54,13 @@ export async function decodeQrImage(file: File, signal: AbortSignal): Promise<st
       const code = readQr(image.data, image.width, image.height, { inversionAttempts: "attemptBoth" });
       if (code) {
         const payload = code.data;
-        if (Array.from(payload).length < 8 || /[\ud800-\udfff]/u.test(payload) ||
+        if (withinCodePointLimit(payload, 7) || /[\ud800-\udfff]/u.test(payload) ||
           payload !== payload.trim() || /[\u0000-\u001f\u007f]/.test(payload)) {
           throw new Error("二维码内容格式不正确，请换一张收款码图片。");
         }
-        if (new TextEncoder().encode(payload).length > 2331) throw new Error("收款码链接过长，请换一张收款码图片。");
+        if (!withinUtf8Limit(payload, MAX_COLLECTION_CODE_PAYLOAD_BYTES)) {
+          throw new Error("收款码链接过长，请换一张收款码图片。");
+        }
         return payload;
       }
       if (longestEdge <= edge) break;

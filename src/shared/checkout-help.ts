@@ -1,10 +1,14 @@
+import { withinUtf8Limit } from "./text.ts";
+
+const MAX_HELP_URL_BYTES = 2048;
+
 /** Public navigation only. Never resolves or fetches the configured target. */
 export function checkoutHelpUrl(value: unknown): string | null {
   if (
     typeof value !== "string" ||
     !value ||
     value !== value.trim() ||
-    new TextEncoder().encode(value).length > 2048 ||
+    !withinUtf8Limit(value, MAX_HELP_URL_BYTES) ||
     /[\p{Cc}\p{Cs}]/u.test(value) ||
     /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(value)
   )
@@ -26,7 +30,7 @@ export function checkoutHelpUrl(value: unknown): string | null {
         .every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
     )
       return null;
-    return new TextEncoder().encode(url.href).length <= 2048 ? url.href : null;
+    return withinUtf8Limit(url.href, MAX_HELP_URL_BYTES) ? url.href : null;
   } catch {
     return null;
   }

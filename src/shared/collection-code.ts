@@ -1,9 +1,11 @@
+import { withinUtf8Limit } from "./text.ts";
+
 /** Shared by the settings API and admin UI; never verifies the recipient account. */
 export const MAX_COLLECTION_CODE_PAYLOAD_BYTES = 2_331;
 const COLLECTION_CODE_PATTERN = /^https?:\/\/qr\.alipay\.com\/([A-Za-z0-9_-]+)(?:\?[^#]*)?$/i;
 
 export function collectionCodeError(value: string): string | null {
-  if (new TextEncoder().encode(value).length > MAX_COLLECTION_CODE_PAYLOAD_BYTES) {
+  if (!withinUtf8Limit(value, MAX_COLLECTION_CODE_PAYLOAD_BYTES)) {
     return "收款码链接过长，请核对是否为正常的支付宝收款码。";
   }
   // Alipay's original QR links may use uppercase characters or HTTP. Preserve
