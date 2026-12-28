@@ -45,21 +45,11 @@ function siteBody<B extends { api_client_id?: string; api_client_ids?: string[] 
   return body;
 }
 
-function siteEntry(
-  clientId: string,
-  ledgerEntryId: string,
-  orderId: string | undefined,
-  signal?: AbortSignal,
-) {
-  return {
-    path: { clientId, ledgerEntryId },
-    query: orderId ? { order_id: orderId } : undefined,
-    signal,
-  };
-}
+// Build the input once and bind the site only at the SDK call. Both endpoints
+// stay type-checked, including the case where the site has a narrower query.
+type ScopedInput = { path?: object; query?: object; body?: object; signal?: AbortSignal };
 
-// Each resource prepares the same request in both views. Only its site path differs.
-function scopedResource<Args extends unknown[], Input extends { path: object }, Data>(
+function scopedResource<Args extends unknown[], Input extends ScopedInput, Data>(
   request: (...args: Args) => Input,
   globalRequest: (input: Input) => Promise<SdkReply<Data>>,
   siteRequest: (input: Input & { path: { clientId: string } }) => Promise<SdkReply<NoInfer<Data>>>,
@@ -72,49 +62,35 @@ function scopedResource<Args extends unknown[], Input extends { path: object }, 
   };
 }
 
-export function fetchAnalytics(clientId: string | null, range: 7 | 30 | 90, signal?: AbortSignal) {
-  return result(
-    clientId
-      ? api.siteGetAdministratorSystemAnalytics({ path: { clientId }, query: { range }, signal })
-      : api.getAdministratorSystemAnalytics({ query: { range }, signal }),
-  );
-}
+export const fetchAnalytics = scopedResource(
+  (range: 7 | 30 | 90, signal?: AbortSignal) => ({ query: { range }, signal }),
+  (input) => api.getAdministratorSystemAnalytics(input),
+  (input) => api.siteGetAdministratorSystemAnalytics(input),
+);
 
-export function fetchWorkItemsSummary(clientId: string | null, signal?: AbortSignal) {
-  return result(
-    clientId
-      ? api.siteGetAdministratorWorkItemSummary({ path: { clientId }, signal })
-      : api.getAdministratorWorkItemSummary({ signal }),
-  );
-}
+export const fetchWorkItemsSummary = scopedResource(
+  (signal?: AbortSignal) => ({ signal }),
+  (input) => api.getAdministratorWorkItemSummary(input),
+  (input) => api.siteGetAdministratorWorkItemSummary(input),
+);
 
-export function fetchWorkItems(
-  clientId: string | null,
-  query: NonNullable<ListAdministratorWorkItemsData["query"]>,
-  signal?: AbortSignal,
-) {
-  return result(
-    clientId
-      ? api.siteListAdministratorWorkItems({ path: { clientId }, query: siteQuery(query), signal })
-      : api.listAdministratorWorkItems({ query, signal }),
-  );
-}
+export const fetchWorkItems = scopedResource(
+  (query: NonNullable<ListAdministratorWorkItemsData["query"]>, signal?: AbortSignal) => ({ query, signal }),
+  (input) => api.listAdministratorWorkItems(input),
+  ({ path, query, signal }) => api.siteListAdministratorWorkItems({ path, query: siteQuery(query), signal }),
+);
 
-export function ignoreSelectedWorkItems(clientId: string | null, body: IgnoreSelectedWorkItemsRequest) {
-  return result(
-    clientId
-      ? api.siteIgnoreSelectedAdministratorWorkItems({ path: { clientId }, body: siteBody(body) })
-      : api.ignoreSelectedAdministratorWorkItems({ body }),
-  );
-}
+export const ignoreSelectedWorkItems = scopedResource(
+  (body: IgnoreSelectedWorkItemsRequest) => ({ body }),
+  (input) => api.ignoreSelectedAdministratorWorkItems(input),
+  ({ path, body }) => api.siteIgnoreSelectedAdministratorWorkItems({ path, body: siteBody(body) }),
+);
 
-export function ignoreAllWorkItems(clientId: string | null, body: IgnoreAllWorkItemsRequest) {
-  return result(
-    clientId
-      ? api.siteIgnoreAllAdministratorWorkItems({ path: { clientId }, body: siteBody(body) })
-      : api.ignoreAllAdministratorWorkItems({ body }),
-  );
-}
+export const ignoreAllWorkItems = scopedResource(
+  (body: IgnoreAllWorkItemsRequest) => ({ body }),
+  (input) => api.ignoreAllAdministratorWorkItems(input),
+  ({ path, body }) => api.siteIgnoreAllAdministratorWorkItems({ path, body: siteBody(body) }),
+);
 
 export const restoreWorkItem = scopedResource(
   (type: WorkItemTarget["type"], resourceId: string, operationId: string) => ({
@@ -125,13 +101,11 @@ export const restoreWorkItem = scopedResource(
   (input) => api.siteRestoreAdministratorWorkItem(input),
 );
 
-export function fetchOrders(clientId: string | null, query: OrdersQueryParams, signal?: AbortSignal) {
-  return result(
-    clientId
-      ? api.siteListAdministratorOrders({ path: { clientId }, query: siteQuery(query), signal })
-      : api.listAdministratorOrders({ query, signal }),
-  );
-}
+export const fetchOrders = scopedResource(
+  (query: OrdersQueryParams, signal?: AbortSignal) => ({ query, signal }),
+  (input) => api.listAdministratorOrders(input),
+  ({ path, query, signal }) => api.siteListAdministratorOrders({ path, query: siteQuery(query), signal }),
+);
 
 export function exportOrdersCsv(
   clientId: string | null,
@@ -189,17 +163,11 @@ export function createTestPayment(
   );
 }
 
-export function fetchWebhookDeliveries(
-  clientId: string | null,
-  query: NonNullable<ListWebhookDeliveriesData["query"]>,
-  signal?: AbortSignal,
-) {
-  return result(
-    clientId
-      ? api.siteListWebhookDeliveries({ path: { clientId }, query: siteQuery(query), signal })
-      : api.listWebhookDeliveries({ query, signal }),
-  );
-}
+export const fetchWebhookDeliveries = scopedResource(
+  (query: NonNullable<ListWebhookDeliveriesData["query"]>, signal?: AbortSignal) => ({ query, signal }),
+  (input) => api.listWebhookDeliveries(input),
+  ({ path, query, signal }) => api.siteListWebhookDeliveries({ path, query: siteQuery(query), signal }),
+);
 
 const deliveryRead = (deliveryId: string, signal?: AbortSignal) => ({ path: { deliveryId }, signal });
 
@@ -227,22 +195,17 @@ export const redeliverWebhook = scopedResource(
   (input) => api.siteRedeliverWebhookDelivery(input),
 );
 
-export function batchRetryWebhooks(clientId: string | null, deliveryIds: string[]) {
-  const body = { delivery_ids: deliveryIds };
-  return result(
-    clientId
-      ? api.siteBatchRetryWebhookDeliveries({ path: { clientId }, body })
-      : api.batchRetryWebhookDeliveries({ body }),
-  );
-}
+export const batchRetryWebhooks = scopedResource(
+  (deliveryIds: string[]) => ({ body: { delivery_ids: deliveryIds } }),
+  (input) => api.batchRetryWebhookDeliveries(input),
+  (input) => api.siteBatchRetryWebhookDeliveries(input),
+);
 
-export function batchRedeliverWebhooks(clientId: string | null, body: WebhookBatchRedeliverRequest) {
-  return result(
-    clientId
-      ? api.siteBatchRedeliverWebhookDeliveries({ path: { clientId }, body })
-      : api.batchRedeliverWebhookDeliveries({ body }),
-  );
-}
+export const batchRedeliverWebhooks = scopedResource(
+  (body: WebhookBatchRedeliverRequest) => ({ body }),
+  (input) => api.batchRedeliverWebhookDeliveries(input),
+  (input) => api.siteBatchRedeliverWebhookDeliveries(input),
+);
 
 export const fetchPaymentMatch = scopedResource(
   (paymentMatchId: string, signal?: AbortSignal) => ({ path: { paymentMatchId }, signal }),
@@ -262,39 +225,32 @@ export const fetchMatchCandidate = scopedResource(
   (input) => api.siteGetReconciliationCandidate(input),
 );
 
-export function fetchReconciliationLedger(
-  clientId: string | null,
-  ledgerEntryId: string,
-  orderId: string | undefined,
-  signal?: AbortSignal,
-) {
-  return result(
-    clientId
-      ? api.siteGetReconciliationLedgerEntry(siteEntry(clientId, ledgerEntryId, orderId, signal))
-      : api.getReconciliationLedgerEntry({ path: { ledgerEntryId }, signal }),
-  );
+// Only a site-scoped read can use an order to identify the ledger entry.
+function ledgerRead(ledgerEntryId: string, orderId: string | undefined, signal?: AbortSignal) {
+  return {
+    path: { ledgerEntryId },
+    query: orderId ? { order_id: orderId } : undefined,
+    signal,
+  };
 }
 
-export function fetchReconciliationLedgerCandidates(
-  clientId: string | null,
-  ledgerEntryId: string,
-  orderId: string | undefined,
-  signal?: AbortSignal,
-) {
-  return result(
-    clientId
-      ? api.siteListLedgerEntryCandidates(siteEntry(clientId, ledgerEntryId, orderId, signal))
-      : api.listLedgerEntryCandidates({ path: { ledgerEntryId }, signal }),
-  );
-}
+export const fetchReconciliationLedger = scopedResource(
+  ledgerRead,
+  ({ path, signal }) => api.getReconciliationLedgerEntry({ path, signal }),
+  (input) => api.siteGetReconciliationLedgerEntry(input),
+);
 
-export function submitManualSettlement(clientId: string | null, body: ManualSettlementRequest) {
-  return result(
-    clientId
-      ? api.siteCreateManualSettlement({ path: { clientId }, body })
-      : api.createManualSettlement({ body }),
-  );
-}
+export const fetchReconciliationLedgerCandidates = scopedResource(
+  ledgerRead,
+  ({ path, signal }) => api.listLedgerEntryCandidates({ path, signal }),
+  (input) => api.siteListLedgerEntryCandidates(input),
+);
+
+export const submitManualSettlement = scopedResource(
+  (body: ManualSettlementRequest) => ({ body }),
+  (input) => api.createManualSettlement(input),
+  (input) => api.siteCreateManualSettlement(input),
+);
 
 export const submitReverseMatch = scopedResource(
   (paymentMatchId: string, body: FinancialDecisionRequest) => ({ path: { paymentMatchId }, body }),
