@@ -1,4 +1,6 @@
 import { createRef } from "react";
+import { Link, MemoryRouter, useLocation } from "react-router";
+import { useListSearchParams } from "../src/hooks/use-list-search-params";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ToolbarSearch, type ToolbarSearchHandle } from "../src/components/page-toolbar";
@@ -44,4 +46,44 @@ it("cancels obsolete searches and flushes the current draft through the latest c
   act(() => { vi.advanceTimersByTime(500); });
   expect(current).toHaveBeenCalledOnce();
   expect(previous).not.toHaveBeenCalled();
+});
+
+it("keeps a draft across filter changes but never submits it in another site", () => {
+  function Orders() {
+    const { pathname, search } = useLocation();
+    const { searchParams, searchRef, patchParams } = useListSearchParams();
+    return (
+      <>
+        <ToolbarSearch searchRef={searchRef} value={searchParams.get("q") ?? ""} onChange={(q) => patchParams({ q })} />
+        <Link to="?tab=confirmed">已确认</Link>
+        <Link to="/sites/shop/orders">切换网站</Link>
+        <output>{pathname}{search}</output>
+      </>
+    );
+  }
+
+  render(<MemoryRouter initialEntries={["/orders"]}><Orders /></MemoryRouter>);
+  const input = screen.getByLabelText("搜索");
+  fireEvent.change(input, { target: { value: "旧站草稿" } });
+  fireEvent.click(screen.getByText("已确认"));
+  expect(input).toHaveValue("旧站草稿");
+  fireEvent.click(screen.getByText("切换网站"));
+  act(() => { vi.advanceTimersByTime(500); });
+  expect(input).toHaveValue("");
+  expect(screen.getByRole("status")).toHaveTextContent(/^\/sites\/shop\/orders$/);
+});
+
+it("does not publish an old search after history changes but before the new view commits", () => {
+  const change = vi.fn();
+  const original = window.location.href;
+  const state = window.history.state;
+  render(<ToolbarSearch value="" onChange={change} />);
+  fireEvent.change(screen.getByLabelText("搜索"), { target: { value: "旧站草稿" } });
+  try {
+    window.history.replaceState(null, "", "/sites/shop/orders");
+    act(() => { vi.advanceTimersByTime(260); });
+    expect(change).not.toHaveBeenCalled();
+  } finally {
+    window.history.replaceState(state, "", original);
+  }
 });

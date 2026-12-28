@@ -84,7 +84,9 @@ export function ToolbarSearch({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const timer = useRef<number | undefined>(undefined);
   const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
+  useLayoutEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
 
   function cancelTimer() {
     window.clearTimeout(timer.current);
@@ -100,9 +102,11 @@ export function ToolbarSearch({
       onChangeRef.current(next);
       return;
     }
+    // Browser history may switch sites before React commits the next route.
+    const path = window.location.pathname;
     timer.current = window.setTimeout(() => {
       timer.current = undefined;
-      onChangeRef.current(next);
+      if (window.location.pathname === path) onChangeRef.current(next);
     }, 260);
   }
 

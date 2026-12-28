@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { useLocation, useSearchParams } from "react-router";
 import type { ToolbarSearchHandle } from "@/components/page-toolbar";
 
@@ -46,6 +46,9 @@ export function useListSearchParams(defaultValues?: Readonly<Record<string, stri
   const cancelPendingSearch = () => {
     searchRef.current?.cancel();
   };
+
+  // The router keeps the list mounted across sites, even when both URLs have the same q.
+  useLayoutEffect(cancelPendingSearch, [location.pathname]);
 
   return {
     searchParams,
