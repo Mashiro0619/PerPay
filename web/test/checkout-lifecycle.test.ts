@@ -1,11 +1,12 @@
 import { renderToString } from "react-dom/server";
 import { createElement } from "react";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createCheckoutController,
   retryDelay,
 } from "../src/checkout/controller";
+import { useQrDownload } from "../src/checkout/use-qr-download";
 import { CheckoutApp } from "../src/checkout/CheckoutApp";
 import { resolveCheckoutDisplay } from "../../src/shared/checkout-display";
 import * as alipayLaunch from "../src/checkout/alipay-launch";
@@ -1066,6 +1067,21 @@ describe("checkout shadcn view and PNG lifecycle", () => {
     expect(screen.queryByText("二维码加载失败")).not.toBeInTheDocument();
     expect(document.querySelector("[data-qr-trigger]")).toBeEnabled();
   });
+  it("cannot restart a QR transfer through a saved callback after unmount", () => {
+    const image = new Image();
+    image.src = initial().qrUrl;
+    Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 256 } });
+    const encode = vi.fn();
+    mockQrCanvas(true, encode);
+    const { result, unmount } = renderHook(() => useQrDownload({ current: image }, true));
+    const { save } = result.current;
+    act(save);
+    expect(encode).toHaveBeenCalledOnce();
+    unmount();
+    save();
+    expect(encode).toHaveBeenCalledOnce();
+  });
+
   it("lets the user retry a PNG conversion without hiding the QR", () => {
     const view = prepareDownload();
     view.startSave();

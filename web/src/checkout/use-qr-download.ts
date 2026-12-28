@@ -1,6 +1,6 @@
 import {
   useCallback,
-  useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type RefObject,
@@ -109,44 +109,43 @@ export function useQrDownload(
 ) {
   const [status, setStatus] = useState<TransferState>("idle");
   const [message, setMessage] = useState("");
-  const active = useRef<Transfer | null>(null);
-  const allowed = useRef(available);
-  allowed.current = available;
+  const session = useRef<{ active: Transfer | null } | null>(null);
 
   const cancel = useCallback(() => {
-    dispose(active.current);
-    active.current = null;
+    if (!session.current) return;
+    dispose(session.current.active);
+    session.current.active = null;
     setStatus("idle");
     setMessage("");
   }, []);
   const clearMessage = useCallback(() => {
-    clearTimeout(active.current?.messageTimer);
+    clearTimeout(session.current?.active?.messageTimer);
     setMessage("");
   }, []);
-  useEffect(() => {
-    if (!available) cancel();
-  }, [available, cancel]);
-  useEffect(() => {
-    const hidden = () => {
+  useLayoutEffect(() => {
+    if (!available) return;
+    const events = new AbortController();
+    session.current = { active: null };
+    document.addEventListener("visibilitychange", () => {
       if (document.hidden) cancel();
-    };
-    document.addEventListener("visibilitychange", hidden);
-    window.addEventListener("pagehide", cancel);
+    }, events);
+    window.addEventListener("pagehide", cancel, events);
     return () => {
-      document.removeEventListener("visibilitychange", hidden);
-      window.removeEventListener("pagehide", cancel);
+      events.abort();
       cancel();
+      session.current = null;
     };
-  }, [cancel]);
+  }, [available, cancel]);
 
   function transfer(mode: "copying" | "saving") {
-    if (active.current?.pending || !allowed.current || document.hidden) return;
-    dispose(active.current);
+    const owner = session.current;
+    if (!owner || owner.active?.pending || document.hidden) return;
+    dispose(owner.active);
     const work: Transfer = { pending: true };
-    active.current = work;
+    owner.active = work;
     setStatus(mode);
     const copying = mode === "copying";
-    const valid = () => active.current === work && work.pending && allowed.current && !document.hidden;
+    const valid = () => owner.active === work && work.pending && !document.hidden;
 
     function finish(success: boolean, text: string) {
       if (!valid()) return;
