@@ -87,6 +87,10 @@ const BACKUP_SOURCE_ALERT = {
   first_backup_overdue: "首次备份超时，请检查备份服务",
 } as const;
 
+type MaintenanceAction =
+  | { kind: "BACKUP" }
+  | { kind: Exclude<MaintenanceKind, "BACKUP">; file: BackupFile };
+
 const SUBMIT_MESSAGES = {
   BACKUP: {
     queued: "已启动即时备份任务",
@@ -164,9 +168,7 @@ export function SystemPage() {
   const prevServerActiveRef = useRef<string | undefined>(undefined);
   const [jobBusy, setJobBusy] = useState(false);
   const [downloadingBackup, setDownloadingBackup] = useState<string | null>(null);
-  const [backupConfirmOpen, setBackupConfirmOpen] = useState(false);
-  const [restoreTarget, setRestoreTarget] = useState<BackupFile | null>(null);
-  const [deleteBackupTarget, setDeleteBackupTarget] = useState<BackupFile | null>(null);
+  const [action, setAction] = useState<MaintenanceAction | null>(null);
 
   const [updateChannel, setUpdateChannel] = useState<"stable" | "prerelease">("stable");
   const [refreshingStatus, setRefreshingStatus] = useState(false);
@@ -286,7 +288,8 @@ export function SystemPage() {
     needsIntervention(trackedJob) || isInFlightJob(trackedJob) || trackedJob.id === serverJob?.id
   ) ? trackedJob : serverJob ?? trackedJob;
   const requiresRelogin = maintenanceJobRequiresLogin(activeJob);
-  const maintenanceActionBusy = jobBusy || isInFlightJob(activeJob) || needsIntervention(activeJob);
+  const maintenanceActive = isInFlightJob(activeJob) || needsIntervention(activeJob);
+  const maintenanceActionBusy = jobBusy || maintenanceActive;
   const showBackupActions = !demoReadOnly && (!restoreHold || (
     isInFlightJob(activeJob) && activeJob?.id === restoreHold && trackedJobId !== restoreHold
   ));
@@ -295,15 +298,20 @@ export function SystemPage() {
     maintenanceQuery.error instanceof ApiError &&
     maintenanceQuery.error.status === 401;
 
-  const submitMaintenance = async (kind: MaintenanceKind) => {
+  // A different tab can start a restore while the confirmation is open.
+  if (action && (maintenanceActive || !showBackupActions)) setAction(null);
+
+  const submitMaintenance = async () => {
+    if (!action || maintenanceActionBusy || !showBackupActions) return;
+    const { kind } = action;
     setJobBusy(true);
     try {
       let body: MaintenanceRequest;
       if (kind === "BACKUP") {
         body = { operation_id: getOpKey({ kind }), kind };
       } else {
-        const file = kind === "RESTORE" ? restoreTarget : deleteBackupTarget;
-        if (!file?.sha256 || (kind === "RESTORE" && restoreUnavailable(file))) return;
+        const { file } = action;
+        if (!file.sha256 || (kind === "RESTORE" && restoreUnavailable(file))) return;
         const { name, sha256 } = file;
         body = { operation_id: getOpKey({ kind, name, sha256 }), kind, name, expected_sha256: sha256 };
       }
@@ -311,14 +319,8 @@ export function SystemPage() {
       getOpKey.reset();
       setTrackedJob(job);
       setUnknownJob(null);
-      if (kind === "RESTORE") {
-        setRestoreSessionHold(job.id);
-        setRestoreTarget(null);
-      } else if (kind === "BACKUP") {
-        setBackupConfirmOpen(false);
-      } else {
-        setDeleteBackupTarget(null);
-      }
+      setAction(null);
+      if (kind === "RESTORE") setRestoreSessionHold(job.id);
 
       // A restore can invalidate the current session even if submission returns a terminal job.
       if (kind === "RESTORE" || isInFlightJob(job)) {
@@ -336,6 +338,16 @@ export function SystemPage() {
       setJobBusy(false);
     }
   };
+
+  const confirmation = {
+    onOpenChange(open: boolean) {
+      if (!open && !jobBusy) setAction(null);
+    },
+    onConfirm: submitMaintenance,
+    pending: jobBusy,
+  };
+  const restoreTarget = action?.kind === "RESTORE" ? action.file : null;
+  const deleteBackupTarget = action?.kind === "DELETE_BACKUP" ? action.file : null;
 
   const handleDownloadBackup = async (file: BackupFile) => {
     if (!file.sha256) {
@@ -597,7 +609,7 @@ export function SystemPage() {
                     {showBackupActions && (
                       <DropdownMenuItem
                         disabled={maintenanceActionBusy || Boolean(restoreUnavailable(f))}
-                        onClick={() => setRestoreTarget(f)}
+                        onClick={() => setAction({ kind: "RESTORE", file: f })}
                       >
                         <RotateCcwIcon aria-hidden="true" />
                         恢复此备份
@@ -611,7 +623,7 @@ export function SystemPage() {
                         <DropdownMenuItem
                           variant="destructive"
                           disabled={maintenanceActionBusy}
-                          onClick={() => setDeleteBackupTarget(f)}
+                          onClick={() => setAction({ kind: "DELETE_BACKUP", file: f })}
                         >
                           <Trash2Icon aria-hidden="true" />
                           删除备份
@@ -940,7 +952,7 @@ export function SystemPage() {
                 variant="outline"
                 size="sm"
                 disabled={maintenanceActionBusy}
-                onClick={() => setBackupConfirmOpen(true)}
+                onClick={() => setAction({ kind: "BACKUP" })}
               >
                 {maintenanceActionBusy ? (
                   <Spinner data-icon="inline-start" aria-hidden="true" />
@@ -1007,7 +1019,7 @@ export function SystemPage() {
                         variant="outline"
                         size="xs"
                         disabled={Boolean(restoreUnavailable(f)) || maintenanceActionBusy}
-                        onClick={() => setRestoreTarget(f)}
+                        onClick={() => setAction({ kind: "RESTORE", file: f })}
                       >
                         <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
                         恢复
@@ -1018,7 +1030,7 @@ export function SystemPage() {
                         size="xs"
                         className="ml-auto text-danger-foreground hover:bg-danger/50 hover:text-danger-foreground"
                         disabled={!f.sha256 || maintenanceActionBusy}
-                        onClick={() => setDeleteBackupTarget(f)}
+                        onClick={() => setAction({ kind: "DELETE_BACKUP", file: f })}
                       >
                         <Trash2Icon data-icon="inline-start" aria-hidden="true" />
                         删除
@@ -1033,24 +1045,20 @@ export function SystemPage() {
       </div>
 
       <ConfirmDialog
-        open={backupConfirmOpen}
-        onOpenChange={(o) => !o && !jobBusy && setBackupConfirmOpen(false)}
+        {...confirmation}
+        open={action?.kind === "BACKUP"}
         title="立即创建数据库备份"
         description="备份期间服务照常运行。完成后可在备份列表下载。"
         confirmLabel="开始备份"
-        pending={jobBusy}
-        onConfirm={() => submitMaintenance("BACKUP")}
       />
 
       <ConfirmDialog
+        {...confirmation}
         open={restoreTarget !== null}
-        onOpenChange={(o) => !o && setRestoreTarget(null)}
         title="恢复数据库备份"
         description={`整库将回到北京时间 ${restoreTarget ? preciseDateTime(restoreTarget.created_at) : ""}。此后新增或修改的订单、流水、配置和通知状态都将回退。支付宝实际收款和商户已发货的商品不会撤回。`}
         confirmLabel="确认回退整库"
         destructive
-        pending={jobBusy}
-        onConfirm={() => submitMaintenance("RESTORE")}
       >
         <p className="wrap-anywhere font-mono text-xs">{restoreTarget?.name}</p>
         <p className="text-sm leading-relaxed">
@@ -1059,14 +1067,12 @@ export function SystemPage() {
       </ConfirmDialog>
 
       <ConfirmDialog
+        {...confirmation}
         open={deleteBackupTarget !== null}
-        onOpenChange={(o) => !o && setDeleteBackupTarget(null)}
         title="删除备份文件"
         description={`确认永久删除 ${deleteBackupTarget?.name ?? ""}？`}
         confirmLabel="确认删除"
         destructive
-        pending={jobBusy}
-        onConfirm={() => submitMaintenance("DELETE_BACKUP")}
       />
     </PageShell>
   );

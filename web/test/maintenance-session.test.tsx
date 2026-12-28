@@ -1,4 +1,5 @@
 import { act, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   getRestoreSessionHold,
@@ -12,7 +13,7 @@ import { AuthProvider } from "../src/context/auth";
 import { WorkspaceProvider } from "../src/context/workspace";
 import { SystemPage } from "../src/pages/system-page";
 import { renderInRouter } from "./admin-render";
-import { apiError } from "./fixtures";
+import { apiError, withIdleMaintenance } from "./fixtures";
 
 const restore: MaintenanceJob = {
   id: "restore-a",
@@ -82,3 +83,27 @@ it.each(["pending", "completed", "recovery_required"])(
     }
   },
 );
+
+it("retires an unsubmitted confirmation when another tab starts restoring", async () => {
+  const user = userEvent.setup();
+  queryClient.setQueryData(sessionKey, { username: "admin" });
+  queryClient.setQueryData(maintenanceKey, { active: null, latest: null });
+  const requests = vi.fn(withIdleMaintenance(() => apiError("service_unavailable", "维护中", 503)));
+  vi.stubGlobal("fetch", requests);
+  renderInRouter(
+    <AuthProvider>
+      <WorkspaceProvider>
+        <SystemPage />
+      </WorkspaceProvider>
+    </AuthProvider>,
+    { initialEntries: ["/system"] },
+  );
+  await user.click(await screen.findByRole("button", { name: "立即备份" }));
+  expect(await screen.findByRole("alertdialog", { name: "立即创建数据库备份" })).toBeVisible();
+
+  act(() => { queryClient.setQueryData(maintenanceKey, { active: restore, latest: restore }); });
+  await waitFor(() => expect(getRestoreSessionHold()).toBe(restore.id));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+  expect(await screen.findByText(restore.message)).toBeVisible();
+  expect(requests.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
+});
