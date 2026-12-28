@@ -51,6 +51,24 @@ describe("administrator API boundary", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("discards queued reads and writes even when the caller supplied a separate signal", async () => {
+    const fetchMock = vi.fn(async () => json({ data: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { signal } = new AbortController();
+    const read = result(api.listAdministratorOrders({ signal }));
+    const write = result(api.updateBackupSettings({
+      body: { revision: 1, interval_seconds: 3600, keep_count: 7 },
+      signal,
+    }));
+    invalidateSessionRequests();
+    await expect(read).rejects.toMatchObject({ name: "AbortError" });
+    await expect(write).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(signal.aborted).toBe(false);
+    await expect(result(api.listAdministratorOrders({ signal }))).resolves.toEqual({ data: [] });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it("does not expire the next session because an old request returns 401", async () => {
     let finish: (response: Response) => void = () => {};
     const fetchMock = vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; }));

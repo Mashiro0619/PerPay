@@ -13,7 +13,7 @@ export type * from "./generated/types.gen";
 
 export const sessionKey = ["session"] as const;
 let sessionGeneration = 0;
-let sessionController = new AbortController();
+let sessionController = startRequestSession();
 let loggingOut = false;
 const requestGenerations = new WeakMap<Request, number>();
 const mutationGenerations = new WeakMap<object, number>();
@@ -53,8 +53,7 @@ export function invalidateSessionRequests(): void {
   setRestoreSessionHold(null);
   sessionGeneration += 1;
   const previous = sessionController;
-  sessionController = new AbortController();
-  client.setConfig({ signal: sessionController.signal });
+  sessionController = startRequestSession();
   previous.abort();
 }
 
@@ -106,31 +105,34 @@ client.setConfig({
   credentials: "same-origin",
   cache: "no-store",
   redirect: "error",
-  signal: sessionController.signal,
-  fetch: (input, init) => {
-    const unattended =
-      input instanceof Request && input.headers.get("X-PerPay-Unattended") === "1";
-    const isLogout =
-      input instanceof Request &&
-      new URL(input.url).pathname.endsWith("/session/logout");
-    const baseSignal = input instanceof Request ? input.signal : init?.signal;
-    const mergedSignal =
-      !isLogout &&
-      baseSignal &&
-      baseSignal !== sessionController.signal &&
-      typeof AbortSignal !== "undefined" &&
-      typeof AbortSignal.any === "function"
-        ? AbortSignal.any([sessionController.signal, baseSignal])
-        : baseSignal;
-    if (!unattended && mergedSignal === baseSignal) return globalThis.fetch(input, init);
-    const nextInit: PriorityRequestInit = {
-      ...init,
-      ...(mergedSignal !== baseSignal ? { signal: mergedSignal } : {}),
-      ...(unattended ? { priority: "low" } : {}),
-    };
-    return globalThis.fetch(input, nextInit);
-  },
 });
+
+// The SDK snapshots its transport before awaiting request preparation. A caller's
+// signal can replace the default, so bind the session to that same snapshot.
+function startRequestSession() {
+  const controller = new AbortController();
+  const { signal } = controller;
+  client.setConfig({
+    signal,
+    fetch(input, init) {
+      signal.throwIfAborted();
+      const request = input instanceof Request ? input : null;
+      const caller = request?.signal ?? init?.signal;
+      caller?.throwIfAborted();
+      const logout = request && new URL(request.url).pathname.endsWith("/session/logout");
+      const unattended = request?.headers.get("X-PerPay-Unattended") === "1";
+      const combine = !logout && caller && caller !== signal &&
+        typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function";
+      if (!unattended && !combine) return globalThis.fetch(input, init);
+
+      const options: PriorityRequestInit = { ...init };
+      if (unattended) options.priority = "low";
+      if (combine) options.signal = AbortSignal.any([signal, caller]);
+      return globalThis.fetch(input, options);
+    },
+  });
+  return controller;
+}
 
 client.interceptors.request.use((request) => {
   request.signal.throwIfAborted();
