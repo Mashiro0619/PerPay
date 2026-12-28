@@ -52,6 +52,7 @@ export function DetailSheet({
   ...root
 }: DetailSheetProps) {
   const navigate = useNavigate();
+  // Focusing a toolbar trigger on open shows its tooltip and takes the first Escape.
   const popupRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const descriptionId = useId();
@@ -141,6 +142,7 @@ export function DetailSheet({
     >
       <SheetContent
         ref={popupRef}
+        initialFocus={popupRef}
         side="right"
         showCloseButton={false}
         aria-labelledby={titleId}

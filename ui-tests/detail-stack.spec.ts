@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, login, test, type Manifest } from "./fixtures";
+import { expect, login, showEditableControls, test, type Manifest } from "./fixtures";
 
 async function openPaidOrder(page: Page, manifest: Manifest, singleSite = false) {
   const paid = manifest.details.orderPaid!;
@@ -241,6 +241,33 @@ test("a cold mobile inbox keeps the same notification when widening to the deskt
   await expect(drawer).toHaveCount(0);
   await expect(page.locator("main").locator(open)).toHaveAttribute("href", href!);
   await expect(page).toHaveURL(list);
+});
+
+test("Escape returns from a related order without clearing the inbox selection", async ({ page, manifest }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await login(page, manifest);
+  const list = manifest.origin + "/admin/work-items?type=NOTIFICATION_FAILURE";
+  await showEditableControls(page, list);
+  await page.goto(list);
+  const order = page.getByRole("button", { name: "关联订单", exact: true });
+  const selected = page.getByText("已选 1 项", { exact: true }).first();
+  await expect(order).toBeVisible();
+  await page.keyboard.press("x");
+  await expect(selected).toBeVisible();
+  await order.focus();
+  await page.keyboard.press("Enter");
+
+  const pane = page.getByRole("dialog", { name: "订单详情" });
+  await expect(pane).toBeVisible();
+  await expect(pane.locator('[data-slot="skeleton"]')).toHaveCount(0);
+  await page.keyboard.press("x");
+  await expect(selected).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(pane).toHaveCount(0);
+  await expect(order).toBeFocused();
+  await expect(selected).toBeVisible();
+  await page.keyboard.press("x");
+  await expect(selected).toBeHidden();
 });
 
 test("returning to a notification in the desktop inbox closes its linked order", async ({ page, manifest }) => {
