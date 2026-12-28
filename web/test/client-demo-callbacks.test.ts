@@ -76,6 +76,25 @@ describe("callback-first caller demo page", () => {
     expect(document.querySelector("#feedback")).toBeEmptyDOMElement();
     expect(document.querySelector("#create")).toBeEnabled();
   });
+  it("keeps unaffected cards, restores checkout focus, and keeps feedback visible after eviction", async () => {
+    const { state } = mount();
+    await flush();
+    const original = document.querySelector<HTMLAnchorElement>(".actions a")!;
+    original.focus();
+    state.orders.push({ ...state.orders[0]!, merchant_order_no: "second" });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(document.activeElement).toBe(original);
+    state.orders[0]!.product_name = "改名后";
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(document.querySelector(".order h3")).toHaveTextContent("改名后");
+    expect(document.activeElement).toBe(document.querySelector(".actions a"));
+    document.querySelector<HTMLButtonElement>('[data-action="refresh"]')!.click();
+    await flush();
+    state.orders.shift();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(document.querySelector("#feedback")).toHaveTextContent("已向 PerPay 查询当前状态");
+    expect(document.querySelector(".order #feedback")).toBeNull();
+  });
   it("keeps keyboard focus during unchanged local polling and pauses while hidden", async () => {
     const { fetchMock } = mount(); await flush();
     const button = document.querySelector<HTMLButtonElement>('[data-action="refresh"]')!; button.focus();
