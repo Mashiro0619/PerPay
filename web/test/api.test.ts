@@ -132,6 +132,17 @@ describe("administrator API boundary", () => {
     expect(error.requestId).toBe("evidence-123");
     expect(error.code).toBe("candidate_set_changed");
   });
+
+  it("uses the HTTP or server message for unknown codes that name inherited properties", () => {
+    const response = new Response(null, { status: 503 });
+    for (const code of ["constructor", "toString", "__proto__"]) {
+      const error = new ApiError(response, { error: { code, message: "maintenance" } });
+      expect(error.code).toBe(code);
+      expect(error.message).toBe("服务暂时不可用，请稍后重试并检查运行状态。");
+      expect(new ApiError(response, { error: { code, message: "维护中" } }).message).toBe("维护中");
+    }
+  });
+
   it("prefers the host-prefixed CSRF cookie and tolerates malformed encoding", () => {
     expect(readCsrfToken("perpay_csrf=old; __Host-perpay_csrf=current")).toBe("current");
     expect(readCsrfToken("perpay_csrf=%ZZ")).toBeNull();

@@ -153,25 +153,18 @@ const messages: Record<string, string> = {
   unsupported_media_type: "不支持的请求内容类型。",
 };
 
-/** Exact generic backend CJK phrases overridden by more accurate single-admin frontend copy. */
-const OVERRIDE_GENERIC_CJK: Readonly<Record<string, ReadonlySet<string>>> = {
-  invalid_credentials: new Set(["用户名或密码错误", "用户名或密码错误。"]),
-};
-
 export function apiErrorMessage(
   code: string | undefined,
   message: unknown,
   status: number | undefined,
 ): string {
   const applyBrand = (text: string) => text.replaceAll("PerPay", () => getSystemName());
+  const local = code && Object.hasOwn(messages, code) ? messages[code] : undefined;
   if (typeof message === "string" && /[\u3400-\u9fff]/u.test(message)) {
-    const trimmed = message.trim();
-    if (code && messages[code] && OVERRIDE_GENERIC_CJK[code]?.has(trimmed)) {
-      return applyBrand(messages[code]);
-    }
-    return applyBrand(message);
+    const generic = code === "invalid_credentials" && /^用户名或密码错误。?$/u.test(message.trim());
+    return applyBrand(generic && local ? local : message);
   }
-  if (code && messages[code]) return applyBrand(messages[code]);
+  if (local) return applyBrand(local);
   if (!status) return "无法连接服务，请检查网络后重试。";
   if (status === 401) return "登录已过期，请重新登录。";
   if (status === 403) return "安全校验未通过，请重新登录并核对访问地址。";
