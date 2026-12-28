@@ -2,7 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
-import { Route, Routes } from "react-router";
+import { Link, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   api,
@@ -25,6 +25,7 @@ import { AccountDetailPage } from "../src/pages/account-detail-page";
 import { NotificationsPage } from "../src/pages/notifications-page";
 import { OrdersPage } from "../src/pages/orders-page";
 import { SettingsPage } from "../src/pages/settings-page";
+import { SiteCreatePage } from "../src/pages/site-create-page";
 import { SiteSettingsPage } from "../src/pages/site-settings-page";
 import * as epayApi from "../src/api/integration";
 import * as siteApi from "../src/lib/site-api";
@@ -396,6 +397,31 @@ describe("pre-release audit UI regressions", () => {
 
     pendingB.resolve({ data: makeDeliveryDetail("del_B", "ord_B") });
     await screen.findByRole("button", { name: /立即重试/ });
+  });
+
+  it("refreshes the site catalog without leaving the next page when creation finishes late", async () => {
+    const user = userEvent.setup();
+    const created = makeSite("site_3", "新增站点");
+    appQueryClient.setQueryData(["site-defaults"], { data: created.configuration });
+    appQueryClient.setQueryData(["sites"], { data: [] });
+    const pending = delayedRead<ReturnType<typeof apiOk<Site>>>();
+    const create = vi.spyOn(api, "createSite").mockImplementation(pending.read);
+    renderInRouter(
+      <Routes>
+        <Route path="/sites/new" element={<><Link to="/other">离开</Link><SiteCreatePage /></>} />
+        <Route path="/other" element={<input aria-label="其他草稿" />} />
+        <Route path="*" element={<div>跳转到建站结果</div>} />
+      </Routes>,
+      { initialEntries: ["/sites/new"] },
+    );
+    await user.type(await screen.findByLabelText("网站名称 *"), "新增站点");
+    await user.click(screen.getByRole("button", { name: "创建网站" }));
+    expect(create).toHaveBeenCalledOnce();
+    await user.click(screen.getByText("离开"));
+    await user.type(screen.getByLabelText("其他草稿"), "未保存");
+    await act(async () => pending.resolve(apiOk(created)));
+    expect(appQueryClient.getQueryState(["sites"])?.isInvalidated).toBe(true);
+    expect(screen.getByLabelText("其他草稿")).toHaveValue("未保存");
   });
 
   it("returns to the invalid domain when saving from a different settings tab", async () => {

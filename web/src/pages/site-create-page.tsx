@@ -170,10 +170,11 @@ export function SiteCreatePage() {
     event.preventDefault();
     if (!policy || disabled || accessLost) return;
     setError(null);
+    const form = event.currentTarget;
     const invalid = inputs.find((field) => field.error);
     if (invalid) {
       setTouched("all");
-      const input = event.currentTarget.elements.namedItem(invalid.id);
+      const input = form.elements.namedItem(invalid.id);
       if (input instanceof HTMLInputElement) input.focus();
       return;
     }
@@ -208,6 +209,8 @@ export function SiteCreatePage() {
         [sitesKey, statusKey, ["sites-overview-page"], ["site-overview"], accountsKey, ["audit-metadata"]]
           .map((queryKey) => queryClient.invalidateQueries({ queryKey })),
       );
+      // The list still needs refreshing if the user left, but this form no longer owns navigation.
+      if (!form.isConnected) return;
       toast.add({ title: `已创建网站「${res.data.configuration.name}」`, type: "success" });
       allowNextNavigation();
       void navigate(`${siteBasePath(res.data.client_id)}/settings/integration`, { replace: true });
