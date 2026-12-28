@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { EpayClient, epayContent, readEpayConfig, signEpay, verifyEpay, verifyEpayNotification } from '../epay.mjs';
-import { readConfig, createDemoServer } from '../server.mjs';
+import { readConfig, createDemoServer, orderPayload } from '../server.mjs';
 import { DemoStore } from '../store.mjs';
 import { beforeNextTransaction, listenForFetch } from './http-server.mjs';
 
@@ -391,6 +391,16 @@ for (const protocol of ['epay_v1', 'epay_v2']) {
     f.state.lookupFailure = '订单不存在。';
     assert.equal((await f.action('retry')).status, 200);
     assert.deepEqual(f.state.createRequests.map(order => order.param), ['']);
+  });
+
+  test(protocol + ' treats a number bound just before the write lock as a retry', async t => {
+    const f = await orderServerFixture(t, protocol);
+    const input = { merchant_order_no: 'SHOP-1', amount: '10.00', product_name: payload.product_name, confirm_real_payment: true };
+    beforeNextTransaction(f.store, () => f.store.prepare(orderPayload(input, f.client.config)));
+    const response = await f.post('/demo/orders', input);
+    assert.equal(response.status, 200);
+    assert.equal(f.store.get('SHOP-1').snapshot.payment_status, 'CONFIRMED');
+    assert.equal(f.state.createRequests.length, 0);
   });
 
   test(protocol + ' never recreates after a callback overtakes a retry lookup', async t => {

@@ -135,72 +135,76 @@ export function createDemoServer({ config, client = createDemoClient(config), st
     }
     return confirmations.get(tradeNo);
   }
-  async function perform(no, action, form) {
-    if (pending.has(no)) return pending.get(no).operation;
+  function perform(no, action, form, prepared) {
+    const running = pending.get(no);
+    if (running) return running.operation;
+    const row = prepared ?? store.get(no);
+    if (!row) throw new DemoError(404, '本地没有这个业务订单。');
     const context = { superseded: false };
-    context.operation = (async () => {
-      const row = store.get(no);
-      if (!row) throw new DemoError(404, '本地没有这个业务订单。');
-      try {
-        const savedUrl = row.checkout_url ?? row.snapshot?.checkout_url;
-        // A lost post-create lookup can resume directly from the durable checkout.
-        const create = action !== 'refresh' && !(epay && savedUrl);
-        const recovery = epay && action !== 'create' && !savedUrl
-          ? await client.queryWithParam(row.order_id ? { trade_no: row.order_id } : { out_trade_no: no },
-            { allowMissing: create && !row.order_id })
-          : null;
-        if (context.superseded) return { merchant_order_no: no, disposition: 'ignored_older_version' };
-        const apply = async (result, initial) => {
-          if (!epay && needsPaymentReview(result)) {
-            if (result.merchant_order_no !== no || result.payment_channel !== 'alipay' || result.currency !== 'CNY') {
-              throw new DemoError(502, '无法核对订单、支付渠道或币种。');
-            }
-            return store.transaction(() => store.reviewInsideTransaction(result));
-          }
-          const snapshot = epay ? result : orderSnapshot(result, config.url, config.siteId);
-          if (snapshot.merchant_order_no !== no) throw new DemoError(502, 'PerPay 返回了另一笔业务订单。');
-          if (context.superseded) return 'ignored_older_version';
-          if (!epay) return store.apply(snapshot, 'api', undefined, create ? null : initial.review_version);
-          const url = savedUrl ?? snapshot.checkout_url;
-          if ((!create || recovery) && snapshot.payment_status === 'UNPAID' && url &&
-              !['CONFIRMED', 'DISPUTED'].includes(initial.snapshot?.payment_status)) {
-            Object.assign(snapshot, await client.checkoutState(url, snapshot));
-            if (context.superseded) return 'ignored_older_version';
-          }
-          return store.apply(snapshot, 'api', initial.snapshot?.version ?? 0);
-        };
-        const createRemote = prepared => client.createOrder(row.request, epay ? created => store.saveCheckout(no, created) : undefined, prepared);
-        const result = recovery?.snapshot ?? (create ? await createRemote(form)
-          : row.order_id ? await client.getOrder(row.order_id) : await client.getByMerchantNo(no));
-        const disposition = await apply(result, row);
-        const current = store.get(no);
-        if (recovery && !context.superseded && current.snapshot.payment_status === 'UNPAID' &&
-            !['CLOSED', 'EXPIRED'].includes(current.snapshot.checkout_status)) {
-          // Older demos sent the note as param. Replay only the value verified by this lookup.
-          try {
-            const { param } = recovery;
-            if (typeof param !== 'string' || (param && param !== row.request.note)) {
-              throw new DemoError(409, '无法核对原下单参数，请在 PerPay 后台查看该订单。');
-            }
-            await apply(await createRemote(client.prepareOrder(row.request, param)), current);
-          } catch (error) {
-            if (context.superseded) return { merchant_order_no: no, disposition: 'ignored_older_version' };
-            const warning = '已查到订单，但未能恢复收银台链接。' +
-              (error instanceof DemoError ? describeFailure(error) : '请稍后手动查单。');
-            store.failure(no, warning);
-            return { merchant_order_no: no, disposition, checkout_warning: warning };
-          }
-        }
-        return { merchant_order_no: no, disposition };
-      } catch (error) {
-        if (context.superseded) return { merchant_order_no: no, disposition: 'ignored_older_version' };
-        const failure = error instanceof DemoError ? error : new DemoError(502, '订单处理失败，请保留原业务单号重试。');
-        store.failure(no, describeFailure(failure));
-        throw failure;
-      }
-    })();
+    context.operation = updateOrder(row, action, form, context).finally(() => pending.delete(no));
     pending.set(no, context);
-    try { return await context.operation; } finally { pending.delete(no); }
+    return context.operation;
+  }
+  async function updateOrder(row, action, form, context) {
+    const no = row.merchant_order_no;
+    const superseded = { merchant_order_no: no, disposition: 'ignored_older_version' };
+    try {
+      const savedUrl = row.checkout_url ?? row.snapshot?.checkout_url;
+      // A lost post-create lookup can resume directly from the durable checkout.
+      const create = action !== 'refresh' && !(epay && savedUrl);
+      const recovery = epay && action !== 'create' && !savedUrl
+        ? await client.queryWithParam(row.order_id ? { trade_no: row.order_id } : { out_trade_no: no },
+          { allowMissing: create && !row.order_id })
+        : null;
+      if (context.superseded) return superseded;
+      const apply = async (result, initial) => {
+        if (!epay && needsPaymentReview(result)) {
+          if (result.merchant_order_no !== no || result.payment_channel !== 'alipay' || result.currency !== 'CNY') {
+            throw new DemoError(502, '无法核对订单、支付渠道或币种。');
+          }
+          return store.transaction(() => store.reviewInsideTransaction(result));
+        }
+        const snapshot = epay ? result : orderSnapshot(result, config.url, config.siteId);
+        if (snapshot.merchant_order_no !== no) throw new DemoError(502, 'PerPay 返回了另一笔业务订单。');
+        if (context.superseded) return 'ignored_older_version';
+        if (!epay) return store.apply(snapshot, 'api', undefined, create ? null : initial.review_version);
+        const url = savedUrl ?? snapshot.checkout_url;
+        if ((!create || recovery) && snapshot.payment_status === 'UNPAID' && url &&
+            !['CONFIRMED', 'DISPUTED'].includes(initial.snapshot?.payment_status)) {
+          Object.assign(snapshot, await client.checkoutState(url, snapshot));
+          if (context.superseded) return 'ignored_older_version';
+        }
+        return store.apply(snapshot, 'api', initial.snapshot?.version ?? 0);
+      };
+      const createRemote = prepared => client.createOrder(row.request, epay ? created => store.saveCheckout(no, created) : undefined, prepared);
+      const result = recovery?.snapshot ?? (create ? await createRemote(form)
+        : row.order_id ? await client.getOrder(row.order_id) : await client.getByMerchantNo(no));
+      const disposition = await apply(result, row);
+      const current = recovery && !context.superseded ? store.get(no) : null;
+      if (current && current.snapshot.payment_status === 'UNPAID' &&
+          !['CLOSED', 'EXPIRED'].includes(current.snapshot.checkout_status)) {
+        // Older demos sent the note as param. Replay only the value verified by this lookup.
+        try {
+          const { param } = recovery;
+          if (typeof param !== 'string' || (param && param !== row.request.note)) {
+            throw new DemoError(409, '无法核对原下单参数，请在 PerPay 后台查看该订单。');
+          }
+          await apply(await createRemote(client.prepareOrder(row.request, param)), current);
+        } catch (error) {
+          if (context.superseded) return superseded;
+          const warning = '已查到订单，但未能恢复收银台链接。' +
+            (error instanceof DemoError ? describeFailure(error) : '请稍后手动查单。');
+          store.failure(no, warning);
+          return { merchant_order_no: no, disposition, checkout_warning: warning };
+        }
+      }
+      return { merchant_order_no: no, disposition };
+    } catch (error) {
+      if (context.superseded) return superseded;
+      const failure = error instanceof DemoError ? error : new DemoError(502, '订单处理失败，请保留原业务单号重试。');
+      store.failure(no, describeFailure(failure));
+      throw failure;
+    }
   }
   const server = createServer(async (request, response) => {
     response.setHeader('cache-control', 'no-store');
@@ -297,9 +301,10 @@ export function createDemoServer({ config, client = createDemoClient(config), st
         if (store.readiness?.accepting === false || store.readiness?.notifications === false) {
           throw new DemoError(409, '网站暂未就绪，请核对接单和通知配置后重新检查接口。');
         }
-        const retry = epay && store.get(payload.merchant_order_no);
-        store.prepare(payload); // Persist immutable parameters BEFORE a network request.
-        json(response, 200, await perform(payload.merchant_order_no, retry ? 'retry' : 'create', form)); return;
+        // Bind the parameters and decide whether this is a retry under the same write lock.
+        const { row, retry } = store.reserve(payload);
+        json(response, 200, await perform(payload.merchant_order_no, epay && retry ? 'retry' : 'create', form, row));
+        return;
       }
       const action = /^\/demo\/orders\/([A-Za-z0-9._-]+)\/(retry|refresh)$/.exec(request.url ?? '');
       if (request.method === 'POST' && action) {

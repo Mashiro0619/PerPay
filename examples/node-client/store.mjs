@@ -153,16 +153,19 @@ export class DemoStore {
     return readOrder(this.#statement(`${orderRows} WHERE o.merchant_order_no = ?`).get(no));
   }
   prepare(payload) {
+    return this.reserve(payload).row;
+  }
+  reserve(payload) {
     return this.transaction(() => {
       const existing = this.get(payload.merchant_order_no);
       const serialized = JSON.stringify(payload);
       if (existing) {
         if (existing.request_json !== serialized) throw new DemoError(409, '同一业务单号的参数已固定。重试请用原订单；修改金额或商品时新建业务单号。');
-        return existing;
+        return { row: existing, retry: true };
       }
       this.#write('INSERT INTO orders (merchant_order_no, request_json, created_at, updated_at) VALUES (?, ?, ?, ?)',
         payload.merchant_order_no, serialized, Date.now(), Date.now());
-      return this.get(payload.merchant_order_no);
+      return { row: this.get(payload.merchant_order_no), retry: false };
     });
   }
   failure(no, message) {
