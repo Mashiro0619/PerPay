@@ -36,56 +36,7 @@ import { sanitizeCheckoutCustomCss } from "../src/shared/checkout-custom-css.ts"
 import { renderQrCodeSvg } from "../src/shared/qr-svg.ts";
 import { HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
 import { createSitePaymentFixture } from "./site-payment-fixture.ts";
-
-function crc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit += 1) {
-      crc = (crc & 1) !== 0 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
-    }
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function pngChunk(type: string, data: Uint8Array): Uint8Array {
-  const chunk = new Uint8Array(12 + data.length);
-  const view = new DataView(chunk.buffer);
-  view.setUint32(0, data.length, false);
-  for (let i = 0; i < 4; i += 1) chunk[4 + i] = type.charCodeAt(i);
-  chunk.set(data, 8);
-  view.setUint32(8 + data.length, crc32(chunk.subarray(4, 8 + data.length)), false);
-  return chunk;
-}
-
-function makePng(width: number, height: number, fillByte = 0x42): Uint8Array {
-  const signature = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  const ihdr = new Uint8Array(13);
-  const ihdrView = new DataView(ihdr.buffer);
-  ihdrView.setUint32(0, width, false);
-  ihdrView.setUint32(4, height, false);
-  ihdr[8] = 8;
-  ihdr[9] = 2;
-  const raw = new Uint8Array((1 + width * 3) * height);
-  for (let y = 0; y < height; y += 1) {
-    const rowStart = y * (1 + width * 3);
-    raw[rowStart] = 0;
-    raw.fill(fillByte, rowStart + 1, rowStart + 1 + width * 3);
-  }
-  const parts = [
-    signature,
-    pngChunk("IHDR", ihdr),
-    pngChunk("IDAT", deflateSync(raw)),
-    pngChunk("IEND", new Uint8Array(0)),
-  ];
-  const out = new Uint8Array(parts.reduce((sum, p) => sum + p.length, 0));
-  let offset = 0;
-  for (const p of parts) {
-    out.set(p, offset);
-    offset += p.length;
-  }
-  return out;
-}
+import { makePng, pngChunk } from "./png-fixture.ts";
 
 function makeStaticVp8lWebp(width: number, height: number): Uint8Array {
   // Minimal valid lossless WebP VP8L header (width-1 in 14 bits, height-1 in 14 bits).
@@ -428,7 +379,7 @@ describe("checkout custom color calibration & theme JSON", () => {
 
 describe("checkout asset binary validation", () => {
   it("checks the full PNG stream within the supplied byte range and applies each asset's limits", () => {
-    const png = makePng(320, 80);
+    const png = makePng(320, 80, 0x42);
     const framed = Buffer.concat([Buffer.of(1, 2), png, Buffer.of(3)]);
     const banner = framed.subarray(2, -1);
     assert.deepEqual(verifyCheckoutAssetBytes(banner, "banner")?.bytes, banner);
@@ -444,7 +395,7 @@ describe("checkout asset binary validation", () => {
   });
 
   it("accepts static PNG and static WebP (VP8L / VP8X) and rejects animated WebP & malformed binaries", () => {
-    const validBannerPng = makePng(640, 240);
+    const validBannerPng = makePng(640, 240, 0x42);
     const verifiedPng = verifyCheckoutAssetBytes(validBannerPng, "banner");
     assert.ok(verifiedPng);
     assert.equal(verifiedPng.mimeType, "image/png");
@@ -470,7 +421,7 @@ describe("checkout asset binary validation", () => {
     assert.equal(verifyCheckoutAssetBytes(makeVp8xWebp(400, 400, 0x04), "support_qr"), null);
 
     // Too small or too large dimensions must be rejected.
-    assert.equal(verifyCheckoutAssetBytes(makePng(16, 16), "banner"), null);
+    assert.equal(verifyCheckoutAssetBytes(makePng(16, 16, 0x42), "banner"), null);
     assert.equal(verifyCheckoutAssetBytes(makeStaticVp8lWebp(2000, 2000), "support_qr"), null);
 
     // Corrupted PNG deflate stream must be rejected.

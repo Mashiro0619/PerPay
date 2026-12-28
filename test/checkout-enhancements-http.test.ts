@@ -4,7 +4,6 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { deflateSync } from "node:zlib";
 import { AppDatabase } from "../src/database/database.ts";
 import { createApp } from "../src/http/app.ts";
 import { createOrderRequestSchema } from "../src/orders/model.ts";
@@ -15,46 +14,7 @@ import { DATABASE_COMPATIBILITY } from "../src/version.ts";
 import { seedFixedSite } from "./fixed-site-fixture.ts";
 import { createSitePaymentFixture } from "./site-payment-fixture.ts";
 import { createV1Database } from "./v1-schema-fixture.ts";
-
-function crc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit += 1) {
-      crc = (crc & 1) !== 0 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
-    }
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function pngChunk(type: string, data: Uint8Array): Uint8Array {
-  const chunk = new Uint8Array(12 + data.length);
-  const view = new DataView(chunk.buffer);
-  view.setUint32(0, data.length, false);
-  for (let i = 0; i < 4; i += 1) chunk[4 + i] = type.charCodeAt(i);
-  chunk.set(data, 8);
-  view.setUint32(8 + data.length, crc32(chunk.subarray(4, 8 + data.length)), false);
-  return chunk;
-}
-
-function makePng(width: number, height: number): Uint8Array {
-  const signature = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  const ihdr = new Uint8Array(13);
-  const ihdrView = new DataView(ihdr.buffer);
-  ihdrView.setUint32(0, width, false);
-  ihdrView.setUint32(4, height, false);
-  ihdr[8] = 8;
-  ihdr[9] = 2;
-  const raw = new Uint8Array((1 + width * 3) * height);
-  const parts = [signature, pngChunk("IHDR", ihdr), pngChunk("IDAT", deflateSync(raw)), pngChunk("IEND", new Uint8Array(0))];
-  const out = new Uint8Array(parts.reduce((sum, p) => sum + p.length, 0));
-  let offset = 0;
-  for (const p of parts) {
-    out.set(p, offset);
-    offset += p.length;
-  }
-  return out;
-}
+import { makePng, pngChunk, pngFile, pngHeader } from "./png-fixture.ts";
 
 describe("checkout enhancements HTTP & SSR integration", () => {
   it("serves same-origin custom PNG logo, redacts logo base64 in audit logs, and negotiates SSR locale", async () => {
@@ -270,19 +230,11 @@ describe("checkout enhancements HTTP & SSR integration", () => {
   });
 
   it("rejects structurally intact PNG logos whose IDAT stream cannot be inflated", () => {
-    const signature = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    const ihdr = new Uint8Array(13);
-    const ihdrView = new DataView(ihdr.buffer);
-    ihdrView.setUint32(0, 32, false);
-    ihdrView.setUint32(4, 32, false);
-    ihdr[8] = 8;
-    ihdr[9] = 2;
-    const fakePng = Buffer.concat([
-      Buffer.from(signature),
-      Buffer.from(pngChunk("IHDR", ihdr)),
-      Buffer.from(pngChunk("IDAT", Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8]))),
-      Buffer.from(pngChunk("IEND", new Uint8Array(0))),
-    ]).toString("base64");
+    const fakePng = pngFile(
+      pngHeader(32, 32),
+      pngChunk("IDAT", Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8])),
+      pngChunk("IEND"),
+    ).toString("base64");
 
     const parsed = siteDisplaySchema.safeParse({
       checkout_name: "损坏 Logo 站点",
