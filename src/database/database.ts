@@ -1843,96 +1843,51 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
 
   const accountingViolations = readViolationCount(
     connection,
-    `SELECT COUNT(*) AS violations
+    `WITH account_rules(kind, direction, debit, credit) AS (
+       VALUES ('SETTLEMENT', 'CREDIT', 'PROVIDER_CASH', 'ORDER_SETTLEMENT'),
+              ('REVERSAL',   'CREDIT', 'ORDER_SETTLEMENT', 'PROVIDER_CASH'),
+              ('REFUND',     'DEBIT',  'REFUND_CLEARING', 'PROVIDER_CASH')
+     )
+     SELECT COUNT(*) AS violations
        FROM (
-         SELECT ledger_transaction.ledger_transaction_id AS subject
-            FROM ledger_transactions AS ledger_transaction
-            LEFT JOIN financial_operations AS operation
-              ON operation.financial_operation_id = ledger_transaction.financial_operation_id
-            LEFT JOIN ledger_entries AS entry
-              ON entry.ledger_entry_id = ledger_transaction.ledger_entry_id
-          WHERE ledger_transaction.status != 'POSTED'
+         SELECT txn.ledger_transaction_id AS subject
+           FROM ledger_transactions AS txn
+           LEFT JOIN financial_operations AS operation USING (financial_operation_id)
+           LEFT JOIN ledger_entries AS entry ON entry.ledger_entry_id = txn.ledger_entry_id
+           LEFT JOIN account_rules AS rule ON rule.kind = txn.transaction_type
+          WHERE txn.status != 'POSTED'
              OR operation.financial_operation_id IS NULL
-             OR operation.order_id IS NOT ledger_transaction.order_id
-             OR operation.ledger_entry_id IS NOT ledger_transaction.ledger_entry_id
-             OR (ledger_transaction.transaction_type = 'SETTLEMENT' AND operation.operation_type NOT IN ('AUTO_SETTLEMENT', 'MANUAL_SETTLEMENT'))
-             OR (ledger_transaction.transaction_type = 'REVERSAL' AND operation.operation_type != 'REVERSE_SETTLEMENT')
-             OR (ledger_transaction.transaction_type = 'REFUND' AND operation.operation_type != 'RECORD_REFUND')
-             OR (SELECT COUNT(*) FROM ledger_postings AS posting
-                  WHERE posting.ledger_transaction_id = ledger_transaction.ledger_transaction_id) < 2
-             OR COALESCE((SELECT SUM(posting.amount_cents) FROM ledger_postings AS posting
-                           WHERE posting.ledger_transaction_id = ledger_transaction.ledger_transaction_id
-                             AND posting.side = 'DEBIT'), 0)
-                 != COALESCE((SELECT SUM(posting.amount_cents) FROM ledger_postings AS posting
-                               WHERE posting.ledger_transaction_id = ledger_transaction.ledger_transaction_id
-                                 AND posting.side = 'CREDIT'), 0)
+             OR operation.order_id IS NOT txn.order_id
+             OR operation.ledger_entry_id IS NOT txn.ledger_entry_id
+             OR (txn.transaction_type = 'SETTLEMENT' AND operation.operation_type NOT IN ('AUTO_SETTLEMENT', 'MANUAL_SETTLEMENT'))
+             OR (txn.transaction_type = 'REVERSAL' AND operation.operation_type != 'REVERSE_SETTLEMENT')
+             OR (txn.transaction_type = 'REFUND' AND operation.operation_type != 'RECORD_REFUND')
+             OR (rule.kind IS NOT NULL AND (entry.ledger_entry_id IS NULL OR entry.direction != rule.direction))
              OR (
-                  ledger_transaction.transaction_type IN ('SETTLEMENT', 'REVERSAL', 'REFUND') AND
-                  (
-                    entry.ledger_entry_id IS NULL OR
-                    (SELECT COUNT(*) FROM ledger_postings AS posting
-                      WHERE posting.ledger_transaction_id = ledger_transaction.ledger_transaction_id) != 2 OR
-                    (
-                      ledger_transaction.transaction_type = 'SETTLEMENT' AND
-                      (
-                        entry.direction != 'CREDIT' OR
-                        (SELECT COUNT(*) FROM ledger_postings AS posting
-                          WHERE posting.ledger_transaction_id = ledger_transaction.ledger_transaction_id
-                            AND posting.account_code = 'PROVIDER_CASH'
-                            AND posting.side = 'DEBIT'
-                            AND posting.amount_cents = entry.amount_cents) != 1 OR
-                        (SELECT COUNT(*) FROM ledger_postings AS posting
-                          WHERE posting.ledger_transaction_id = ledger_transaction.ledger_transaction_id
-                            AND posting.account_code = 'ORDER_SETTLEMENT'
-                            AND posting.side = 'CREDIT'
-                            AND posting.amount_cents = entry.amount_cents) != 1
-                      )
-                    ) OR
-                    (
-                      ledger_transaction.transaction_type = 'REVERSAL' AND
-                      (
-                        entry.direction != 'CREDIT' OR
-                        (SELECT COUNT(*) FROM ledger_postings AS posting
-                          WHERE posting.ledger_transaction_id = ledger_transaction.ledger_transaction_id
-                            AND posting.account_code = 'ORDER_SETTLEMENT'
-                            AND posting.side = 'DEBIT'
-                            AND posting.amount_cents = entry.amount_cents) != 1 OR
-                        (SELECT COUNT(*) FROM ledger_postings AS posting
-                          WHERE posting.ledger_transaction_id = ledger_transaction.ledger_transaction_id
-                            AND posting.account_code = 'PROVIDER_CASH'
-                            AND posting.side = 'CREDIT'
-                            AND posting.amount_cents = entry.amount_cents) != 1
-                      )
-                    ) OR
-                    (
-                      ledger_transaction.transaction_type = 'REFUND' AND
-                      (
-                        entry.direction != 'DEBIT' OR
-                        (SELECT COUNT(*) FROM ledger_postings AS posting
-                          WHERE posting.ledger_transaction_id = ledger_transaction.ledger_transaction_id
-                            AND posting.account_code = 'REFUND_CLEARING'
-                            AND posting.side = 'DEBIT'
-                            AND posting.amount_cents = entry.amount_cents) != 1 OR
-                        (SELECT COUNT(*) FROM ledger_postings AS posting
-                          WHERE posting.ledger_transaction_id = ledger_transaction.ledger_transaction_id
-                            AND posting.account_code = 'PROVIDER_CASH'
-                            AND posting.side = 'CREDIT'
-                            AND posting.amount_cents = entry.amount_cents) != 1
-                      )
-                    )
-                  )
-                )
+               SELECT COUNT(*) < 2
+                   OR COALESCE(SUM(amount_cents) FILTER (WHERE side = 'DEBIT'), 0) !=
+                      COALESCE(SUM(amount_cents) FILTER (WHERE side = 'CREDIT'), 0)
+                   OR (rule.kind IS NOT NULL AND (
+                     COUNT(*) != 2 OR
+                     COUNT(*) FILTER (WHERE side = 'DEBIT' AND account_code = rule.debit
+                                        AND amount_cents = entry.amount_cents) != 1 OR
+                     COUNT(*) FILTER (WHERE side = 'CREDIT' AND account_code = rule.credit
+                                        AND amount_cents = entry.amount_cents) != 1
+                   ))
+                 FROM ledger_postings
+                WHERE ledger_transaction_id = txn.ledger_transaction_id
+             )
 
          UNION ALL
 
          SELECT posting.posting_id AS subject
            FROM ledger_postings AS posting
-           LEFT JOIN ledger_transactions AS ledger_transaction
-             ON ledger_transaction.ledger_transaction_id = posting.ledger_transaction_id
-          WHERE ledger_transaction.ledger_transaction_id IS NULL
-             OR posting.currency != ledger_transaction.currency
-             OR posting.order_id IS NOT ledger_transaction.order_id
-             OR posting.ledger_entry_id IS NOT ledger_transaction.ledger_entry_id
+           LEFT JOIN ledger_transactions AS txn
+             ON txn.ledger_transaction_id = posting.ledger_transaction_id
+          WHERE txn.ledger_transaction_id IS NULL
+             OR posting.currency != txn.currency
+             OR posting.order_id IS NOT txn.order_id
+             OR posting.ledger_entry_id IS NOT txn.ledger_entry_id
        )`,
     "financial ledger",
   );
@@ -1941,41 +1896,24 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
     connection,
     `SELECT COUNT(*) AS violations
        FROM financial_operations AS operation
-      WHERE (operation.operation_type = 'AUTO_SETTLEMENT' AND (
-               (SELECT COUNT(*) FROM match_candidates AS candidate
-                 WHERE candidate.decided_by_operation_id = operation.financial_operation_id
-                   AND candidate.status = 'SELECTED') != 1 OR
-               (SELECT COUNT(*) FROM payment_matches AS payment_match
-                 WHERE payment_match.created_by_operation_id = operation.financial_operation_id) != 1 OR
-               (SELECT COUNT(*) FROM ledger_transactions AS ledger_transaction
-                 WHERE ledger_transaction.financial_operation_id = operation.financial_operation_id) != 1 OR
-               (SELECT COUNT(*) FROM outbox_events AS outbox
-                 WHERE outbox.financial_operation_id = operation.financial_operation_id) != 1
-             ))
-         OR (operation.operation_type = 'SUPERSEDE_CANDIDATE' AND
-               (SELECT COUNT(*) FROM match_candidates AS candidate
-                 WHERE candidate.decided_by_operation_id = operation.financial_operation_id) != 1)
-         OR (operation.operation_type = 'MANUAL_SETTLEMENT' AND (
-               (SELECT COUNT(*) FROM payment_matches AS payment_match
-                 WHERE payment_match.created_by_operation_id = operation.financial_operation_id) != 1 OR
-               (SELECT COUNT(*) FROM ledger_transactions AS ledger_transaction
-                 WHERE ledger_transaction.financial_operation_id = operation.financial_operation_id) != 1 OR
-               (SELECT COUNT(*) FROM outbox_events AS outbox
-                 WHERE outbox.financial_operation_id = operation.financial_operation_id) != 1
-             ))
-         OR (operation.operation_type = 'REVERSE_SETTLEMENT' AND (
-               (SELECT COUNT(*) FROM payment_matches AS payment_match
-                 WHERE payment_match.resolved_by_operation_id = operation.financial_operation_id) != 1 OR
-               (SELECT COUNT(*) FROM ledger_transactions AS ledger_transaction
-                 WHERE ledger_transaction.financial_operation_id = operation.financial_operation_id) != 1 OR
-               (SELECT COUNT(*) FROM outbox_events AS outbox
-                 WHERE outbox.financial_operation_id = operation.financial_operation_id) != 1
-             ))
-         OR (operation.operation_type = 'RECORD_REFUND' AND (
+      WHERE (operation_type = 'AUTO_SETTLEMENT' AND
+               (SELECT COUNT(*) FROM match_candidates
+                 WHERE decided_by_operation_id = operation.financial_operation_id AND status = 'SELECTED') != 1)
+         OR (operation_type = 'SUPERSEDE_CANDIDATE' AND
+               (SELECT COUNT(*) FROM match_candidates
+                 WHERE decided_by_operation_id = operation.financial_operation_id) != 1)
+         OR (operation_type IN ('AUTO_SETTLEMENT', 'MANUAL_SETTLEMENT') AND
+               (SELECT COUNT(*) FROM payment_matches
+                 WHERE created_by_operation_id = operation.financial_operation_id) != 1)
+         OR (operation_type = 'REVERSE_SETTLEMENT' AND
+               (SELECT COUNT(*) FROM payment_matches
+                 WHERE resolved_by_operation_id = operation.financial_operation_id) != 1)
+         OR (operation_type = 'RECORD_REFUND' AND
                (SELECT COUNT(*) FROM refund_records AS refund
-                 WHERE refund.financial_operation_id = operation.financial_operation_id) != 1 OR
-               (SELECT COUNT(*) FROM ledger_transactions AS ledger_transaction
-                 WHERE ledger_transaction.financial_operation_id = operation.financial_operation_id) != 1 OR
+                 WHERE refund.financial_operation_id = operation.financial_operation_id) != 1)
+         OR (operation_type IN ('AUTO_SETTLEMENT', 'MANUAL_SETTLEMENT', 'REVERSE_SETTLEMENT', 'RECORD_REFUND') AND (
+               (SELECT COUNT(*) FROM ledger_transactions AS txn
+                 WHERE txn.financial_operation_id = operation.financial_operation_id) != 1 OR
                (SELECT COUNT(*) FROM outbox_events AS outbox
                  WHERE outbox.financial_operation_id = operation.financial_operation_id) != 1
              ))`,
@@ -1984,68 +1922,48 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
 
   const orderEventOperationViolations = readViolationCount(
     connection,
-    `SELECT COUNT(*) AS violations
+    `WITH operations AS (
+       SELECT financial_operation_id, order_id, created_at,
+              CASE operation_type
+                WHEN 'AUTO_SETTLEMENT' THEN 'PAYMENT_CONFIRMED'
+                WHEN 'MANUAL_SETTLEMENT' THEN 'PAYMENT_CONFIRMED'
+                WHEN 'REVERSE_SETTLEMENT' THEN 'PAYMENT_DISPUTED'
+                WHEN 'RECORD_REFUND' THEN 'REFUND_UPDATED'
+              END AS expected_event
+         FROM financial_operations
+     )
+     SELECT COUNT(*) AS violations
        FROM (
          SELECT event.event_id AS subject
            FROM order_events AS event
-           LEFT JOIN financial_operations AS operation
-             ON operation.financial_operation_id =
-                json_extract(event.details_json, '$.financial_operation_id')
-          WHERE event.event_type IN (
-                  'PAYMENT_CONFIRMED', 'PAYMENT_DISPUTED', 'REFUND_UPDATED'
-                )
+           LEFT JOIN operations AS operation
+             ON operation.financial_operation_id = json_extract(event.details_json, '$.financial_operation_id')
+          WHERE event.event_type IN ('PAYMENT_CONFIRMED', 'PAYMENT_DISPUTED', 'REFUND_UPDATED')
             AND (
               json_type(event.details_json, '$.financial_operation_id') IS NOT 'text' OR
-              operation.financial_operation_id IS NULL OR
+              operation.expected_event IS NOT event.event_type OR
               operation.order_id IS NOT event.order_id OR
               operation.created_at != event.occurred_at OR
-              NOT (
-                (event.event_type = 'PAYMENT_CONFIRMED' AND
-                 operation.operation_type IN ('AUTO_SETTLEMENT', 'MANUAL_SETTLEMENT')) OR
-                (event.event_type = 'PAYMENT_DISPUTED' AND
-                 operation.operation_type = 'REVERSE_SETTLEMENT') OR
-                (event.event_type = 'REFUND_UPDATED' AND
-                 operation.operation_type = 'RECORD_REFUND')
-              ) OR
-              (
-                event.event_type IN ('PAYMENT_CONFIRMED', 'PAYMENT_DISPUTED', 'REFUND_UPDATED') AND
-                (SELECT COUNT(*)
-                   FROM outbox_events AS outbox
-                  WHERE outbox.financial_operation_id = operation.financial_operation_id
-                    AND outbox.aggregate_type = 'PAYMENT_ORDER'
-                    AND outbox.aggregate_id = event.order_id
-                    AND outbox.aggregate_version = event.sequence
-                    AND outbox.event_type = event.event_type
-                    AND outbox.created_at = event.occurred_at) != 1
-              )
+              (SELECT COUNT(*) FROM outbox_events AS outbox
+                WHERE outbox.financial_operation_id = operation.financial_operation_id
+                  AND outbox.aggregate_type = 'PAYMENT_ORDER'
+                  AND outbox.aggregate_id = event.order_id
+                  AND outbox.aggregate_version = event.sequence
+                  AND outbox.event_type = event.event_type
+                  AND outbox.created_at = event.occurred_at) != 1
             )
 
          UNION ALL
 
          SELECT operation.financial_operation_id AS subject
-           FROM financial_operations AS operation
-          WHERE operation.operation_type IN (
-                  'AUTO_SETTLEMENT',
-                  'MANUAL_SETTLEMENT', 'REVERSE_SETTLEMENT', 'RECORD_REFUND'
-                )
-            AND (
-              operation.order_id IS NULL OR
-              (SELECT COUNT(*)
-                 FROM order_events AS event
-                WHERE json_type(event.details_json, '$.financial_operation_id') = 'text'
-                  AND json_extract(event.details_json, '$.financial_operation_id') =
-                      operation.financial_operation_id
-                  AND event.order_id = operation.order_id
-                  AND event.occurred_at = operation.created_at
-                  AND (
-                    (event.event_type = 'PAYMENT_CONFIRMED' AND
-                     operation.operation_type IN ('AUTO_SETTLEMENT', 'MANUAL_SETTLEMENT')) OR
-                    (event.event_type = 'PAYMENT_DISPUTED' AND
-                     operation.operation_type = 'REVERSE_SETTLEMENT') OR
-                    (event.event_type = 'REFUND_UPDATED' AND
-                     operation.operation_type = 'RECORD_REFUND')
-                  )) != 1
-            )
+           FROM operations AS operation
+          WHERE operation.expected_event IS NOT NULL
+            AND (SELECT COUNT(*) FROM order_events AS event
+                  WHERE event.order_id = operation.order_id
+                    AND event.occurred_at = operation.created_at
+                    AND event.event_type = operation.expected_event
+                    AND json_type(event.details_json, '$.financial_operation_id') = 'text'
+                    AND json_extract(event.details_json, '$.financial_operation_id') = operation.financial_operation_id) != 1
        )`,
     "order event financial operation",
   );
@@ -2160,23 +2078,14 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
     connection,
     `SELECT COUNT(*) AS violations
        FROM (
-         SELECT orders.order_id
+         SELECT orders.order_id, COALESCE(SUM(refund.amount_cents), 0) AS refunded
            FROM payment_orders AS orders
-           LEFT JOIN refund_records AS refund
-             ON refund.order_id = orders.order_id
+           LEFT JOIN refund_records AS refund ON refund.order_id = orders.order_id
           GROUP BY orders.order_id, orders.received_amount_cents, orders.refund_status
-         HAVING
-           (COALESCE(SUM(refund.amount_cents), 0) = 0 AND orders.refund_status != 'NONE') OR
-           (
-             COALESCE(SUM(refund.amount_cents), 0) > 0 AND
-             COALESCE(SUM(refund.amount_cents), 0) < orders.received_amount_cents AND
-             orders.refund_status != 'PARTIAL'
-           ) OR
-           (
-             COALESCE(SUM(refund.amount_cents), 0) = orders.received_amount_cents AND
-             orders.refund_status != 'FULL'
-           ) OR
-           COALESCE(SUM(refund.amount_cents), 0) > orders.received_amount_cents
+         HAVING (refunded = 0 AND orders.refund_status != 'NONE')
+             OR (refunded > 0 AND refunded < orders.received_amount_cents AND orders.refund_status != 'PARTIAL')
+             OR (refunded = orders.received_amount_cents AND orders.refund_status != 'FULL')
+             OR refunded > orders.received_amount_cents
        )`,
     "refund aggregate",
   );
