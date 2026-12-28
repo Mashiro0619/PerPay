@@ -50,6 +50,32 @@ describe("callback-first caller demo page", () => {
     expect(fetchMock.mock.calls.map(([url]) => url)).toContain("/demo/orders/" + merchantNo + "/refresh");
     expect(document.querySelector("#feedback")).toHaveTextContent("已向 PerPay 查询当前状态");
   });
+  it.each(["refresh", "poll"])("reveals a created order exactly once when the %s finishes first", async first => {
+    const { state, fetchMock } = mount();
+    await flush();
+    const refresh = Promise.withResolvers<Response>();
+    const poll = Promise.withResolvers<Response>();
+    fetchMock.mockResolvedValueOnce(Response.json({ merchant_order_no: merchantNo }))
+      .mockReturnValueOnce(refresh.promise)
+      .mockReturnValueOnce(poll.promise);
+    document.querySelector<HTMLInputElement>('[name="confirm_real_payment"]')!.click();
+    document.querySelector<HTMLButtonElement>("#create")!.click();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/demo/state", "/demo/orders", "/demo/state", "/demo/state"]);
+    expect(document.querySelector("#new-order")).toBeDisabled();
+    (first === "refresh" ? refresh : poll).resolve(Response.json(state));
+    await flush();
+    expect(document.querySelector("#new-order")).toBeEnabled();
+    expect(document.activeElement).toBe(document.querySelector(".order"));
+    const note = document.querySelector<HTMLInputElement>('[name="note"]')!;
+    note.focus();
+    if (first === "refresh") poll.resolve(Response.json(state));
+    else refresh.reject(new Error("offline"));
+    await flush();
+    expect(document.activeElement).toBe(note);
+    expect(document.querySelector("#feedback")).toBeEmptyDOMElement();
+    expect(document.querySelector("#create")).toBeEnabled();
+  });
   it("keeps keyboard focus during unchanged local polling and pauses while hidden", async () => {
     const { fetchMock } = mount(); await flush();
     const button = document.querySelector<HTMLButtonElement>('[data-action="refresh"]')!; button.focus();
