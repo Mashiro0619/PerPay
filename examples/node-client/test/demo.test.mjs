@@ -415,6 +415,41 @@ describe('standalone PerPay caller demo', () => {
       }
     } finally { store.close(); }
   });
+  it('does not acknowledge a signed payment until the order, event and fulfillment job are all saved', async t => {
+    const { base, store } = await serverFixture(t);
+    store.prepare(payload());
+    const signed = webhook();
+    const send = () => fetch(base + '/webhooks/perpay', { method: 'POST', headers: signed.headers, body: signed.bytes });
+    for (const write of ['UPDATE ON orders', 'INSERT ON fulfillment_jobs', 'INSERT ON event_facts', 'INSERT ON received_events']) {
+      store.db.exec(`CREATE TRIGGER skip_write BEFORE ${write} BEGIN SELECT RAISE(IGNORE); END`);
+      assert.equal((await send()).status, 503, write);
+      assert.equal(store.get(no).snapshot, null);
+      assert.equal(store.get(no).job_state, null);
+      assert.equal(store.events().length, 0);
+      store.db.exec('DROP TRIGGER skip_write');
+    }
+    assert.equal((await send()).status, 200);
+    assert.equal(store.get(no).job_state, 'PENDING');
+    assert.equal(store.events().length, 1);
+  });
+  it('rolls back a skipped job transition or cursor write and permits the same page to be retried', () => {
+    const store = new DemoStore(':memory:', origin, config.siteId);
+    try {
+      store.prepare(payload());
+      const page = { data: [webhook().event], page: { next_cursor: 'next', has_more: false } };
+      for (const write of ['UPDATE ON fulfillment_jobs', 'INSERT ON meta']) {
+        store.db.exec(`CREATE TRIGGER skip_write BEFORE ${write} BEGIN SELECT RAISE(IGNORE); END`);
+        assert.throws(() => store.receivePage(page, null), { status: 503 });
+        assert.equal(store.cursor(), null);
+        assert.equal(store.events().length, 0);
+        assert.equal(store.get(no).job_state, null);
+        store.db.exec('DROP TRIGGER skip_write');
+      }
+      store.receivePage(page, null);
+      assert.equal(store.cursor(), 'next');
+      assert.equal(store.get(no).job_state, 'PENDING');
+    } finally { store.close(); }
+  });
   it('deduplicates events, rejects conflicting event bodies and ignores lower versions', () => {
     const store = new DemoStore(':memory:', origin, config.clientId);
     try {

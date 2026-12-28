@@ -9,6 +9,10 @@ const recoveryWarning = '恢复后未找到原收款确认，请人工核对。'
 const reviewWarning = '请手动查单，核实前请勿发货或重复付款。';
 const fulfilledDisputeWarning = '已发货后收款被撤销，请核对发货记录和实际到账。';
 
+function requireSaved(ok) {
+  if (!ok) throw new DemoError(503, '本地数据未能完整保存，请稍后重试。');
+}
+
 class PaymentConflict extends DemoError {
   constructor(fact, message) {
     super(409, message);
@@ -94,19 +98,19 @@ export class DemoStore {
         if (!this.db.prepare('PRAGMA table_info(payment_reviews)').all().some(column => column.name === 'known_snapshot_json')) {
           this.db.exec('ALTER TABLE payment_reviews ADD COLUMN known_snapshot_json TEXT');
         }
-        const existing = this.#statement('SELECT value FROM meta WHERE name = ?').get('perpay_origin');
+        const existing = this.#meta('perpay_origin');
         // Keep the metadata key for older databases. Its value is the stable website identity.
-        const website = this.#statement('SELECT value FROM meta WHERE name = ?').get('perpay_client_id');
-        const savedProtocol = this.#statement('SELECT value FROM meta WHERE name = ?').get('payment_protocol');
+        const website = this.#meta('perpay_client_id');
+        const savedProtocol = this.#meta('payment_protocol');
         const historical = this.#statement('SELECT 1 FROM orders LIMIT 1').get();
-        const originalProtocol = savedProtocol?.value ?? (existing ? 'native' : protocol);
-        if ((existing && existing.value !== origin) || (website && website.value !== siteId) ||
-            originalProtocol !== protocol || (!website && historical && siteId !== 'default')) {
+        const originalProtocol = savedProtocol ?? (existing !== null ? 'native' : protocol);
+        if ((existing !== null && existing !== origin) || (website !== null && website !== siteId) ||
+            originalProtocol !== protocol || (website === null && historical && siteId !== 'default')) {
           throw new Error(`数据目录已绑定其他实例、网站或协议（原协议 ${originalProtocol}，当前 ${protocol}）。请保留原目录，改用新的 DEMO_DATA_DIR。`);
         }
-        this.#statement('INSERT OR IGNORE INTO meta VALUES (?, ?)').run('perpay_origin', origin);
-        this.#statement('INSERT OR IGNORE INTO meta VALUES (?, ?)').run('perpay_client_id', siteId);
-        this.#statement('INSERT OR IGNORE INTO meta VALUES (?, ?)').run('payment_protocol', protocol);
+        if (existing === null) this.#saveMeta('perpay_origin', origin);
+        if (website === null) this.#saveMeta('perpay_client_id', siteId);
+        if (savedProtocol === null) this.#saveMeta('payment_protocol', protocol);
       });
     } catch (error) { this.db.close(); throw error; }
   }
@@ -114,6 +118,16 @@ export class DemoStore {
   #statement(sql) {
     if (!this.#statements.has(sql)) this.#statements.set(sql, this.db.prepare(sql));
     return this.#statements.get(sql);
+  }
+  // Never acknowledge a receipt or advance the feed past a skipped write.
+  #write(sql, ...values) {
+    requireSaved(this.#statement(sql).run(...values).changes === 1);
+  }
+  #meta(name) {
+    return this.#statement('SELECT value FROM meta WHERE name=?').get(name)?.value ?? null;
+  }
+  #saveMeta(name, value) {
+    this.#write('INSERT INTO meta VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value', name, value);
   }
   transaction(action) {
     this.db.exec('BEGIN IMMEDIATE');
@@ -146,8 +160,8 @@ export class DemoStore {
         if (existing.request_json !== serialized) throw new DemoError(409, '同一业务单号的参数已固定。重试请用原订单；修改金额或商品时新建业务单号。');
         return existing;
       }
-      this.#statement('INSERT INTO orders (merchant_order_no, request_json, created_at, updated_at) VALUES (?, ?, ?, ?)')
-        .run(payload.merchant_order_no, serialized, Date.now(), Date.now());
+      this.#write('INSERT INTO orders (merchant_order_no, request_json, created_at, updated_at) VALUES (?, ?, ?, ?)',
+        payload.merchant_order_no, serialized, Date.now(), Date.now());
       return this.get(payload.merchant_order_no);
     });
   }
@@ -163,8 +177,8 @@ export class DemoStore {
       const row = this.get(no);
       if (!row) throw new DemoError(404, '本地没有这个业务订单。');
       if (row.order_id && row.order_id !== created.order_id) throw new DemoError(409, '创建响应的订单 ID 与本地业务订单不一致。');
-      this.#statement('UPDATE orders SET order_id = ?, checkout_url = ?, updated_at = ? WHERE merchant_order_no = ?')
-        .run(created.order_id, url.href, Date.now(), no);
+      this.#write('UPDATE orders SET order_id = ?, checkout_url = ?, updated_at = ? WHERE merchant_order_no = ?',
+        created.order_id, url.href, Date.now(), no);
     });
   }
   // Keep the last understood snapshot intact, even if the unknown event arrived
@@ -184,11 +198,16 @@ export class DemoStore {
       throw new DemoError(409, '待核对的收款与本地订单不一致。');
     }
     if (fact.order_version < Math.max(row.snapshot?.version ?? 0, row.review_version ?? 0)) return 'ignored_older_version';
-    this.#statement(`INSERT INTO payment_reviews(merchant_order_no, order_id, order_version, resume_state) VALUES (?, ?, ?, ?)
-      ON CONFLICT(merchant_order_no) DO UPDATE SET order_version=excluded.order_version`).run(no, fact.order_id, fact.order_version, row.job_state);
-    this.#statement("UPDATE fulfillment_jobs SET state='HELD', updated_at=? WHERE merchant_order_no=? AND state!='DONE'").run(Date.now(), no);
-    this.#statement('UPDATE orders SET updated_at=? WHERE merchant_order_no=?').run(Date.now(), no);
+    this.#write(`INSERT INTO payment_reviews(merchant_order_no, order_id, order_version, resume_state) VALUES (?, ?, ?, ?)
+      ON CONFLICT(merchant_order_no) DO UPDATE SET order_version=excluded.order_version`,
+      no, fact.order_id, fact.order_version, row.job_state);
+    if (row.job_state !== null && row.job_state !== 'DONE') this.#setJob(no, row.job_state, 'HELD');
+    this.#write('UPDATE orders SET updated_at=? WHERE merchant_order_no=?', Date.now(), no);
     return 'needs_review';
+  }
+  #setJob(no, from, to) {
+    this.#write('UPDATE fulfillment_jobs SET state=?, updated_at=? WHERE merchant_order_no=? AND state=?',
+      to, Date.now(), no, from);
   }
   apply(snapshot, source, expectedVersion) { return this.transaction(() => this.applyInsideTransaction(snapshot, source, expectedVersion)); }
   applyInsideTransaction(snapshot, source, expectedVersion) {
@@ -222,13 +241,14 @@ export class DemoStore {
     }
     if (previous && snapshot.version < previous.version) return 'ignored_older_version';
     checkSameVersion(previous, snapshot);
+    let job = row.job_state;
     if (row.review_version !== null) {
       if (snapshot.version < row.review_version) return 'ignored_older_version';
       const known = row.known_snapshot_json ? JSON.parse(row.known_snapshot_json) : previous;
       checkSameVersion(known, snapshot);
       if (source !== 'api') {
-        this.#statement('UPDATE payment_reviews SET order_version=?, known_snapshot_json=? WHERE merchant_order_no=?')
-          .run(snapshot.version, JSON.stringify(snapshot), snapshot.merchant_order_no);
+        this.#write('UPDATE payment_reviews SET order_version=?, known_snapshot_json=? WHERE merchant_order_no=?',
+          snapshot.version, JSON.stringify(snapshot), snapshot.merchant_order_no);
         return 'needs_review';
       }
       if (snapshot.payment_status === 'UNPAID' && known && known.payment_status !== 'UNPAID') {
@@ -236,10 +256,11 @@ export class DemoStore {
       }
       // Restore only work that this review paused. An older recovery hold or a
       // completed entitlement must survive a successful lookup.
-      if (['PENDING', 'SYNCING'].includes(row.resume_state)) {
-        this.#statement("UPDATE fulfillment_jobs SET state=? WHERE merchant_order_no=? AND state='HELD'").run(row.resume_state, snapshot.merchant_order_no);
+      if (job === 'HELD' && ['PENDING', 'SYNCING'].includes(row.resume_state)) {
+        job = row.resume_state;
+        this.#write("UPDATE fulfillment_jobs SET state=? WHERE merchant_order_no=? AND state='HELD'", job, snapshot.merchant_order_no);
       }
-      this.#statement('DELETE FROM payment_reviews WHERE merchant_order_no=?').run(snapshot.merchant_order_no);
+      this.#write('DELETE FROM payment_reviews WHERE merchant_order_no=?', snapshot.merchant_order_no);
     }
     const next = { ...previous, ...snapshot, source };
     let reviewError = null;
@@ -253,28 +274,23 @@ export class DemoStore {
       if (previous?.payment_status === 'CONFIRMED' && previous.refund_status === 'NONE' &&
           snapshot.payment_status === 'CONFIRMED' && snapshot.refund_status === 'NONE' &&
           (!previous.confirmed_by_operation_id || previous.confirmed_by_operation_id === snapshot.confirmed_by_operation_id) &&
-          this.#statement("SELECT 1 FROM fulfillment_jobs WHERE merchant_order_no=? AND state='HELD'").get(snapshot.merchant_order_no)) {
+          job === 'HELD') {
         reviewError = recoveryWarning;
       }
       const hold = reviewError !== null || snapshot.payment_status === 'DISPUTED' || snapshot.refund_status !== 'NONE';
-      const syncing = source === 'sync' || this.pulling();
-      const state = hold ? 'HELD' : syncing ? 'SYNCING' : 'PENDING';
+      const state = hold ? 'HELD' : source === 'sync' || this.pulling() ? 'SYNCING' : 'PENDING';
       if (!previous || previous.payment_status === 'UNPAID') {
-        this.#statement('INSERT INTO fulfillment_jobs VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
-          .run(snapshot.merchant_order_no, state, Date.now());
-      } else {
-        // A delayed lookup must not release a confirmation before the last
-        // page of this pull. A newer dispute can still put the task on hold.
-        this.#statement(`UPDATE fulfillment_jobs SET state=?, updated_at=?
-          WHERE merchant_order_no=? AND state NOT IN ('DONE', ?)
-            AND NOT (state='SYNCING' AND ?='PENDING')
-            AND NOT (state='VERIFYING' AND ?)`)
-          .run(state, Date.now(), snapshot.merchant_order_no, state, state, Number(source !== 'sync' && !hold));
+        if (job === null) this.#write('INSERT INTO fulfillment_jobs VALUES (?, ?, ?)', snapshot.merchant_order_no, state, Date.now());
+      } else if (job !== null && job !== 'DONE' && job !== state) {
+        // Only the sync can release a recovery hold. A newer dispute may always pause work.
+        const wait = (job === 'SYNCING' && state === 'PENDING') || (job === 'VERIFYING' && source !== 'sync' && !hold);
+        if (!wait) this.#setJob(snapshot.merchant_order_no, job, state);
       }
     }
     if (source === 'return') next.return_received_at = Date.now();
     if (source === 'webhook') next.notification_received_at = Date.now();
-    this.#statement('UPDATE orders SET order_id = ?, snapshot_json = ?, last_error = ?, updated_at = ? WHERE merchant_order_no = ?').run(snapshot.order_id, JSON.stringify(next), reviewError, Date.now(), snapshot.merchant_order_no);
+    this.#write('UPDATE orders SET order_id = ?, snapshot_json = ?, last_error = ?, updated_at = ? WHERE merchant_order_no = ?',
+      snapshot.order_id, JSON.stringify(next), reviewError, Date.now(), snapshot.merchant_order_no);
     return previous && snapshot.version === previous.version ? 'same_version' : 'updated';
   }
   receive(verified) {
@@ -282,22 +298,34 @@ export class DemoStore {
     return this.transaction(() => this.receiveInsideTransaction(verified, 'webhook'));
   }
   cursor() {
-    return this.#statement("SELECT value FROM meta WHERE name='events_cursor'").get()?.value ?? null;
+    return this.#meta('events_cursor');
   }
   recovery() {
-    return this.#statement("SELECT value FROM meta WHERE name='events_recovery'").get()?.value ?? null;
+    return this.#meta('events_recovery');
   }
   pulling() {
     return !!this.#statement("SELECT 1 FROM meta WHERE name IN ('events_more', 'events_recovery')").get();
   }
+  // A transition may match any number of rows. Check that none were left behind.
+  #moveJobs(from, to) {
+    this.#statement('UPDATE fulfillment_jobs SET state=?, updated_at=? WHERE state=?').run(to, Date.now(), from);
+    requireSaved(!this.#statement('SELECT 1 FROM fulfillment_jobs WHERE state=? LIMIT 1').get(from));
+  }
+  #moveReviews(from, to) {
+    this.#statement('UPDATE payment_reviews SET resume_state=? WHERE resume_state=?').run(to, from);
+    requireSaved(!this.#statement('SELECT 1 FROM payment_reviews WHERE resume_state=? LIMIT 1').get(from));
+  }
   expireCursor(cursor) {
     this.transaction(() => {
       if (!cursor || this.cursor() !== cursor) return;
-      this.#statement("INSERT OR REPLACE INTO meta VALUES ('events_previous_cursor', ?)").run(cursor);
-      this.db.exec("DELETE FROM meta WHERE name='events_cursor'; INSERT OR REPLACE INTO meta VALUES ('events_recovery','start')");
+      this.#saveMeta('events_previous_cursor', cursor);
+      this.#write("DELETE FROM meta WHERE name='events_cursor'");
+      this.#saveMeta('events_recovery', 'start');
       // An empty restored feed cannot vouch for a previously confirmed payment.
-      this.#statement("UPDATE fulfillment_jobs SET state='VERIFYING', updated_at=? WHERE state IN ('SYNCING','PENDING')").run(Date.now());
-      this.db.exec("UPDATE payment_reviews SET resume_state='HELD' WHERE resume_state IN ('SYNCING','PENDING')");
+      for (const state of ['SYNCING', 'PENDING']) {
+        this.#moveJobs(state, 'VERIFYING');
+        this.#moveReviews(state, 'HELD');
+      }
     });
   }
   receivePage({ data, page }, expectedCursor, anchor = null) {
@@ -316,11 +344,12 @@ export class DemoStore {
       }
       // Any remaining page could revoke a confirmation received by another path.
       // Commit the gate, existing jobs and cursor together, including on restart.
+      const gated = this.#meta('events_more') !== null;
       if (page.has_more) {
-        this.db.exec("INSERT OR IGNORE INTO meta VALUES ('events_more','1')");
-        this.#statement("UPDATE fulfillment_jobs SET state='SYNCING', updated_at=? WHERE state='PENDING'").run(Date.now());
-      } else {
-        this.db.exec("DELETE FROM meta WHERE name='events_more'");
+        if (!gated) this.#saveMeta('events_more', '1');
+        this.#moveJobs('PENDING', 'SYNCING');
+      } else if (gated) {
+        this.#write("DELETE FROM meta WHERE name='events_more'");
       }
       // Reconcile the restored history first, then catch up from the separately
       // saved starting point. Never release work between the two snapshots.
@@ -328,14 +357,14 @@ export class DemoStore {
       if (recovery && recovery !== 'catchup') {
         const start = recovery === 'start' ? anchor : recovery;
         if (!page.has_more) next = start;
-        this.#statement("UPDATE meta SET value=? WHERE name='events_recovery'").run(page.has_more ? start : 'catchup');
+        this.#saveMeta('events_recovery', page.has_more ? start : 'catchup');
       } else if (!page.has_more) {
         if (recovery) {
-          this.db.exec("DELETE FROM meta WHERE name='events_recovery'");
-          this.#statement("UPDATE fulfillment_jobs SET state='HELD',updated_at=? WHERE state='VERIFYING'").run(Date.now());
+          this.#write("DELETE FROM meta WHERE name='events_recovery'");
+          this.#moveJobs('VERIFYING', 'HELD');
         }
-        this.#statement("UPDATE fulfillment_jobs SET state='PENDING',updated_at=? WHERE state='SYNCING'").run(Date.now());
-        this.db.exec("UPDATE payment_reviews SET resume_state='PENDING' WHERE resume_state='SYNCING'");
+        this.#moveJobs('SYNCING', 'PENDING');
+        this.#moveReviews('SYNCING', 'PENDING');
       }
       const pending = this.#statement(`WITH disputes AS (
         SELECT merchant_order_no FROM fulfillment_jobs JOIN orders USING (merchant_order_no)
@@ -347,23 +376,23 @@ export class DemoStore {
           WHERE state='HELD' AND json_extract(snapshot_json,'$.payment_status')='CONFIRMED'
             AND json_extract(snapshot_json,'$.refund_status')='NONE'
       )`).get();
-      this.#statement("INSERT OR REPLACE INTO meta VALUES ('events_cursor', ?)").run(next);
+      this.#saveMeta('events_cursor', next);
       return { count: data.length, more: page.has_more || Boolean(this.recovery()), review: pending.total,
         ...(pending.fulfilled ? { fulfilled_disputes: pending.fulfilled } : {}) };
     });
   }
   recordPaymentEvidence(snapshot, source) {
     const no = snapshot.merchant_order_no;
-    const current = this.get(no)?.snapshot;
+    const row = this.get(no);
+    const current = row?.snapshot;
     if (!samePayment(current, snapshot)) return;
     if (source === 'webhook' && !current.notification_received_at) {
       const now = Date.now();
-      this.#statement('UPDATE orders SET snapshot_json=?, updated_at=? WHERE merchant_order_no=?')
-        .run(JSON.stringify({ ...current, source, notification_received_at: now }), now, no);
+      this.#write('UPDATE orders SET snapshot_json=?, updated_at=? WHERE merchant_order_no=?',
+        JSON.stringify({ ...current, source, notification_received_at: now }), now, no);
     }
-    if (source === 'sync' && current.payment_status === 'CONFIRMED' && current.refund_status === 'NONE') {
-      this.#statement("UPDATE fulfillment_jobs SET state='SYNCING',updated_at=? WHERE merchant_order_no=? AND state='VERIFYING'")
-        .run(Date.now(), no);
+    if (source === 'sync' && row.job_state === 'VERIFYING' && current.payment_status === 'CONFIRMED' && current.refund_status === 'NONE') {
+      this.#setJob(no, 'VERIFYING', 'SYNCING');
     }
   }
   receiveInsideTransaction({ event, snapshot, digest, needsReview }, source) {
@@ -395,7 +424,7 @@ export class DemoStore {
         if (snapshot && prior) this.recordPaymentEvidence(snapshot, source);
         return 'duplicate';
       }
-      this.#statement('INSERT INTO event_facts VALUES (?, ?, ?)').run(event.event_id, facts, JSON.stringify(event));
+      this.#write('INSERT INTO event_facts VALUES (?, ?, ?)', event.event_id, facts, JSON.stringify(event));
     } else if (existing) {
       if (existing.body_sha256 !== digest) throw new DemoError(409, '相同通知编号对应不同内容。');
       // EasyPay reuses a success ID after a dispute. Apply the verified new confirmation.
@@ -408,10 +437,11 @@ export class DemoStore {
     const merchantNo = snapshot?.merchant_order_no ?? (typeof event.merchant_order_no === 'string' ? event.merchant_order_no : 'unknown');
     const version = native ? (Number.isSafeInteger(event.order_version) ? event.order_version : 0) : this.get(merchantNo).snapshot.version;
     if (existing) {
-      this.#statement('UPDATE received_events SET order_version = ?, disposition = ?, received_at = ? WHERE event_id = ?')
-        .run(version, version > existing.order_version ? 'reconfirmed' : disposition, Date.now(), event.event_id);
+      this.#write('UPDATE received_events SET order_version = ?, disposition = ?, received_at = ? WHERE event_id = ?',
+        version, version > existing.order_version ? 'reconfirmed' : disposition, Date.now(), event.event_id);
     } else {
-      this.#statement('INSERT INTO received_events VALUES (?, ?, ?, ?, ?, ?, ?)').run(event.event_id, digest, merchantNo, event.event_type, version, disposition, Date.now());
+      this.#write('INSERT INTO received_events VALUES (?, ?, ?, ?, ?, ?, ?)',
+        event.event_id, digest, merchantNo, event.event_type, version, disposition, Date.now());
     }
     return disposition;
   }
