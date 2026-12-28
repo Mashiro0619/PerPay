@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ImageIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { ApiError } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -26,115 +26,114 @@ import {
   CHECKOUT_BG_OVERLAY_MAX,
   CHECKOUT_BG_OVERLAY_MIN,
   CHECKOUT_SUPPORT_QR_LABEL_MAX_LENGTH,
-  type CheckoutBannerHeight,
+  type SiteCheckoutDisplay,
 } from "../../../../src/shared/checkout-display";
 import { cn } from "cn";
+
+type StagedAsset =
+  | { asset: ProcessedCheckoutAsset; version: string | null; url: string }
+  | { asset: null; version: string };
+
+interface UploadState {
+  busy: boolean;
+  change: StagedAsset | null;
+}
 
 export function CheckoutAssetUploader({
   ownerType,
   ownerId,
   kind,
   ownVersion,
-  effectiveVersion,
   previewUrl,
-  disabled = false,
+  disabled,
+  display,
+  onChange,
   onRefresh,
-  bannerHeight,
-  onBannerHeightChange,
-  bgBlur,
-  onBgBlurChange,
-  bgOverlay,
-  onBgOverlayChange,
-  supportQrLabel,
-  onSupportQrLabelChange,
 }: {
   ownerType: CheckoutAssetOwnerType;
   ownerId: string;
   kind: CheckoutAssetKind;
   ownVersion: string | null;
-  effectiveVersion: string | null;
   previewUrl: string | null;
-  disabled?: boolean;
+  disabled: boolean;
+  display: SiteCheckoutDisplay;
+  onChange: (changes: Partial<SiteCheckoutDisplay>) => void;
   onRefresh: () => void;
-  bannerHeight?: CheckoutBannerHeight;
-  onBannerHeightChange?: (height: CheckoutBannerHeight) => void;
-  bgBlur?: number;
-  onBgBlurChange?: (blur: number) => void;
-  bgOverlay?: number;
-  onBgOverlayChange?: (overlay: number) => void;
-  supportQrLabel?: string | null;
-  onSupportQrLabelChange?: (label: string | null) => void;
 }) {
   const idPrefix = useId();
   const inputRef = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
-  // Freeze the version at selection time. A background refetch must not authorize a stale edit.
-  const [change, setChange] = useState<
-    | { asset: ProcessedCheckoutAsset; version: string | null }
-    | { asset: null; version: string }
-    | null
-  >(null);
-  const [localUrl, setLocalUrl] = useState<string | null>(null);
-  useEffect(() => {
-    if (!change?.asset) {
-      setLocalUrl(null);
-      return;
-    }
-    const { bytes, mimeType } = change.asset;
-    const url = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
-    setLocalUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [change]);
+  const [state, render] = useState<UploadState>({ busy: false, change: null });
+  // A second file or confirmation can arrive before React commits the first event.
+  const active = useRef(state);
+  const { change, busy } = state;
   const rule = CHECKOUT_ASSET_RULES[kind];
-  const isInherited = !ownVersion && Boolean(effectiveVersion);
+  const isInherited = !ownVersion && Boolean(previewUrl);
   const maxKb = Math.round(rule.maxBytes / 1024);
+  const removing = change?.asset === null;
+  const action = removing ? "移除" : "发布";
+  const preview = removing ? previewUrl : change?.url;
 
-  const handleFile = async (file: File | undefined) => {
-    if (!file) return;
-    setBusy(true);
+  function releasePreview() {
+    const staged = active.current.change;
+    if (staged?.asset && staged.url) URL.revokeObjectURL(staged.url);
+  }
+  useLayoutEffect(() => releasePreview, []);
+
+  function update(patch: Partial<UploadState>) {
+    if (!inputRef.current) return;
+    const next = { ...active.current, ...patch };
+    if (next.change !== active.current.change) releasePreview();
+    active.current = next;
+    render(next);
+  }
+
+  async function run(verb: string, task: () => Promise<void>) {
+    if (disabled || active.current.busy || !inputRef.current) return;
+    update({ busy: true });
     try {
-      const processed = await processCheckoutAssetFile(file, kind);
-      setChange({ asset: processed, version: ownVersion });
-    } catch (err) {
-      toast.add({
-        title: `处理${rule.label}失败`,
-        description: err instanceof Error ? err.message : undefined,
+      await task();
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "checkout_asset_version_conflict") {
+        update({ change: null });
+        onRefresh();
+      }
+      if (inputRef.current) toast.add({
+        title: `${verb}${rule.label}失败`,
+        description: error instanceof Error ? error.message : undefined,
         type: "error",
       });
     } finally {
-      setBusy(false);
-      if (inputRef.current) inputRef.current.value = "";
+      update({ busy: false });
     }
-  };
+  }
 
-  const removing = change?.asset === null;
-  const action = removing ? "移除" : "发布";
-  const handlePublish = async () => {
-    if (!change || busy || disabled) return;
-    setBusy(true);
-    try {
+  function handleFile(file?: File) {
+    if (!file) return;
+    return run("处理", async () => {
+      const asset = await processCheckoutAssetFile(file, kind);
+      if (!inputRef.current) return;
+      update({ change: null });
+      if (!URL.createObjectURL) throw new Error("当前浏览器不支持图片预览。");
+      const url = URL.createObjectURL(new Blob([asset.bytes], { type: asset.mimeType }));
+      // A later refresh must not authorize replacing a newer version.
+      update({ change: { asset, version: ownVersion, url } });
+    });
+  }
+
+  function handlePublish() {
+    if (!change || change !== active.current.change || (change.asset && !change.url)) return;
+    return run(action, async () => {
       if (change.asset) {
         await uploadCheckoutAsset(ownerType, ownerId, kind, change.asset, change.version);
       } else {
         await deleteCheckoutAsset(ownerType, ownerId, kind, change.version);
       }
+      // A committed write still invalidates the catalog after leaving this panel.
       onRefresh();
-      setChange(null);
-      toast.add({ title: `已${action}${rule.label}`, type: "success" });
-    } catch (err) {
-      if (err instanceof ApiError && err.code === "checkout_asset_version_conflict") {
-        setChange(null);
-        onRefresh();
-      }
-      toast.add({
-        title: `${action}${rule.label}失败`,
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
+      update({ change: null });
+      if (inputRef.current) toast.add({ title: `已${action}${rule.label}`, type: "success" });
+    });
+  }
 
   return (
     <div className="flex flex-col gap-2.5 rounded-lg border border-border/80 bg-card/60 p-3">
@@ -182,7 +181,11 @@ export function CheckoutAssetUploader({
             accept="image/png,image/jpeg,image/webp"
             hidden
             disabled={disabled || busy}
-            onChange={(e) => void handleFile(e.target.files?.[0])}
+            onChange={({ currentTarget }) => {
+              const file = currentTarget.files?.[0];
+              currentTarget.value = "";
+              void handleFile(file);
+            }}
           />
           <Button
             type="button"
@@ -204,7 +207,9 @@ export function CheckoutAssetUploader({
               size="icon-xs"
               aria-label={`删除${rule.label}`}
               disabled={disabled || busy}
-              onClick={() => setChange({ asset: null, version: ownVersion })}
+              onClick={() => {
+                if (!active.current.busy) update({ change: { asset: null, version: ownVersion } });
+              }}
             >
               <Trash2Icon className="size-3.5 text-muted-foreground" aria-hidden="true" />
             </Button>
@@ -217,7 +222,9 @@ export function CheckoutAssetUploader({
       </p>
       <ConfirmDialog
         open={change !== null}
-        onOpenChange={(open) => { if (!open) setChange(null); }}
+        onOpenChange={(open) => {
+          if (!open && !active.current.busy) update({ change: null });
+        }}
         title={`立即${action}${rule.label}？`}
         description={
           (ownerType === "site" ? "本站买家刷新付款页后即可看到变化。" :
@@ -230,19 +237,19 @@ export function CheckoutAssetUploader({
         confirmLabel={`立即${action}`}
         destructive={removing}
         pending={busy}
-        confirmDisabled={disabled || (!removing && !localUrl)}
+        confirmDisabled={disabled || (!removing && !preview)}
         onConfirm={handlePublish}
       >
-        {(removing ? previewUrl : localUrl) && (
+        {preview && (
           <img
             alt={`即将${action}的${rule.label}`}
-            src={(removing ? previewUrl : localUrl) ?? undefined}
+            src={preview}
             className="mx-auto max-h-[32dvh] max-w-full rounded-md object-contain"
           />
         )}
       </ConfirmDialog>
 
-      {kind === "banner" && bannerHeight && onBannerHeightChange && (
+      {kind === "banner" && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
           <span className="text-xs text-muted-foreground">横幅高度</span>
           <div className="inline-flex max-w-full flex-wrap rounded-md border border-border bg-muted/40 p-0.5">
@@ -253,11 +260,11 @@ export function CheckoutAssetUploader({
                 variant="ghost"
                 size="xs"
                 disabled={disabled}
-                aria-pressed={bannerHeight === h}
-                onClick={() => onBannerHeightChange(h)}
+                aria-pressed={display.checkout_banner_height === h}
+                onClick={() => onChange({ checkout_banner_height: h })}
                 className={cn(
                   "h-auto rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
-                  bannerHeight === h
+                  display.checkout_banner_height === h
                     ? "bg-background text-foreground shadow-xs hover:bg-background"
                     : "text-muted-foreground hover:bg-transparent hover:text-foreground",
                 )}
@@ -269,67 +276,52 @@ export function CheckoutAssetUploader({
         </div>
       )}
 
-      {kind === "background" &&
-        effectiveVersion &&
-        bgBlur !== undefined &&
-        onBgBlurChange &&
-        bgOverlay !== undefined &&
-        onBgOverlayChange && (
-          <div className="grid grid-cols-2 gap-3 border-t border-border/60 pt-2">
-            <Field className="gap-1">
-              <FieldLabel
-                htmlFor={`${idPrefix}-blur`}
-                className="flex items-center justify-between text-[11px] font-normal text-muted-foreground"
-              >
-                <span>毛玻璃模糊</span>
-                <span className="font-mono text-foreground tabular-nums">{bgBlur}px</span>
-              </FieldLabel>
-              <Input
-                id={`${idPrefix}-blur`}
-                type="range"
-                min={CHECKOUT_BG_BLUR_MIN}
-                max={CHECKOUT_BG_BLUR_MAX}
-                value={bgBlur}
-                disabled={disabled}
-                onChange={(e) => onBgBlurChange(Number(e.target.value))}
-                className="h-5 border-0 bg-transparent px-0 py-0 accent-foreground shadow-none focus-visible:ring-0"
-              />
-            </Field>
-            <Field className="gap-1">
-              <FieldLabel
-                htmlFor={`${idPrefix}-overlay`}
-                className="flex items-center justify-between text-[11px] font-normal text-muted-foreground"
-              >
-                <span>遮罩浓度</span>
-                <span className="font-mono text-foreground tabular-nums">{bgOverlay}%</span>
-              </FieldLabel>
-              <Input
-                id={`${idPrefix}-overlay`}
-                type="range"
-                min={CHECKOUT_BG_OVERLAY_MIN}
-                max={CHECKOUT_BG_OVERLAY_MAX}
-                value={bgOverlay}
-                disabled={disabled}
-                onChange={(e) => onBgOverlayChange(Number(e.target.value))}
-                className="h-5 border-0 bg-transparent px-0 py-0 accent-foreground shadow-none focus-visible:ring-0"
-              />
-            </Field>
-          </div>
-        )}
+      {kind === "background" && previewUrl && (
+        <div className="grid grid-cols-2 gap-3 border-t border-border/60 pt-2">
+          {([
+            ["blur", "毛玻璃模糊", "px", CHECKOUT_BG_BLUR_MIN, CHECKOUT_BG_BLUR_MAX],
+            ["overlay", "遮罩浓度", "%", CHECKOUT_BG_OVERLAY_MIN, CHECKOUT_BG_OVERLAY_MAX],
+          ] as const).map(([name, label, unit, min, max]) => {
+            const field = `checkout_bg_${name}` as const;
+            const id = `${idPrefix}-${name}`;
+            return (
+              <Field key={name} className="gap-1">
+                <FieldLabel
+                  htmlFor={id}
+                  className="flex items-center justify-between text-[11px] font-normal text-muted-foreground"
+                >
+                  <span>{label}</span>
+                  <span className="font-mono text-foreground tabular-nums">{display[field]}{unit}</span>
+                </FieldLabel>
+                <Input
+                  id={id}
+                  type="range"
+                  min={min}
+                  max={max}
+                  value={display[field]}
+                  disabled={disabled}
+                  onChange={(e) => onChange({ [field]: Number(e.target.value) })}
+                  className="h-5 border-0 bg-transparent px-0 py-0 accent-foreground shadow-none focus-visible:ring-0"
+                />
+              </Field>
+            );
+          })}
+        </div>
+      )}
 
-      {kind === "support_qr" && onSupportQrLabelChange && (
+      {kind === "support_qr" && (
         <Field className="border-t border-border/60 pt-2">
           <FieldLabel htmlFor={`${idPrefix}-qr-label`} className="text-xs">
             页脚客服按钮文字
           </FieldLabel>
           <Input
             id={`${idPrefix}-qr-label`}
-            value={supportQrLabel ?? ""}
+            value={display.checkout_support_qr_label ?? ""}
             disabled={disabled}
             maxLength={CHECKOUT_SUPPORT_QR_LABEL_MAX_LENGTH}
             placeholder="扫码联系客服"
             className="h-8 text-xs"
-            onChange={(e) => onSupportQrLabelChange(e.target.value || null)}
+            onChange={(e) => onChange({ checkout_support_qr_label: e.target.value || null })}
           />
         </Field>
       )}

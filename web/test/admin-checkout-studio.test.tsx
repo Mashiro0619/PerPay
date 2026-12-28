@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, queryClient, type SitePolicy } from "../src/api/client";
+import * as assets from "../src/lib/checkout-asset-upload";
 import * as logo from "../src/lib/logo-png";
 import { DirtyBar } from "../src/components/dirty-bar";
 import { CheckoutStudio } from "../src/features/checkout-studio/checkout-studio";
@@ -324,6 +325,41 @@ describe("CheckoutStudio 1:1 workbench", () => {
     expect(screen.getByRole("button", { name: "移动快捷栏" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "已付款" }));
     expect(container.querySelector("[data-studio-canvas-dock]")).toBeNull();
+  });
+
+  it("accepts one asset at a time and cannot publish a preview that failed to open", async () => {
+    const user = userEvent.setup();
+    const versions = { own: { banner_version: null, background_version: null, support_qr_version: null } };
+    vi.spyOn(api, "getAdminCheckoutAssetVersions").mockResolvedValue({
+      data: { data: versions }, response: Response.json({ data: versions }),
+    } as never);
+    const pending = Promise.withResolvers<assets.ProcessedCheckoutAsset>();
+    const process = vi.spyOn(assets, "processCheckoutAssetFile").mockReturnValue(pending.promise);
+    const publish = vi.spyOn(assets, "uploadCheckoutAsset").mockResolvedValue({} as never);
+    const preview = vi.fn(() => { throw new Error("预览失败"); });
+    class PreviewURL extends URL {
+      static createObjectURL = preview;
+    }
+    vi.stubGlobal("URL", PreviewURL);
+    try {
+      render(<StudioHarness siteId="a" />);
+      await user.click(screen.getByRole("tab", { name: "素材" }));
+      const input = screen.getByLabelText("上传顶部横幅图");
+      await waitFor(() => expect(input).toBeEnabled());
+      const select = () => fireEvent.change(input, { target: { files: [new File(["test"], "image.png")] } });
+      select();
+      select();
+      expect(process).toHaveBeenCalledOnce();
+      await act(async () => pending.resolve({
+        bytes: new Uint8Array([1]), width: 400, height: 100, mimeType: "image/png",
+      }));
+      expect(preview).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      expect(input).toBeEnabled();
+      expect(publish).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("merges a late logo into the current edit and abandons conversions on site change", async () => {

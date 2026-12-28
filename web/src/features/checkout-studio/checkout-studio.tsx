@@ -61,10 +61,10 @@ import { toast } from "@/components/ui/toast";
 import { checkoutAssetAdminUrl } from "@/lib/checkout-asset-upload";
 import { processCheckoutLogoFile, useCheckoutLogoBlobUrl } from "@/lib/logo-png";
 import { cn } from "cn";
-import type {
-  CheckoutAssetKind,
-  CheckoutAssetOwnerType,
-  CheckoutAssetVersions,
+import {
+  CHECKOUT_ASSET_KINDS,
+  type CheckoutAssetKind,
+  type CheckoutAssetOwnerType,
 } from "../../../../src/shared/checkout-asset";
 import {
   CHECKOUT_CUSTOM_CSS_MAX_LENGTH,
@@ -917,27 +917,20 @@ export function CheckoutStudio({
 
   // Do not let a stale version authorize changing an asset after a failed refetch.
   const assets = assetsQuery.isError ? undefined : assetsQuery.data?.data;
-  const ownAssets: CheckoutAssetVersions = assets?.own ?? {
-    banner_version: null,
-    background_version: null,
-    support_qr_version: null,
-  };
-  // A draft may be bound to a different theme than the published website.
-  const effectiveAssets: CheckoutAssetVersions = {
-    banner_version: ownAssets.banner_version ?? boundTheme?.assets.banner_version ?? null,
-    background_version: ownAssets.background_version ?? boundTheme?.assets.background_version ?? null,
-    support_qr_version: ownAssets.support_qr_version,
-  };
+  const ownAssets = assets?.own;
   const assetUrls = useMemo(() => {
     const { ownerType, ownerId } = effectiveAssetOwner;
-    const image = (kind: "banner" | "background", ownVersion: string | null) =>
-      !ownVersion && boundTheme
+    function image(kind: CheckoutAssetKind) {
+      const version = ownAssets?.[`${kind}_version`];
+      // Preview the draft's theme. Customer support QR codes are never inherited.
+      return kind !== "support_qr" && !version && boundTheme
         ? checkoutAssetAdminUrl("theme", boundTheme.theme_id, kind, boundTheme.assets[`${kind}_version`])
-        : checkoutAssetAdminUrl(ownerType, ownerId, kind, ownVersion);
+        : checkoutAssetAdminUrl(ownerType, ownerId, kind, version);
+    }
     return {
-      banner: image("banner", ownAssets.banner_version),
-      background: image("background", ownAssets.background_version),
-      support_qr: checkoutAssetAdminUrl(ownerType, ownerId, "support_qr", ownAssets.support_qr_version),
+      banner: image("banner"),
+      background: image("background"),
+      support_qr: image("support_qr"),
     };
   }, [effectiveAssetOwner, ownAssets, boundTheme]);
 
@@ -1124,18 +1117,6 @@ export function CheckoutStudio({
   const refreshAssets = () => {
     void queryClient.invalidateQueries({ queryKey: ["checkout-assets"] });
   };
-
-  const assetUploaderDisabled = disabled || !assets || assetsQuery.isFetching;
-  const assetUploaderProps = (kind: CheckoutAssetKind) => ({
-    ownerType: effectiveAssetOwner.ownerType,
-    ownerId: effectiveAssetOwner.ownerId,
-    kind,
-    ownVersion: ownAssets[`${kind}_version`],
-    effectiveVersion: effectiveAssets[`${kind}_version`],
-    previewUrl: assetUrls[kind],
-    disabled: assetUploaderDisabled,
-    onRefresh: refreshAssets,
-  });
 
   const sharedPreviewProps = {
     display,
@@ -2115,26 +2096,20 @@ export function CheckoutStudio({
                           </Button>
                         </div>
                       )}
-                      <div key={ownerKey} className="flex flex-col gap-2.5">
-                        <CheckoutAssetUploader
-                          {...assetUploaderProps("banner")}
-                          bannerHeight={display.checkout_banner_height}
-                          onBannerHeightChange={(h) => patch({ checkout_banner_height: h })}
-                        />
-                        <CheckoutAssetUploader
-                          {...assetUploaderProps("background")}
-                          bgBlur={display.checkout_bg_blur}
-                          onBgBlurChange={(b) => patch({ checkout_bg_blur: b })}
-                          bgOverlay={display.checkout_bg_overlay}
-                          onBgOverlayChange={(o) => patch({ checkout_bg_overlay: o })}
-                        />
-                        <CheckoutAssetUploader
-                          {...assetUploaderProps("support_qr")}
-                          supportQrLabel={display.checkout_support_qr_label}
-                          onSupportQrLabelChange={(label) =>
-                            patch({ checkout_support_qr_label: label })
-                          }
-                        />
+                      <div className="flex flex-col gap-2.5">
+                        {CHECKOUT_ASSET_KINDS.map((kind) => (
+                          <CheckoutAssetUploader
+                            key={`${ownerKey}:${kind}`}
+                            {...effectiveAssetOwner}
+                            kind={kind}
+                            ownVersion={ownAssets?.[`${kind}_version`] ?? null}
+                            previewUrl={assetUrls[kind]}
+                            disabled={disabled || !assets || assetsQuery.isFetching}
+                            display={display}
+                            onChange={patch}
+                            onRefresh={refreshAssets}
+                          />
+                        ))}
                       </div>
                     </section>
                   </>
