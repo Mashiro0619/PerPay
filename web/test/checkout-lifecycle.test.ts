@@ -6,6 +6,8 @@ import {
   createCheckoutController,
   retryDelay,
 } from "../src/checkout/controller";
+import { checkoutNotices } from "../src/checkout/payment-view";
+import { getCheckoutMessages } from "../../src/shared/checkout-i18n";
 import { useQrDownload } from "../src/checkout/use-qr-download";
 import { CheckoutApp } from "../src/checkout/CheckoutApp";
 import { resolveCheckoutDisplay } from "../../src/shared/checkout-display";
@@ -227,6 +229,10 @@ function controller(value = initial()) {
   const result = createCheckoutController(value);
   cleanups.push(result.start());
   return result;
+}
+
+function notices(view: ReturnType<typeof controller>) {
+  return checkoutNotices(view.getSnapshot(), getCheckoutMessages("zh-CN"));
 }
 
 function pendingFetch() {
@@ -696,7 +702,7 @@ describe("checkout controller", () => {
     expect(pending.fetch).toHaveBeenCalledOnce();
     pending.finish(response());
     await first;
-    expect(view.getSnapshot().feedback).toBe(
+    expect(notices(view).feedback).toBe(
       "付款结果同步中，页面会自动刷新，请勿重复付款。",
     );
   });
@@ -767,7 +773,8 @@ describe("checkout controller", () => {
     const view = controller();
     await view.refresh();
     const { message, retryAt } = view.getSnapshot();
-    expect(message).toContain("过于频繁");
+    expect(message).toBe("rateLimited");
+    expect(notices(view).message).toContain("过于频繁");
     dispatchPageHide();
     await vi.advanceTimersByTimeAsync(1000);
     restorePage();
@@ -1277,18 +1284,18 @@ describe("manual verification versus background refresh", () => {
     pending.finish(verificationResponse("WAITING", 5));
     await check;
     expect(view.getSnapshot().busy).toBe(true);
-    expect(view.getSnapshot().feedback).toContain("正在排队查询");
+    expect(notices(view).feedback).toContain("正在排队查询，约 5 秒");
     void view.refresh(true);
     expect(pending.fetch).toHaveBeenCalledTimes(2);
     const progress = view.refresh();
     pending.finish(verificationResponse("RECONCILING", 0));
     await progress;
-    expect(view.getSnapshot().feedback).toContain("正在确认付款结果");
+    expect(notices(view).feedback).toContain("正在确认付款结果");
     const complete = view.refresh();
     pending.finish(verificationResponse("COMPLETED", 0));
     await complete;
     expect(view.getSnapshot().busy).toBe(false);
-    expect(view.getSnapshot().feedback).toContain("暂未查到付款");
+    expect(notices(view).feedback).toContain("暂未查到付款");
   });
   it("ends the manual spinner after 30 seconds without resubmitting the operation", async () => {
     stubFetch(() => verificationResponse("WAITING", 60, { id: "check" }));
@@ -1297,7 +1304,7 @@ describe("manual verification versus background refresh", () => {
     expect(view.getSnapshot().busy).toBe(true);
     await vi.advanceTimersByTimeAsync(30000);
     expect(view.getSnapshot().busy).toBe(false);
-    expect(view.getSnapshot().feedback).toContain("仍在查询付款结果");
+    expect(notices(view).feedback).toContain("仍在查询付款结果");
   });
   it("distinguishes missing scan coverage from a failed scan and only announces a completed check for this request", async () => {
     const coverage = {
@@ -1311,12 +1318,12 @@ describe("manual verification versus background refresh", () => {
     ]);
     const view = controller();
     await view.refresh(true);
-    expect(view.getSnapshot().feedback).toContain("账单还没同步");
+    expect(notices(view).feedback).toContain("账单还没同步");
     await view.refresh();
-    expect(view.getSnapshot().feedback).toContain("查账失败");
-    expect(view.getSnapshot().feedback).not.toContain("未查到");
+    expect(notices(view).feedback).toContain("查账失败");
+    expect(notices(view).feedback).not.toContain("未查到");
     await view.refresh();
-    expect(view.getSnapshot().feedback).not.toContain("未查到");
+    expect(notices(view).feedback).not.toContain("未查到");
     expect(view.getSnapshot().reviewing).toBe(true);
   });
   it("keeps stale QR codes hidden inside the dialog until the reconnected order has been refreshed", async () => {
@@ -1845,6 +1852,33 @@ describe("checkout zero-noise UX upgrades", () => {
     await advance(1600);
     expect(document.documentElement.lang).toBe("en");
     expect(screen.getByRole("heading", { name: "Pay with Alipay" })).toBeVisible();
+  });
+
+  it("uses the saved language for the initial offline notice", () => {
+    const checkout = { ...initial().checkout!, display: orderDisplay({ show_locale_toggle: true }) };
+    trackSpy(vi.spyOn(Storage.prototype, "getItem").mockImplementation(
+      (key) => key === "perpay:checkout-locale" ? "en" : null,
+    ));
+    online = false;
+    const { container } = renderCheckout(initial({ checkout }));
+    expect(document.documentElement.lang).toBe("en");
+    expect(container.querySelector("[data-checkout-notice-live]")).toHaveTextContent("You are offline");
+  });
+
+  it("translates a pending check on language change without resending it", async () => {
+    const checkout = { ...initial().checkout!, display: orderDisplay({ show_locale_toggle: true }) };
+    const pending = pendingFetch();
+    trackSpy(vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {}));
+    const { container } = renderCheckout(initial({ checkout }));
+    fireEvent.click(screen.getByRole("button", { name: "我已付款，查询状态" }));
+    const feedback = container.querySelector("[data-checkout-action-feedback]");
+    expect(feedback).toHaveTextContent("正在查询付款结果");
+    fireEvent.click(container.querySelector("[data-checkout-locale-control] button")!);
+    await advance(50);
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "English" }));
+    expect(document.documentElement.lang).toBe("en");
+    expect(feedback).toHaveTextContent("Checking payment status");
+    expect(pending.fetch).toHaveBeenCalledTimes(1);
   });
 
   it("preserves negotiated locale on orderless 503/429 error pages after hydration and matches online recovery banner", async () => {

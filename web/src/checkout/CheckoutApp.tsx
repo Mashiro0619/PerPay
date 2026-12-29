@@ -93,8 +93,8 @@ import {
   navigateToAlipayScheme,
   navigateToReturnUrl,
 } from "./alipay-launch";
-import { checkoutCountdown, checkoutOrderLocale, createCheckoutController, initialSnapshot } from "./controller";
-import { paymentView } from "./payment-view";
+import { checkoutCountdown, createCheckoutController, initialSnapshot } from "./controller";
+import { checkoutLocale, paymentView } from "./payment-view";
 import { useQrDownload } from "./use-qr-download";
 import { AlipayLogo } from "./AlipayLogo";
 import type { CheckoutStudioTarget } from "./studio-preview-protocol";
@@ -348,32 +348,14 @@ export function CheckoutApp({
   const showLocaleToggle = display.show_locale_toggle;
   const [localeToggleSeen, setLocaleToggleSeen] = useState(showLocaleToggle);
   useEffect(() => {
-    if (showLocaleToggle) {
-      setLocaleToggleSeen(true);
-    }
+    if (showLocaleToggle) setLocaleToggleSeen(true);
   }, [showLocaleToggle]);
-
-  const effectiveManualLocale =
-    !isPreview && state.initialized && (showLocaleToggle || (!order && localeToggleSeen))
-      ? manualLocale
-      : null;
-  const configuredLocale = order?.display?.locale;
-  const baseLocale = isPreview
-    ? (initial.resolvedLocale ?? "zh-CN")
-    : state.initialized
-      ? checkoutOrderLocale(initial, order)
-      : initial.resolvedLocale ?? (isResolvedCheckoutLocale(configuredLocale) ? configuredLocale : "zh-CN");
-  const locale = effectiveManualLocale ?? baseLocale;
-
-  useEffect(() => {
-    if (isPreview) return;
-    controller.setLocaleOverride(effectiveManualLocale);
-  }, [controller, effectiveManualLocale, isPreview]);
+  const allowOverride = !isPreview && state.initialized && (showLocaleToggle || (!order && localeToggleSeen));
+  const locale = allowOverride && manualLocale ? manualLocale : checkoutLocale(initial, state);
 
   function handleLocaleChange(next: ResolvedCheckoutLocale) {
     setManualLocale(next);
     if (!isPreview) {
-      controller.setLocaleOverride(next);
       try {
         window.sessionStorage.setItem(CHECKOUT_LOCALE_STORAGE_KEY, next);
       } catch {
@@ -791,7 +773,7 @@ export function CheckoutApp({
   const customAdjustmentHint = showAdjustmentDetails && display.adjustment_hint
     ? formatCheckoutTemplate(display.adjustment_hint, templateValues)
     : null;
-  const actionFeedback = launchHint || state.feedback;
+  const actionFeedback = launchHint || status.feedback;
 
   const actionsContent = hasActions && (
     <div
@@ -806,7 +788,7 @@ export function CheckoutApp({
     >
       {phase === "review" && (
         <p className="checkout-review-feedback" role="status" data-checkout-action-feedback>
-          {state.feedback || messages.controller.syncing}
+          {status.feedback || messages.controller.syncing}
         </p>
       )}
       {returnUrl && (
@@ -1521,7 +1503,7 @@ export function CheckoutApp({
           merchantName={showBrand ? systemName : null}
           orderSuffix={hasOrderNumber ? shortOrderNo : null}
           countdown={showCountdown ? <>{messages.countdownPrefix}{countdown}</> : null}
-          pauseMessage={paymentPaused ? state.message || messages.suspendedHeading : null}
+          pauseMessage={paymentPaused ? status.message || messages.suspendedHeading : null}
           pauseHeading={messages.suspendedHeading}
           actionMessage={download.message}
           qrMessages={messages.qr}
@@ -1841,19 +1823,19 @@ export function CheckoutApp({
         >
           {state.message && (
             <Alert
-              variant={state.message === messages.controller.online ? "default" : "warning"}
+              variant={state.message === "online" ? "default" : "warning"}
               className={cn(
                 "checkout-notice-banner",
-                state.message === messages.controller.online &&
+                state.message === "online" &&
                   "bg-muted/80 text-foreground *:data-[slot=alert-description]:text-foreground",
               )}
             >
-              {state.message === messages.controller.online ? (
+              {state.message === "online" ? (
                 <Info aria-hidden="true" />
               ) : (
                 <AlertCircle aria-hidden="true" />
               )}
-              <AlertDescription>{state.message}</AlertDescription>
+              <AlertDescription>{status.message}</AlertDescription>
             </Alert>
           )}
         </div>

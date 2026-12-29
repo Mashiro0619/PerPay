@@ -1,10 +1,5 @@
 import { isSameOriginUrl } from "@/lib/origin";
-import {
-  getCheckoutMessages,
-  isResolvedCheckoutLocale,
-  resolveCheckoutLocale,
-  type ResolvedCheckoutLocale,
-} from "../../../src/shared/checkout-i18n";
+import type { CheckoutMessages } from "../../../src/shared/checkout-i18n";
 import {
   checkoutState,
   initialCheckoutState,
@@ -13,6 +8,10 @@ import {
   type CheckoutViewOrder,
   type CheckoutViewState,
 } from "../../../src/shared/checkout-view";
+
+type Notice = "offline" | "online" | "rateLimited" | "refreshTimeout" | "refreshUnavailable";
+type Feedback = Exclude<keyof CheckoutMessages["controller"], Notice>;
+
 export interface CheckoutSnapshot {
   initialized: boolean;
   revalidatingAfterRestore: boolean;
@@ -23,8 +22,8 @@ export interface CheckoutSnapshot {
   reviewing: boolean;
   unavailable: boolean;
   suspended: boolean;
-  message: string;
-  feedback: string;
+  message: Notice | "";
+  feedback: Feedback | "";
   retryAt: number;
   qrAvailable: boolean;
 }
@@ -68,16 +67,6 @@ export function initialSnapshot(initial: CheckoutInitial, initialized: boolean):
   };
 }
 
-export function checkoutOrderLocale(initial: CheckoutInitial, order: CheckoutViewOrder | null) {
-  const configured = order?.display?.locale;
-  if (isResolvedCheckoutLocale(configured)) return configured;
-  if (configured !== "auto") return initial.resolvedLocale ?? "zh-CN";
-  if (initial.checkout?.display?.locale === "auto" && initial.resolvedLocale) {
-    return initial.resolvedLocale;
-  }
-  return resolveCheckoutLocale("auto", typeof navigator !== "undefined" ? navigator.languages : null);
-}
-
 interface PendingRead {
   controller: AbortController;
   checking: boolean;
@@ -99,19 +88,12 @@ export function createCheckoutController(initial: CheckoutInitial) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let tickTimer: ReturnType<typeof setInterval> | undefined;
   let clock = { server: initial.serverTime, mono: 0, wall: 0 };
-  let localeOverride: ResolvedCheckoutLocale | null = null;
 
   const unavailable = () => document.hidden || !navigator.onLine;
   const serverNow = () =>
     clock.server + Math.max(0, performance.now() - clock.mono, Date.now() - clock.wall);
   const syncClock = (server: number) => {
     clock = { server, mono: performance.now(), wall: Date.now() };
-  };
-  const copy = (order = state.order) => {
-    const locale = localeOverride && order?.display?.show_locale_toggle === true
-      ? localeOverride
-      : checkoutOrderLocale(initial, order);
-    return getCheckoutMessages(locale).controller;
   };
   const interval = () =>
     ["UNPAID", "UNAVAILABLE", "RATE_LIMITED"].includes(state.visual) ? 2500 : 30000;
@@ -144,7 +126,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
   function tick() {
     if (state.busy && manualDeadline && performance.now() >= manualDeadline) {
       manualDeadline = 0;
-      emit({ busy: false, feedback: copy().stillChecking });
+      emit({ busy: false, feedback: "stillChecking" });
     } else {
       emit();
     }
@@ -195,7 +177,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
     if (!state.initialized || !navigator.onLine) return;
     failures = 0;
     emit({
-      message: document.hidden ? "" : copy().online,
+      message: document.hidden ? "" : "online",
       qrAvailable: false,
       revalidatingAfterRestore: state.revalidatingAfterRestore || state.visual === "CONFIRMED",
     });
@@ -218,12 +200,16 @@ export function createCheckoutController(initial: CheckoutInitial) {
       busy: false,
       feedback: "",
       qrAvailable: false,
-      message: !navigator.onLine ? copy().offline : Date.now() < state.retryAt ? state.message : "",
+      message: !navigator.onLine ? "offline" : Date.now() < state.retryAt ? state.message : "",
     });
     visibility();
   }
 
-  function progress(order: CheckoutViewOrder, reviewing: boolean, checking: boolean) {
+  function progress(
+    order: CheckoutViewOrder,
+    reviewing: boolean,
+    checking: boolean,
+  ): Pick<CheckoutSnapshot, "busy" | "feedback"> {
     if (!reviewing) {
       manualDeadline = 0;
       verificationId = undefined;
@@ -232,24 +218,23 @@ export function createCheckoutController(initial: CheckoutInitial) {
     // A cached GET from a different check cannot describe this click.
     if (checking) verificationId = order.verification?.id;
     const step = order.verification?.id === verificationId ? order.verification : undefined;
-    const text = copy(order);
     if (!step || step.state === "COMPLETED" || step.state === "FAILED") {
       manualDeadline = 0;
       return {
         busy: false,
-        feedback: !step ? text.syncing
-          : step.state === "COMPLETED" ? text.notFoundCompleted : text.verificationFailed,
+        feedback: !step ? "syncing"
+          : step.state === "COMPLETED" ? "notFoundCompleted" : "verificationFailed",
       };
     }
 
-    if (performance.now() >= manualDeadline) return { busy: false, feedback: text.stillChecking };
+    if (performance.now() >= manualDeadline) return { busy: false, feedback: "stillChecking" };
     const feedback = step.state === "SCANNING"
-      ? text.scanning
+      ? "scanning"
       : step.state === "RECONCILING"
-        ? text.reconciling
+        ? "reconciling"
         : step.covered_until && Date.parse(step.covered_until) <= Date.parse(step.requested_at)
-          ? text.waitingForCoverage
-          : text.queueWaiting(step.retry_after_seconds);
+          ? "waitingForCoverage"
+          : "queueWaiting";
     return { busy: true, feedback };
   }
 
@@ -269,7 +254,6 @@ export function createCheckoutController(initial: CheckoutInitial) {
       });
       return;
     }
-    const text = copy();
     const limited = response?.status === 429;
     const retryAfter = response?.headers.get("retry-after") ?? null;
     const count = failures++;
@@ -287,8 +271,8 @@ export function createCheckoutController(initial: CheckoutInitial) {
     if (state.reviewing || state.busy) {
       manualDeadline = 0;
       feedback = !state.order
-        ? text.queryIncompleteMissing
-        : response ? text.queryIncompleteOrder : text.queryFailedOrder;
+        ? "queryIncompleteMissing"
+        : response ? "queryIncompleteOrder" : "queryFailedOrder";
     }
     emit({
       visual,
@@ -296,8 +280,8 @@ export function createCheckoutController(initial: CheckoutInitial) {
       busy: false,
       qrAvailable: false,
       message: limited
-        ? text.rateLimited
-        : serviceDown ? "" : timedOut ? text.refreshTimeout : text.refreshUnavailable,
+        ? "rateLimited"
+        : serviceDown ? "" : timedOut ? "refreshTimeout" : "refreshUnavailable",
       // Manual/visibility retries may bypass local backoff, never a server deadline.
       retryAt: limited || retryAfter !== null ? Date.now() + delay : 0,
     });
@@ -338,7 +322,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
       emit({
         busy: true,
         reviewing: reviewing || state.reviewing,
-        feedback: reviewing ? copy().checking : "",
+        feedback: reviewing ? "checking" : "",
       });
     }
     request.done = requestStatus(request, target, manual);
@@ -455,9 +439,6 @@ export function createCheckoutController(initial: CheckoutInitial) {
       manualDeadline = 0;
       emit({ busy: Boolean(pending?.checking), reviewing: false, feedback: "" });
     },
-    setLocaleOverride(next: ResolvedCheckoutLocale | null) {
-      localeOverride = next;
-    },
     start() {
       if (state.visual === "NOT_FOUND" || !initial.apiUrl) return () => {};
       const owner = events ?? new AbortController();
@@ -480,7 +461,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
       const options = { signal: owner.signal };
       document.addEventListener("visibilitychange", visibility, options);
       window.addEventListener("offline", () => {
-        if (state.initialized) pause(copy().offline);
+        if (state.initialized) pause("offline");
       }, options);
       window.addEventListener("online", online, options);
       window.addEventListener("pagehide", hide, options);
@@ -491,7 +472,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
         retryAt: cooldown ? Date.now() + cooldown : 0,
         qrAvailable: !unavailable() && state.qrAvailable,
         revalidatingAfterRestore: unavailable() && state.visual === "CONFIRMED",
-        message: navigator.onLine ? "" : copy().offline,
+        message: navigator.onLine ? "" : "offline",
       });
       schedule(
         initial.initialError

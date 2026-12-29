@@ -1,8 +1,32 @@
 import { AlertCircle, Ban, CheckCircle2, Clock } from "lucide-react";
 import type { ResolvedCheckoutDisplay } from "../../../src/shared/checkout-display";
-import type { CheckoutMessages } from "../../../src/shared/checkout-i18n";
+import {
+  isResolvedCheckoutLocale,
+  resolveCheckoutLocale,
+  type CheckoutMessages,
+} from "../../../src/shared/checkout-i18n";
 import { merchantReturnUrl, type CheckoutInitial } from "../../../src/shared/checkout-view";
 import type { CheckoutSnapshot } from "./controller";
+
+export function checkoutLocale(initial: CheckoutInitial, { initialized, order }: CheckoutSnapshot) {
+  if (initial.previewMode) return initial.resolvedLocale ?? "zh-CN";
+  const configured = order?.display?.locale;
+  if (!initialized && initial.resolvedLocale) return initial.resolvedLocale;
+  if (isResolvedCheckoutLocale(configured)) return configured;
+  if (!initialized || configured !== "auto") return initial.resolvedLocale ?? "zh-CN";
+  if (initial.checkout?.display?.locale === "auto" && initial.resolvedLocale) return initial.resolvedLocale;
+  return resolveCheckoutLocale("auto", typeof navigator !== "undefined" ? navigator.languages : null);
+}
+
+export function checkoutNotices({ message, feedback, order }: CheckoutSnapshot, { controller }: CheckoutMessages) {
+  const step = order?.verification;
+  return {
+    message: message && controller[message],
+    feedback: feedback === "queueWaiting"
+      ? step ? controller.queueWaiting(step.retry_after_seconds) : controller.syncing
+      : feedback && controller[feedback],
+  };
+}
 
 // A suspended payment looks expired locally. Merchant actions still require the server's state.
 const STATUS = {
@@ -71,6 +95,7 @@ export function paymentView(
   const { tone, Icon } = STATUS[suspended ? "EXPIRED" : visual];
   return {
     phase, openPayment, copy, tone, Icon,
+    ...checkoutNotices(state, messages),
     heading: heading(),
     detail: detail(),
     query: queryLabel(),
