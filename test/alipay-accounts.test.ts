@@ -81,6 +81,23 @@ describe("Alipay account configuration",()=>{
       assert.ok(store.snapshot(first.id).provider);
     });
   });
+  it("rechecks key metadata even when the encrypted bytes and account revision stay the same", async () => {
+    await withAccounts(async ({ db, store, service }) => {
+      const { id } = await configured(service, "指纹", "metadata-check");
+      const before = store.snapshot(id);
+      for (const key of ["private_key", "public_key"]) {
+        assert.throws(() => db.write(connection => {
+          connection.prepare(`
+            UPDATE alipay_account_secrets SET secret_fingerprint = ?
+             WHERE account_id = ? AND secret_name = ?
+          `).run("0".repeat(64), id, key);
+          store.snapshots();
+        }), /fingerprint is invalid/);
+        assert.equal(store.snapshot(id), before);
+      }
+    });
+  });
+
   it("refreshes collection timing without replacing the verified account key", async () => {
     await withAccounts(async ({ db, store, service }) => {
       const account = await configured(service, "计时", "updated-policy");

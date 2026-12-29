@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { isDeepStrictEqual } from "node:util";
 
 import { auditChanges, currentAuditContext } from "../audit/context.ts";
 import type { AppDatabase } from "../database/database.ts";
@@ -67,6 +66,24 @@ export interface AccountWrite {
 }
 function encrypted(row: Pick<SecretRow,"cipher_version"|"nonce"|"ciphertext"|"authentication_tag">):EncryptedSecret {
   return {cipherVersion:Number(row.cipher_version) as 1,nonce:Buffer.from(row.nonce),ciphertext:Buffer.from(row.ciphertext),authenticationTag:Buffer.from(row.authentication_tag)};
+}
+
+// SQLite returns flat, fully populated rows. Compare all columns, including
+// the metadata and bytes of pending credentials, before reusing parsed keys.
+function sameRow<T extends object>(a: T | null, b: T | null) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const columns = Object.keys(a) as (keyof T)[];
+  if (columns.length !== Object.keys(b).length) return false;
+  for (const key of columns) {
+    if (!Object.hasOwn(b, key)) return false;
+    const left = a[key];
+    const right = b[key];
+    if (Object.is(left, right)) continue;
+    if (!(left instanceof Uint8Array) || !(right instanceof Uint8Array)) return false;
+    if (Buffer.compare(left, right) !== 0) return false;
+  }
+  return true;
 }
 
 interface CachedAccount {
@@ -455,8 +472,11 @@ export class AlipayAccountStore {
     };
     // Even pending keys can change without a revision bump. Compare every encrypted field.
     const cached = this.#snapshotCache.get(id);
-    const sameKeys = cached && isDeepStrictEqual(cached.rows, rows);
-    if (sameKeys && isDeepStrictEqual(cached.timing, timing) && isDeepStrictEqual(cached.row, row)) {
+    const sameKeys = cached &&
+      sameRow(cached.rows.privateRow, rows.privateRow) &&
+      sameRow(cached.rows.publicRow, rows.publicRow) &&
+      sameRow(cached.rows.pendingRow, rows.pendingRow);
+    if (sameKeys && sameRow(cached.timing, timing) && sameRow(cached.row, row)) {
       return cached.snapshot;
     }
 
