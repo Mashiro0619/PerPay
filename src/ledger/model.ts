@@ -1,6 +1,5 @@
-import { encodeEvidence } from "../infrastructure/evidence.ts";
+import { encodeEvidence, sha256 } from "../infrastructure/evidence.ts";
 import type { ListPosition } from "../shared/list-query.ts";
-import { createHash } from "node:crypto";
 
 import { createLedgerParsers, providerSecond, type LedgerDirection } from "../shared/ledger-values.ts";
 import type { LedgerConflictAdminAction, LedgerConflictType } from "../shared/ledger-conflict.ts";
@@ -740,8 +739,4 @@ function normalizeExternalAccountId(value: string): string {
     throw new RangeError("provider external account ID is invalid");
   }
   return value;
-}
-
-function sha256(value: string | Uint8Array): string {
-  return createHash("sha256").update(value).digest("hex");
 }

@@ -1,3 +1,4 @@
+import { sha256 } from "../infrastructure/evidence.ts";
 import { byteLimit, characterLimit, noControlCharacters, noOuterWhitespace, wellFormedText } from "../infrastructure/text-checks.ts";
 import { withinCodePointLimit } from "../shared/text.ts";
 import { MAX_PAYABLE_AMOUNT_CENTS } from "../shared/amount-allocation.ts";
@@ -292,14 +293,12 @@ export function fingerprintCreateOrderRequest(request: CreateOrderRequest, versi
     ] : []),
   ] as const;
 
-  return createHash("sha256").update(JSON.stringify(canonicalRequest), "utf8").digest("hex");
+  return sha256(JSON.stringify(canonicalRequest));
 }
 
 export function fingerprintOrderReturnUrl(returnUrl: string | null): string {
-  return createHash("sha256")
-    .update("perpay:order-return-url:v1\0", "utf8")
-    .update(JSON.stringify([ORDER_RETURN_URL_FINGERPRINT_VERSION, returnUrl]), "utf8")
-    .digest("hex");
+  const json = JSON.stringify([ORDER_RETURN_URL_FINGERPRINT_VERSION, returnUrl]);
+  return sha256("perpay:order-return-url:v1\0" + json);
 }
 
 export const ORDER_NOTE_FINGERPRINT_VERSION = 1;

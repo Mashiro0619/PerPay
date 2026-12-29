@@ -1,5 +1,4 @@
 import type { PageValidationReason } from "../infrastructure/alipay/errors.ts";
-import { createHash } from "node:crypto";
 
 import {
   AlipayProviderError,
@@ -12,6 +11,7 @@ import {
   LEDGER_CURSOR_DEFAULT_OVERLAP_MILLISECONDS,
   formatProviderTimestamp,
   parseOccurredAt,
+  responseFingerprint,
   rewindProviderWindowStart,
   type IngestRun,
   type IngestScanKind,
@@ -638,7 +638,7 @@ function responseDigest(body: string | Uint8Array | null): Record<string, unknow
   if (body === null) return {};
   return {
     response_body_bytes: Buffer.byteLength(body),
-    response_body_sha256: createHash("sha256").update(body).digest("hex"),
+    response_body_sha256: responseFingerprint(body),
   };
 }
 

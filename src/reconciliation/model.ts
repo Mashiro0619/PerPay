@@ -1,4 +1,4 @@
-import { encodeEvidence } from "../infrastructure/evidence.ts";
+import { encodeEvidence, sha256 } from "../infrastructure/evidence.ts";
 import { createHash } from "node:crypto";
 
 import { z } from "zod";
@@ -284,7 +284,7 @@ export function financialExceptionResolutionFingerprint(resolutionJson: string):
 }
 
 export function outboxPayloadFingerprint(payloadJson: string): string {
-  return createHash("sha256").update(payloadJson, "utf8").digest("hex");
+  return sha256(payloadJson);
 }
 
 function fingerprintFinancialExceptionJson(
