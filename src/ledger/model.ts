@@ -3,6 +3,7 @@ import type { ListPosition } from "../shared/list-query.ts";
 import { createHash } from "node:crypto";
 
 import { createLedgerParsers, providerSecond, type LedgerDirection } from "../shared/ledger-values.ts";
+import type { LedgerConflictAdminAction, LedgerConflictType } from "../shared/ledger-conflict.ts";
 import type { AccountLogDetail, AccountLogPage } from "../infrastructure/alipay/types.ts";
 
 export const LEDGER_PROVIDER_ACCOUNT_KEY = "primary" as const;
@@ -35,20 +36,9 @@ export type IngestScanKind = "NORMAL" | typeof COMPENSATION_TIERS[number]["kind"
 export type IngestScanLane = "NORMAL" | "COMPENSATION";
 export type IngestSegmentState = "PENDING" | "SPLIT" | "COMPLETE";
 export type SegmentObservationKind = "OVERSIZED_PROBE" | "ACCEPTED_LEAF";
-export type LedgerConflictType =
-  | "RAW_PAGE_VARIANT"
-  | "DUPLICATE_EXTERNAL_ID"
-  | "MISSING_EXTERNAL_ID"
-  | "INVALID_AMOUNT"
-  | "INVALID_TIMESTAMP"
-  | "INVALID_DIRECTION"
-  | "INVALID_SHAPE";
+export type { LedgerConflictAdminAction, LedgerConflictType } from "../shared/ledger-conflict.ts";
 export type LedgerConflictStatus = "OPEN" | "RESOLVED" | "IGNORED";
-export type LedgerConflictAction =
-  | "CONFIRM_VARIANT"
-  | "KEEP_EXISTING"
-  | "ACKNOWLEDGE_ISOLATED";
-export type LedgerConflictAdminAction = Exclude<LedgerConflictAction, "CONFIRM_VARIANT">;
+export type LedgerConflictAction = "CONFIRM_VARIANT" | LedgerConflictAdminAction;
 export type LedgerConflictActorType = "SYSTEM" | "ADMIN";
 
 export interface ProviderIdentityInput {

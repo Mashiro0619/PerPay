@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { DetailLink } from "@/components/detail-navigation";
 import {
@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { cn } from "cn";
 import { api, result, type FinancialException, type LedgerConflictDetail } from "@/api/client";
+import { manualConflictAction, type LedgerConflictAdminAction } from "../../../../src/shared/ledger-conflict";
 import { MAX_RECEIVED_AMOUNT_CENTS } from "../../../../src/shared/order-amount";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyText } from "@/components/copy-text";
@@ -760,12 +761,7 @@ export function ConflictDetailView({ conflictId, ...display }: IssueDisplay & { 
   const { mode = "page", backTo, backLabel = "返回待处理" } = display;
   const { demoReadOnly } = useAuth();
   const getOpKey = useOperationKey();
-  const [resolveAction, setResolveAction] = useState<
-    "KEEP_EXISTING" | "ACKNOWLEDGE_ISOLATED" | null
-  >(null);
-  const lastResolveActionRef = useRef<"KEEP_EXISTING" | "ACKNOWLEDGE_ISOLATED" | null>(null);
-  if (resolveAction) lastResolveActionRef.current = resolveAction;
-  const dialogResolveAction = resolveAction ?? lastResolveActionRef.current;
+  const [resolveAction, setResolveAction] = useState<LedgerConflictAdminAction | null>(null);
   const [resolving, resolve] = useDetailActions("resolve-conflict", conflictId);
   const reminder = useReminderAction(null, "LEDGER_CONFLICT", conflictId);
 
@@ -786,15 +782,12 @@ export function ConflictDetailView({ conflictId, ...display }: IssueDisplay & { 
     raw_page: rawPage,
     resolution_operation: resOp,
   } = detail;
-  // Match backend rules in src/ledger/store.ts:
-  // - DUPLICATE_EXTERNAL_ID -> ONLY KEEP_EXISTING
-  // - RAW_PAGE_VARIANT      -> auto-resolved via CONFIRM_VARIANT on later scans (no manual resolution)
-  // - MISSING_EXTERNAL_ID / INVALID_* -> ONLY ACKNOWLEDGE_ISOLATED
-  const isDuplicate = conflict.conflict_type === "DUPLICATE_EXTERNAL_ID";
   const isRawVariant = conflict.conflict_type === "RAW_PAGE_VARIANT";
-  const canKeepExisting = conflict.status === "OPEN" && isDuplicate && Boolean(existing) &&
-    !conflict.details.both_recorded;
-  const canAckIsolated = conflict.status === "OPEN" && !isRawVariant && !isDuplicate;
+  const action = manualConflictAction(conflict.conflict_type, conflict.details);
+  const canResolve = !demoReadOnly && conflict.status === "OPEN" &&
+    (action !== "KEEP_EXISTING" || Boolean(existing));
+  const ResolveIcon = action === "KEEP_EXISTING" ? ShieldCheckIcon : CheckIcon;
+  const keeping = (resolveAction ?? action) === "KEEP_EXISTING";
 
   const diagnosticHint = conflict.status === "OPEN" ? CONFLICT_TYPE_HINT[conflict.conflict_type] : null;
   const detailReason = readDetailString(conflict.details, "reason");
@@ -912,29 +905,19 @@ export function ConflictDetailView({ conflictId, ...display }: IssueDisplay & { 
                     ) : null}
                   </span>
                 </TableCell>
-                {isSingleRecordView ? (
-                  <TableCell
-                    className={cn(
-                      "pr-4 font-mono text-xs whitespace-normal break-all",
-                      r.invalid && "font-medium text-danger-foreground",
-                    )}
-                  >
-                    {r.incoming ?? "未提供"}
+                <TableCell
+                  className={cn(
+                    "font-mono text-xs whitespace-normal break-all",
+                    isSingleRecordView && "pr-4",
+                    (isSingleRecordView ? r.invalid : flagged) && "font-medium text-danger-foreground",
+                  )}
+                >
+                  {r.incoming ?? (isSingleRecordView ? "未提供" : "—")}
+                </TableCell>
+                {!isSingleRecordView && (
+                  <TableCell className="pr-4 font-mono text-xs whitespace-normal break-all text-foreground/85">
+                    {r.existing ?? "—"}
                   </TableCell>
-                ) : (
-                  <>
-                    <TableCell
-                      className={cn(
-                        "font-mono text-xs whitespace-normal break-all",
-                        flagged && "font-medium text-danger-foreground",
-                      )}
-                    >
-                      {r.incoming ?? "—"}
-                    </TableCell>
-                    <TableCell className="pr-4 font-mono text-xs whitespace-normal break-all text-foreground/85">
-                      {r.existing ?? "—"}
-                    </TableCell>
-                  </>
                 )}
               </TableRow>
             );
@@ -1070,17 +1053,12 @@ export function ConflictDetailView({ conflictId, ...display }: IssueDisplay & { 
         siteId={null}
         resourceId={conflictId}
         reminder={reminder}
-        primary={!demoReadOnly && (canKeepExisting ? (
-          <Button size="sm" onClick={() => setResolveAction("KEEP_EXISTING")}>
-            <ShieldCheckIcon data-icon="inline-start" aria-hidden="true" />
-            保留原流水
+        primary={canResolve && action && (
+          <Button size="sm" onClick={() => setResolveAction(action)}>
+            <ResolveIcon data-icon="inline-start" aria-hidden="true" />
+            {CONFLICT_ACTION_LABEL[action]}
           </Button>
-        ) : canAckIsolated && (
-          <Button size="sm" onClick={() => setResolveAction("ACKNOWLEDGE_ISOLATED")}>
-            <CheckIcon data-icon="inline-start" aria-hidden="true" />
-            确认隔离
-          </Button>
-        ))}
+        )}
       />
 
       {mode === "page" ? (
@@ -1095,16 +1073,16 @@ export function ConflictDetailView({ conflictId, ...display }: IssueDisplay & { 
       <ConfirmDialog
         open={resolveAction !== null}
         onOpenChange={(open) => !open && setResolveAction(null)}
-        title={dialogResolveAction === "KEEP_EXISTING" ? "保留原流水" : "确认隔离记录"}
+        title={keeping ? "保留原流水" : "确认隔离记录"}
         description={
-          dialogResolveAction === "KEEP_EXISTING"
+          keeping
             ? "保留原有流水记录，忽略本次查到的不同记录。"
             : "该记录将继续隔离，不入账，也不参与自动对账。"
         }
         summary={
           <>
             {conflict.external_event_id && <span className="font-mono text-xs">{conflict.external_event_id}</span>}
-            {dialogResolveAction === "KEEP_EXISTING" && canCompareBoth && attentionRows.length > 0 ? (
+            {keeping && canCompareBoth && attentionRows.length > 0 ? (
               attentionRows.map((row) => (
                 <div key={row.name} className="text-xs">
                   <span className="font-medium text-foreground">{row.name}</span>
@@ -1112,7 +1090,7 @@ export function ConflictDetailView({ conflictId, ...display }: IssueDisplay & { 
                   <div className="text-muted-foreground">忽略本次 {row.incoming ?? "未提供"}</div>
                 </div>
               ))
-            ) : dialogResolveAction === "KEEP_EXISTING" && existing ? (
+            ) : keeping && existing ? (
               <div className="text-xs font-medium text-foreground">
                 保留 {existing.direction === "DEBIT" ? "-" : ""}{money(existing.amount_cents)}
               </div>
@@ -1127,7 +1105,7 @@ export function ConflictDetailView({ conflictId, ...display }: IssueDisplay & { 
             )}
           </>
         }
-        confirmLabel={dialogResolveAction === "KEEP_EXISTING" ? "保留原流水" : "确认隔离"}
+        confirmLabel={keeping ? "保留原流水" : "确认隔离"}
         pending={resolving.length > 0}
         reasonLabel="核对说明"
         reasonRequired

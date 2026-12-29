@@ -1,5 +1,6 @@
 import { encodeEvidence } from "../infrastructure/evidence.ts";
 import { normalizeListQuery, CONFLICT_SORT_FIELDS, type ConflictSort, type ListQuery } from "../shared/list-query.ts";
+import { manualConflictAction } from "../shared/ledger-conflict.ts";
 import { listKeyset, listSearch } from "../database/list-query.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -881,7 +882,12 @@ export class LedgerStore {
           "ledger conflict is already terminal",
         );
       }
-      assertAdministratorConflictAction(conflict, input.action);
+      if (input.action !== manualConflictAction(conflict.conflictType, conflict.details)) {
+        throw new LedgerConflictError(
+          "ledger_conflict_action_not_allowed",
+          "ledger conflict action is not allowed for this conflict type",
+        );
+      }
       const now = Math.max(requestedNow, conflict.createdAt);
       const operation = insertConflictOperation(connection, {
         conflictOperationId: input.conflictOperationId,
@@ -1940,24 +1946,6 @@ function assertConflictOperationReplay(
     throw new LedgerConflictError(
       "ledger_conflict_operation_conflict",
       "ledger conflict operation ID was reused with different input",
-    );
-  }
-}
-
-function assertAdministratorConflictAction(
-  conflict: LedgerConflict,
-  action: ResolveLedgerConflictInput["action"],
-): void {
-  const allowed =
-    (conflict.conflictType === "DUPLICATE_EXTERNAL_ID" && action === "KEEP_EXISTING" &&
-      !conflict.details.both_recorded) ||
-    (conflict.conflictType !== "RAW_PAGE_VARIANT" &&
-      conflict.conflictType !== "DUPLICATE_EXTERNAL_ID" &&
-      action === "ACKNOWLEDGE_ISOLATED");
-  if (!allowed) {
-    throw new LedgerConflictError(
-      "ledger_conflict_action_not_allowed",
-      "ledger conflict action is not allowed for this conflict type",
     );
   }
 }
