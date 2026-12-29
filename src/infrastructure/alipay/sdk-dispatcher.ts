@@ -131,29 +131,23 @@ export class SdkTransportDispatcher extends Dispatcher {
       resumeWaiter?.();
     };
     const waitForResume = async (accepted: boolean | void): Promise<void> => {
-      this.#throwIfAborted();
-      if (accepted !== false || resumed) return;
-      await new Promise<void>((resolve, reject) => {
-        const finish = (error?: Error): void => {
-          this.#signal.removeEventListener("abort", onAbort);
-          resumeWaiter = null;
-          if (error) reject(error);
-          else resolve();
-        };
-        const onAbort = (): void => finish(cancellationError());
-        resumeWaiter = () => finish();
-        this.#signal.addEventListener("abort", onAbort, { once: true });
-        if (this.#signal.aborted) onAbort();
-      });
+      if (accepted !== false || resumed || this.#signal.aborted) return;
+      const pending = Promise.withResolvers<void>();
+      resumeWaiter = pending.resolve;
+      this.#signal.addEventListener("abort", resume, { once: true });
+      await pending.promise;
+      this.#signal.removeEventListener("abort", resume);
+      resumeWaiter = null;
     };
 
     await waitForResume(handler.onHeaders(response.status, rawHeaders, resume, ""));
-    const body = Buffer.from(response.body);
-    if (body.length > 0) {
-      resumed = false;
-      await waitForResume(handler.onData(body));
-    }
+    // Cancellation can win the microtask between resume and the next callback.
     this.#throwIfAborted();
+    if (response.body.byteLength > 0) {
+      resumed = false;
+      await waitForResume(handler.onData(Buffer.from(response.body)));
+      this.#throwIfAborted();
+    }
     handler.onComplete([]);
   }
 
