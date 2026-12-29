@@ -452,7 +452,7 @@ describe("website notification processing", () => {
     } finally { f.close(); }
   });
 
-  it("refuses manual retry when a native website's signing secret is missing instead of signing with an empty secret", async (t) => {
+  it("refuses manual retry when a native website's signing secret is missing instead of signing with an empty secret", async () => {
     const f = await createSitePaymentFixture();
     try {
       const site = configure(f, "MissingSecret");
@@ -473,7 +473,15 @@ describe("website notification processing", () => {
       assert.ok(waiting);
       assert.equal(postCalls, 1);
 
-      t.mock.method(f.sites, "notificationSecret", () => null);
+      // Simulate a missing encrypted secret while the delivery and signing key still exist.
+      f.database.write(db => {
+        db.exec("DROP TRIGGER site_secrets_no_delete");
+        const removed = db.prepare("DELETE FROM site_secrets WHERE client_id = ? AND secret_name = 'webhook_secret'")
+          .run(site.clientId);
+        assert.equal(Number(removed.changes), 1);
+      });
+      assert.equal(f.sites.notificationSecret(site.clientId), null);
+      assert.equal(f.sites.get(site.clientId)?.webhookKeyId, site.webhookKeyId);
       assert.throws(
         () => processor.retryDelivery({ deliveryId: waiting.delivery.deliveryId, actorId: "admin" }),
         { code: "webhook_signing_key_unavailable" },

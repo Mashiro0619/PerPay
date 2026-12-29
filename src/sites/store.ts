@@ -75,6 +75,7 @@ export class SiteError extends Error {
   }
 }
 
+const currentRevision = statementFor("SELECT 1 FROM sites WHERE client_id=? AND revision=? AND deleted_at IS NULL");
 const advanceRevision = statementFor(`
   UPDATE sites SET revision = revision + 1, updated_at = ?
    WHERE client_id = ? AND revision = ? AND deleted_at IS NULL
@@ -397,9 +398,7 @@ export class SiteStore {
   }
 
   isCurrentRevision(clientId: string, revision: number): boolean {
-    return this.#database.read(db => Boolean(db.prepare(
-      "SELECT 1 FROM sites WHERE client_id=? AND revision=? AND deleted_at IS NULL",
-    ).get(clientId, revision)));
+    return this.#database.read(db => currentRevision(db).get(clientId, revision) !== undefined);
   }
 
   recordWebhookTest(clientId: string, result: { event_id: string; acknowledged: boolean; http_status: number | null;
@@ -414,10 +413,21 @@ export class SiteStore {
   }
 
   notificationSecret(clientId: string): string | null {
+    return this.#readNotificationSite(clientId)?.secret ?? null;
+  }
+
+  notificationSite(clientId: string, requireEnabled: boolean) {
+    siteClientIdSchema.parse(clientId);
+    return this.#readNotificationSite(clientId, requireEnabled);
+  }
+
+  #readNotificationSite(clientId: string, requireEnabled = false) {
     return this.#database.read(connection => {
-      if (!readSite(connection, clientId)) return null;
+      const site = readSite(connection, clientId);
+      if (!site || (requireEnabled && !site.configuration.notifications_enabled)) return null;
       const row = readSecret(connection, clientId, "webhook_secret");
-      return row ? decryptSiteSecret(this.#cipher, clientId, "webhook_secret", row) : null;
+      const secret = row ? decryptSiteSecret(this.#cipher, clientId, "webhook_secret", row) : null;
+      return { site, secret };
     });
   }
 

@@ -1,14 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { assessWebhookAck, prepareWebhookTarget, webhookHeaders, webhookSigningKeyFingerprint } from "./model.ts";
 
-import type { SiteSnapshot } from "../sites/model.ts";
 import { SiteError, type SiteStore } from "../sites/store.ts";
 import type { WebhookDelivery } from "./model.ts";
 import { WebhookDeliveryService, idleWebhookResult, webhookLeaseMilliseconds, type WebhookProcessResult } from "./service.ts";
 import { WebhookStoreError, type ClaimDeliveryForRetryInput, type WebhookStore } from "./store.ts";
 import { NodeWebhookTransport, WebhookTransportError, type WebhookTransport } from "./transport.ts";
 import type { ActivityRecorder } from "../audit/activity.ts";
-import type { EpayCredentials, EpayStore } from "../epay/store.ts";
+import type { EpayStore } from "../epay/store.ts";
 
 export interface SiteRetryWebhookInput {
   readonly expectedClientId?: string | undefined;
@@ -101,14 +100,9 @@ export class SiteWebhookProcessor {
       if (!clientId || visited.has(clientId)) return idleWebhookResult();
       visited.add(clientId);
       this.#lastClientId = clientId;
-      const site = this.#sites.get(clientId);
-      if (!site || !site.configuration.notifications_enabled) continue;
-      const origin = site.configuration.notification_origin;
-      const secret = this.#sites.notificationSecret(clientId);
-      if (!origin) throw new Error("website notification settings are incomplete");
-      const epayCredentials = this.#epay?.credentialsForSite(clientId);
-      const result = await this.#dispatch(clientId, () =>
-        this.#serviceForSite(site, origin, secret, epayCredentials).processOne(signal));
+      const service = this.#sender(clientId, "automatic")?.service;
+      if (!service) continue;
+      const result = await this.#dispatch(clientId, () => service().processOne(signal));
       if (result.processed) return result;
     }
   }
@@ -177,34 +171,23 @@ export class SiteWebhookProcessor {
       throw new Error("unreachable");
     }
     const clientId = detail.target.apiClientId;
-    const site = this.#sites.get(clientId);
-    const origin = site?.configuration.notifications_enabled
-      ? site.configuration.notification_origin
-      : null;
-    const secret = site ? this.#sites.notificationSecret(clientId) : null;
-    const epayCredentials = site ? this.#epay?.credentialsForSite(clientId) : undefined;
-    const policy = site?.configuration.policy.notification_delivery;
-    const secretFingerprint = secret
-      ? webhookSigningKeyFingerprint(secret)
-      : "";
-    const leaseMilliseconds = webhookLeaseMilliseconds(policy?.timeout_milliseconds ?? 10_000);
+    const target = this.#sender(clientId, "retry");
+    const origin = target?.origin ?? null;
     const claimInput: ClaimDeliveryForRetryInput = {
       ...input,
       activeAllowedOrigin: origin,
       now,
-      leaseMilliseconds,
-      maximumAttempts: policy?.maximum_attempts ?? 1,
-      ...(site ? { siteRevision: site.revision } : {}),
-      secretFingerprint,
-      ...(epayCredentials ? { epayCredentials } : {}),
+      leaseMilliseconds: webhookLeaseMilliseconds(target?.policy.timeout_milliseconds ?? 10_000),
+      maximumAttempts: target?.policy.maximum_attempts ?? 1,
+      ...(target?.keys ?? { secretFingerprint: "" }),
     };
     // Inspect a deferred item now, then reload its credentials and claim it when a slot opens.
-    if (!site || !origin || (reserved && !this.canDispatch(clientId, reserved))) {
+    if (!target?.service || (reserved && !this.canDispatch(clientId, reserved))) {
       const delivery = this.#webhooks.inspectRetryEligibility(claimInput);
-      if (!site || !origin) throw new WebhookStoreError("webhook_disabled", "通知功能未启用");
+      if (!target?.service) throw new WebhookStoreError("webhook_disabled", "通知功能未启用");
       return { delivery, siteId: clientId, execute: null };
     }
-    const service = this.#serviceForSite(site, origin, secret, epayCredentials);
+    const service = target.service();
     if (!this.canDispatch(clientId)) throw new WebhookStoreError("webhook_unavailable", "通知正在发送，请稍后重试");
     const claimed = claimRetry(claimInput);
     return {
@@ -214,22 +197,25 @@ export class SiteWebhookProcessor {
     };
   }
 
-  #serviceForSite(
-    site: SiteSnapshot,
-    origin: string,
-    secret: string | null,
-    epayCredentials: EpayCredentials | null | undefined,
-  ): WebhookDeliveryService {
-    const clientId = site.clientId;
+  #sender(clientId: string, mode: "automatic" | "retry") {
+    const current = this.#sites.notificationSite(clientId, mode === "automatic");
+    if (!current) return null;
+    const { site, secret } = current;
     const policy = site.configuration.policy.notification_delivery;
-    const secretFingerprint = secret ? webhookSigningKeyFingerprint(secret) : "";
-    return new WebhookDeliveryService({
+    const origin = site.configuration.notifications_enabled ? site.configuration.notification_origin : null;
+    if (mode === "automatic" && !origin) throw new Error("website notification settings are incomplete");
+    const epayCredentials = this.#epay?.credentialsForSite(clientId);
+    const keys = {
+      siteRevision: site.revision,
+      secretFingerprint: secret ? webhookSigningKeyFingerprint(secret) : "",
+      ...(epayCredentials ? { epayCredentials } : {}),
+    };
+    const service = origin ? () => new WebhookDeliveryService({
       activity: this.#activity,
       siteId: clientId,
       siteName: site.configuration.name,
       store: {
-        claimNext: input => this.#webhooks.claimNext({ ...input, clientId, siteRevision: site.revision,
-          secretFingerprint, ...(epayCredentials ? { epayCredentials } : {}) }),
+        claimNext: input => this.#webhooks.claimNext({ ...input, clientId, ...keys }),
         completeAttempt: input => this.#webhooks.completeAttempt(input),
         canDeliver: eventId => this.#webhooks.isPaymentConfirmationActive(eventId),
       },
@@ -245,6 +231,7 @@ export class SiteWebhookProcessor {
       },
       transport: this.#transport(clientId, origin),
       clock: this.#clock,
-    });
+    }) : null;
+    return { origin, policy, keys, service };
   }
 }
