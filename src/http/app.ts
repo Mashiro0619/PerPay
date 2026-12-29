@@ -210,6 +210,8 @@ export type AppEnvironment = {
   Variables: {
     adminSiteId: string | undefined;
     requestId: string;
+    trustedProxy: TrustedProxyPolicy;
+    sourceAddress: string | undefined;
     adminSession: AuthenticatedSession;
     adminToken: (AdminPrincipal & { active: () => boolean }) | undefined;
     apiRawBody: Buffer;
@@ -361,7 +363,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   const publicCheckoutBudget = new PublicCheckoutRateLimiter();
   const admitCheckout = publicCheckoutBudget.createAdmissionQueue();
   const checkoutAdmission: MiddlewareHandler<AppEnvironment> = async (context, next) => {
-    const address = remoteAddress(context, dependencies.config.trustedProxy);
+    const address = remoteAddress(context);
     if (!await admitCheckout(address)) {
       throw new HttpApiError(429, "public_checkout_rate_limited", "公开收银台请求过于频繁", 1);
     }
@@ -398,6 +400,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const supplied = context.req.header("x-request-id");
     const requestId = supplied && /^[A-Za-z0-9._-]{1,128}$/.test(supplied) ? supplied : randomUUID();
     context.set("requestId", requestId);
+    context.set("trustedProxy", dependencies.config.trustedProxy);
     context.header("x-request-id", requestId);
     context.header("x-content-type-options", "nosniff");
     context.header("x-frame-options", "DENY");
@@ -430,7 +433,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   app.post("/api/public/v1/csp-report", async (context) => {
-    const sourceAddress = remoteAddress(context, dependencies.config.trustedProxy);
+    const sourceAddress = remoteAddress(context);
     if (!cspReportBudget.take(sourceAddress)) {
       return context.body(null, 429);
     }
@@ -443,7 +446,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     if (maintenance?.paused) {
       const response = maintenance.pausedResponse(
         context.req.raw,
-        () => remoteAddress(context, dependencies.config.trustedProxy),
+        () => remoteAddress(context),
         dependencies.config.secureCookies,
         adminFrontend,
         context.get("cspNonce"),
@@ -455,7 +458,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   app.use("*", httpActivityMiddleware<AppEnvironment>({
     database: dependencies.database, recorder: dependencies.activity, clock: dependencies.clock,
-    requestId: context => context.get("requestId"), sourceAddress: context => remoteAddress(context, dependencies.config.trustedProxy),
+    requestId: context => context.get("requestId"), sourceAddress: remoteAddress,
     isStaticAsset: path => path === "/favicon.ico" || path.startsWith("/admin/assets/") || path.startsWith("/assets/") ||
       adminFrontend?.assets.has(path) === true,
   }));
@@ -469,7 +472,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         ? dependencies.settings.adminAccess()
         : dependencies.database.read(readAdminAccess);
       if (access.enabled && !createAdminAccessPolicy(access.cidrs).isTrusted(
-        remoteAddress(context, dependencies.config.trustedProxy),
+        remoteAddress(context),
       )) {
         if (path.startsWith("/api/") || path === "/mcp") {
           throw new HttpApiError(403, "admin_ip_not_allowed", "当前 IP 不允许访问管理员面板");
@@ -481,7 +484,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }
     const receipt = dependencies.maintenance?.receiptResponse(
       context.req.raw,
-      () => remoteAddress(context, dependencies.config.trustedProxy),
+      () => remoteAddress(context),
       dependencies.config.secureCookies,
     );
     if (receipt) return context.newResponse(receipt.body, receipt);
@@ -517,7 +520,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     if (!mcp && authorization === undefined) return next();
     if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "演示环境不支持管理令牌。");
     if (context.req.header("origin") !== undefined) requireSameOrigin(context, dependencies.config.publicOrigin);
-    const ip = remoteAddress(context, dependencies.config.trustedProxy);
+    const ip = remoteAddress(context);
     if (!tokenBudget.take(ip)) throw new HttpApiError(429, "api_rate_limited", "管理请求过于频繁，请稍后重试。", 1);
     const principal = adminTokens.authenticate(authorization ?? "", dependencies.identity.sourceHash(ip));
     if (!principal) {
@@ -686,7 +689,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   app.get("/checkout/:token", async (context) => {
     const acceptLanguage = context.req.header("accept-language") ?? null;
     context.header("vary", "Accept-Language");
-    const sourceAddress = remoteAddress(context, dependencies.config.trustedProxy);
+    const sourceAddress = remoteAddress(context);
     if (!await admitCheckout(sourceAddress)) {
       context.header("retry-after", "1");
       const auditScope = currentAuditContext();
@@ -842,7 +845,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }
     await dependencies.identity.setupAdmin(
       body.password,
-      identityContext(context, dependencies.config.trustedProxy),
+      identityContext(context),
     );
     setupToken?.consume();
     return context.body(null, 204);
@@ -854,7 +857,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const body = await readJson(context, loginSchema);
     const result = await dependencies.identity.login(
       body.password,
-      identityContext(context, dependencies.config.trustedProxy),
+      identityContext(context),
       { remember: body.remember_me === true },
     );
     const auditScope = currentAuditContext();
@@ -892,7 +895,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const request = await readJson(context, maintenanceRequestSchema);
     const session = requireCurrentSession(context, dependencies.identity);
     if (!dependencies.maintenance) throw new MaintenanceError(503, "maintenance_unavailable", "维护服务尚未启动");
-    const job = dependencies.maintenance.start(request, { session, address: remoteAddress(context, dependencies.config.trustedProxy) });
+    const job = dependencies.maintenance.start(request, { session, address: remoteAddress(context) });
     const details = { kind: job.kind };
     recordDeduplicatedAdminAudit(dependencies, context, {
       actorId: session.session.username,
@@ -1122,7 +1125,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     await readJson(context, emptyObjectSchema);
     dependencies.identity.logout(
       context.get("adminSession"),
-      identityContext(context, dependencies.config.trustedProxy),
+      identityContext(context),
     );
     clearAuthenticationCookies(context, dependencies.config.secureCookies);
     return context.body(null, 204);
@@ -1134,7 +1137,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       await readJson(context, emptyObjectSchema);
       if (target === "others") requireWritable();
       const current = context.get("adminSession");
-      const audit = identityContext(context, dependencies.config.trustedProxy);
+      const audit = identityContext(context);
       const revoked = target === "all"
         ? dependencies.identity.revokeAllSessions(current, audit)
         : dependencies.identity.revokeOtherSessions(current, audit);
@@ -1157,7 +1160,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     dependencies.identity.revokeSession(
       session,
       targetSessionId,
-      identityContext(context, dependencies.config.trustedProxy),
+      identityContext(context),
     );
     if (targetSessionId === session.session.sessionId) {
       clearAuthenticationCookies(context, dependencies.config.secureCookies);
@@ -1172,7 +1175,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       context.get("adminSession"),
       body.current_password,
       body.new_password,
-      identityContext(context, dependencies.config.trustedProxy),
+      identityContext(context),
     );
     clearAuthenticationCookies(context, dependencies.config.secureCookies);
     return context.body(null, 204);
@@ -1290,7 +1293,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       expectedClientId: context.get("adminSiteId"),
       requestId: context.get("requestId"),
       remoteAddressHash: dependencies.identity.sourceHash(
-        remoteAddress(context, dependencies.config.trustedProxy),
+        remoteAddress(context),
       ),
     };
   }
@@ -1345,7 +1348,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     requireBackground: () => requirePaymentBackgroundReady(dependencies),
     rateLimit: async context => {
       const admit = context.req.path.startsWith("/api/public/") ? admitCheckout : admitEpay;
-      if (!await admit(remoteAddress(context, dependencies.config.trustedProxy))) {
+      if (!await admit(remoteAddress(context))) {
         throw new HttpApiError(429, "public_checkout_rate_limited", "请求过于频繁，请稍后重试。", 1);
       }
     },
@@ -1610,7 +1613,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   app.get("/api/admin/v1/settings/admin-access", adminSession, context => {
     const settings = runtimeSettings().instanceView();
-    const source = remoteAddress(context, dependencies.config.trustedProxy);
+    const source = remoteAddress(context);
     return context.json({ data: {
       revision: settings.revision,
       ...settings.admin_access,
@@ -1619,7 +1622,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   write("PUT", "/settings/admin-access", adminAccessInputSchema, async (context, body) => {
-    const source = remoteAddress(context, dependencies.config.trustedProxy);
+    const source = remoteAddress(context);
     const data = await settingsOperation(() => runtimeSettings().saveAdminAccess(body, source, adminAudit(context)));
     return context.json({ data });
   });
@@ -1765,7 +1768,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       reason: body.reason,
       requestId: context.get("requestId"),
       remoteAddressHash: dependencies.identity.sourceHash(
-        remoteAddress(context, dependencies.config.trustedProxy),
+        remoteAddress(context),
       ),
     });
     context.header("location", `/api/admin/v1/ledger/conflicts/${encodeURIComponent(result.conflict.conflictId)}`);
@@ -2119,7 +2122,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   app.post("/api/public/v1/checkouts/:token/check", async (context) => {
     requireSameOrigin(context, dependencies.config.publicOrigin);
     if (dependencies.demoMode) throw new HttpApiError(403, "origin_not_allowed", "当前操作不可用。");
-    if (!await admitManualCheck(remoteAddress(context, dependencies.config.trustedProxy))) {
+    if (!await admitManualCheck(remoteAddress(context))) {
       throw new HttpApiError(429, "public_checkout_rate_limited", "手动核实过于频繁，请稍后重试", 5);
     }
     await readJson(context, emptyObjectSchema, 1024);
@@ -2353,7 +2356,7 @@ function requireApiClient(
     if (!dependencies.sites) {
       throw new HttpApiError(503, "system_not_configured", "收款系统尚未完成配置");
     }
-    const sourceAddress = remoteAddress(context, dependencies.config.trustedProxy);
+    const sourceAddress = remoteAddress(context);
     if (!preAuthBudget.take(sourceAddress)) {
       throw new HttpApiError(429, "api_rate_limited", "API 请求过于频繁，请稍后重试", 1);
     }
@@ -2735,36 +2738,27 @@ function clientUserAgent(context: Context<AppEnvironment>): string | undefined {
   return parts.length > 0 ? parts.join(" ") : undefined;
 }
 
-function identityContext(
-  context: Context<AppEnvironment>,
-  trustedProxy: TrustedProxyPolicy,
-): {
-  readonly requestId: string;
-  readonly sourceAddress: string;
-  readonly userAgent: string | undefined;
-} {
+function identityContext(context: Context<AppEnvironment>) {
   return {
     requestId: context.get("requestId"),
-    sourceAddress: remoteAddress(context, trustedProxy),
+    sourceAddress: remoteAddress(context),
     userAgent: clientUserAgent(context),
   };
 }
 
-function remoteAddress(
-  context: Context<AppEnvironment>,
-  trustedProxy: TrustedProxyPolicy,
-): string {
+function remoteAddress(context: Context<AppEnvironment>): string {
+  const cached = context.get("sourceAddress");
+  if (cached !== undefined) return cached;
   let peerAddress: string | undefined;
   try {
     peerAddress = getConnInfo(context).remote.address;
   } catch {
     peerAddress = undefined;
   }
-  return resolveForwardedClientAddress(
-    trustedProxy,
-    peerAddress,
-    context.req.header("x-forwarded-for"),
-  );
+  // Audit may ignore a malformed header. An enforcing route must still see the error.
+  const address = resolveForwardedClientAddress(context.get("trustedProxy"), peerAddress, context.req.header("x-forwarded-for"));
+  context.set("sourceAddress", address);
+  return address;
 }
 
 function captureCheckoutAuditContext(
