@@ -390,6 +390,37 @@ function overlapsSlot(source: "entry" | "ledger_entries" | "bound"): string {
     AND (slot.released_at IS NULL OR ${at} < slot.released_at)`;
 }
 
+// A bounded index probe chooses the starting table, never a limit on matches.
+// Rare amounts are cheapest by order. For popular amounts avoid unrelated sites.
+const repeatedAmount = (amount: "?" | "ledger_entries.amount_cents") =>
+  `SELECT 1 FROM payment_orders WHERE payable_amount_cents = ${amount} LIMIT 1 OFFSET 8`;
+
+type SlotPlan = "provider" | "amount";
+function receiptSlots(plan: SlotPlan, source: "ledger_entries" | "bound") {
+  const providers = "collection_profile_provider_accounts AS profile_provider";
+  const orders = "payment_orders AS orders";
+  const bound = source === "bound";
+  return `
+    FROM ${plan === "provider" ? providers : orders}
+    CROSS JOIN amount_slots AS slot
+    CROSS JOIN ${plan === "provider" ? orders : providers}
+   WHERE profile_provider.provider_account_key = ${bound ? "$provider" : "ledger_entries.provider_account_key"}
+     AND slot.payable_amount_cents = ${bound ? "$amount" : "ledger_entries.amount_cents"}
+     AND orders.currency = ${bound ? "$currency" : "ledger_entries.currency"}
+     AND slot.collection_profile_id = profile_provider.profile_id
+     AND orders.order_id = slot.order_id
+     AND orders.collection_profile_id = slot.collection_profile_id
+     AND orders.payable_amount_cents = slot.payable_amount_cents`;
+}
+
+// IS keeps the partial unpaid-deadline index from replacing an exact order lookup.
+const unpaidOverlap = (source: "ledger_entries" | "bound") =>
+  `orders.payment_status IS 'UNPAID' AND ${overlapsSlot(source)}`;
+
+function hasMatchingSlot(plan: SlotPlan) {
+  return `EXISTS (SELECT 1 ${receiptSlots(plan, "ledger_entries")} AND ${unpaidOverlap("ledger_entries")})`;
+}
+
 // An open exception with no candidate normally waits for the administrator.
 // Revisit it if a later order occupies the matching time/amount interval,
 // or if the ledger state or resolution changes. Never cache identity checks.
@@ -409,18 +440,10 @@ const requiresReconciliation = `
          WHERE active_candidate.ledger_entry_id = ledger_entries.ledger_entry_id
            AND active_candidate.status = 'ELIGIBLE'
       )
-      AND NOT EXISTS (
-        SELECT 1
-          FROM payment_orders AS orders
-          JOIN collection_profile_provider_accounts AS profile_provider
-            ON profile_provider.profile_id = orders.collection_profile_id
-          JOIN amount_slots AS slot ON slot.order_id = orders.order_id
-         WHERE profile_provider.provider_account_key = ledger_entries.provider_account_key
-           AND orders.currency = ledger_entries.currency
-           AND orders.payable_amount_cents = ledger_entries.amount_cents
-           AND ${overlapsSlot("ledger_entries")}
-           AND orders.payment_status = 'UNPAID'
-      )
+      AND NOT CASE WHEN EXISTS (${repeatedAmount("ledger_entries.amount_cents")})
+        THEN ${hasMatchingSlot("provider")}
+        ELSE ${hasMatchingSlot("amount")}
+      END
     )`;
 
 const indexPendingLedger = queueIndex("ledger_entries", `
@@ -543,9 +566,9 @@ export class ReconciliationStore {
       if ("kind" in entry) return entry;
 
       const now = financialNow(connection, nowInput, this.#clock);
-      const settledOrderOverlap = readSettledOrderOverlap(connection, entry);
-      const facts = readCandidateFacts(connection, entry);
-      const candidates = facts
+      const slots = receiptReader(connection, entry);
+      const settledOrderOverlap = slots.settled();
+      const candidates = slots.candidates()
         .map((fact) => ensureCandidate(connection, entry, fact, now))
         .filter((candidate) => candidate.status === "ELIGIBLE");
       const candidateIds = candidates.map(candidate => candidate.candidateId);
@@ -554,7 +577,7 @@ export class ReconciliationStore {
       if (candidates.length === 1) {
         const candidate = candidates[0];
         if (!candidate) throw new Error("candidate disappeared");
-        if (settledOrderOverlap.count === 0) return autoSettleCandidate(connection, entry, candidate, now);
+        if (settledOrderOverlap.count === 0) return autoSettleCandidate(connection, entry, candidate, now, slots);
       }
 
       const ambiguous = candidates.length > 1;
@@ -566,7 +589,7 @@ export class ReconciliationStore {
           orderId: null,
           contextKey: `rule:${RECONCILIATION_RULE_VERSION}`,
           details: { candidate_count: candidates.length },
-        } : classifyUnmatchedCredit(connection, entry, settledOrderOverlap);
+        } : classifyUnmatchedCredit(connection, entry, settledOrderOverlap, slots);
         exception = ensureException(connection, {
           providerAccountKey: entry.provider_account_key,
           ledgerEntryId,
@@ -1110,7 +1133,7 @@ function reconciliationTarget(
   if (hasSettledPaymentIdentity(db, ledgerEntryId, "automatic")) {
     return { kind: "ignored", ledgerEntryId };
   }
-  if (open && !eligibleCandidate(db).get(ledgerEntryId) && !readCandidateFacts(db, entry).length) {
+  if (open && !eligibleCandidate(db).get(ledgerEntryId) && !receiptReader(db, entry).candidates().length) {
     return { kind: "unmatched", ledgerEntryId, exceptionId: open.exceptionId };
   }
   return entry;
@@ -1275,19 +1298,21 @@ function requireLedgerEntry(connection: DatabaseSync, ledgerEntryId: string): Le
   return entry;
 }
 
-const providerSlots = `${ordersWithSlots}
- WHERE profile_provider.provider_account_key = $provider
-   AND orders.currency = $currency`;
+const frequentAmount = statementFor(repeatedAmount("?"));
 
-const unpaidSlots = `${providerSlots}
-   AND orders.payment_status = 'UNPAID'
-   AND ${overlapsSlot("bound")}`;
+function receiptQuery(select: (scope: string) => string) {
+  return {
+    provider: statementFor(select(receiptSlots("provider", "bound"))),
+    amount: statementFor(select(receiptSlots("amount", "bound"))),
+  };
+}
 
-const matchingSlots = statementFor(`
+const matchingSlots = receiptQuery(scope => `
   SELECT orders.order_id, orders.collection_profile_id, slot.slot_id,
          slot.generation, slot.occupied_from, slot.released_at, orders.payment_status
-  ${unpaidSlots}
-   AND orders.payable_amount_cents = $amount
+  ${scope}
+   AND EXISTS (SELECT 1 FROM collection_profiles WHERE profile_id = slot.collection_profile_id)
+   AND ${unpaidOverlap("bound")}
  ORDER BY orders.eligible_from, orders.order_id
 `);
 
@@ -1295,25 +1320,14 @@ const matchingSlots = statementFor(`
 // interval. A second possible order rules out attribution, regardless of order.
 const mismatchedSlots = statementFor(`
   SELECT orders.order_id, orders.payable_amount_cents
-  ${unpaidSlots}
+  ${ordersWithSlots}
+ WHERE profile_provider.provider_account_key = $provider
+   AND orders.currency = $currency AND orders.payment_status = 'UNPAID'
+   AND ${overlapsSlot("bound")}
    AND ${CHECKOUT_DEADLINE_SQL} > $at
    AND orders.payable_amount_cents != $amount
  LIMIT 2
 `);
-
-function receiptBindings(entry: LedgerEntryRow) {
-  return {
-    $provider: entry.provider_account_key,
-    $currency: entry.currency,
-    $amount: entry.amount_cents,
-    $at: entry.occurred_at,
-    $precision: entry.occurred_at_precision_ms,
-  };
-}
-
-function readCandidateFacts(connection: DatabaseSync, entry: LedgerEntryRow): CandidateFactRow[] {
-  return matchingSlots(connection).all(receiptBindings(entry)) as unknown as CandidateFactRow[];
-}
 
 interface SettledOrderOverlap {
   readonly count: number;
@@ -1321,29 +1335,13 @@ interface SettledOrderOverlap {
 }
 
 // Two rows already prove that no single order can own the duplicate.
-const settledSlots = statementFor(`
+const settledSlots = receiptQuery(scope => `
   SELECT orders.order_id
-    FROM collection_profile_provider_accounts AS profile_provider
-    JOIN amount_slots AS slot ON slot.collection_profile_id = profile_provider.profile_id
-    JOIN payment_orders AS orders
-      ON orders.order_id = slot.order_id
-     AND orders.collection_profile_id = slot.collection_profile_id
-     AND orders.payable_amount_cents = slot.payable_amount_cents
-   WHERE profile_provider.provider_account_key = $provider
-     AND slot.payable_amount_cents = $amount
-     AND orders.currency = $currency
+  ${scope}
      AND ${overlapsSlot("bound")}
      AND orders.payment_status IN ('CONFIRMED', 'DISPUTED')
    LIMIT 2
 `);
-
-function readSettledOrderOverlap(
-  connection: DatabaseSync,
-  entry: LedgerEntryRow,
-): SettledOrderOverlap {
-  const rows = settledSlots(connection).all(receiptBindings(entry)) as { order_id: string }[];
-  return Object.freeze({ count: rows.length, orderId: rows.length === 1 ? rows[0]!.order_id : null });
-}
 
 interface UnmatchedCreditClassification {
   readonly exceptionType: Extract<
@@ -1356,33 +1354,51 @@ interface UnmatchedCreditClassification {
 }
 
 const checkoutEnd = "min(orders.expires_at, coalesce(slot.released_at, orders.expires_at))";
-const endedSlots = statementFor(`
+const endedSlots = receiptQuery(scope => `
   SELECT orders.order_id,
          CASE WHEN orders.checkout_status = 'OPEN' THEN 'EXPIRED' ELSE orders.checkout_status END AS checkout_status,
          ${checkoutEnd} AS ended_at
-  ${providerSlots}
-   AND orders.payable_amount_cents = $amount
+  ${scope}
+   AND EXISTS (SELECT 1 FROM collection_profiles WHERE profile_id = slot.collection_profile_id)
+   AND (slot.released_at IS NULL OR slot.released_at >= $at - $attribution)
    AND $at >= ${checkoutEnd}
    AND $at - ${checkoutEnd} <= $attribution
  LIMIT 2
 `);
 
+// Choose the join order once per receipt. Bind values, never rows: automatic
+// settlement must re-read the current candidates after recording the evidence.
+function receiptReader(db: DatabaseSync, entry: LedgerEntryRow) {
+  const plan = frequentAmount(db).get(entry.amount_cents) ? "provider" : "amount";
+  const receipt = {
+    $provider: entry.provider_account_key,
+    $currency: entry.currency,
+    $amount: entry.amount_cents,
+    $at: entry.occurred_at,
+  };
+  const interval = { ...receipt, $precision: entry.occurred_at_precision_ms };
+  return {
+    candidates: () => matchingSlots[plan](db).all(interval) as unknown as CandidateFactRow[],
+    settled(): SettledOrderOverlap {
+      const rows = settledSlots[plan](db).all(interval) as { order_id: string }[];
+      return Object.freeze({ count: rows.length, orderId: rows.length === 1 ? rows[0]!.order_id : null });
+    },
+    ended: () => endedSlots[plan](db).all({ ...receipt, $attribution: MAX_LATE_PAYMENT_ATTRIBUTION_MILLISECONDS }),
+    mismatched: () => mismatchedSlots(db).all(interval),
+  };
+}
+
 function classifyUnmatchedCredit(
   connection: DatabaseSync,
   entry: LedgerEntryRow,
   settledOrderOverlap: SettledOrderOverlap,
+  slots: ReturnType<typeof receiptReader>,
 ): UnmatchedCreditClassification {
   if (settledOrderOverlap.count > 0) {
     return duplicatePaymentClassification(settledOrderOverlap);
   }
 
-  const ended = endedSlots(connection).all({
-    $provider: entry.provider_account_key,
-    $currency: entry.currency,
-    $amount: entry.amount_cents,
-    $at: entry.occurred_at,
-    $attribution: MAX_LATE_PAYMENT_ATTRIBUTION_MILLISECONDS,
-  }) as Array<{
+  const ended = slots.ended() as Array<{
     order_id: string;
     checkout_status: "CLOSED" | "EXPIRED";
     ended_at: bigint | number;
@@ -1401,7 +1417,7 @@ function classifyUnmatchedCredit(
     };
   }
 
-  const possibleMismatch = mismatchedSlots(connection).all(receiptBindings(entry)) as Array<{
+  const possibleMismatch = slots.mismatched() as Array<{
     order_id: string;
     payable_amount_cents: bigint | number;
   }>;
@@ -1506,6 +1522,7 @@ function autoSettleCandidate(
   entry: LedgerEntryRow,
   candidate: MatchCandidate,
   now: number,
+  slots: ReturnType<typeof receiptReader>,
 ): ReconcileEntryResult {
   if (hasOpenLedgerConflictIdentity(connection, entry.ledger_entry_id)) {
     throw new ReconciliationError(
@@ -1513,7 +1530,7 @@ function autoSettleCandidate(
       "ledger entry has unresolved provider evidence conflicts",
     );
   }
-  const currentFacts = readCandidateFacts(connection, entry)
+  const currentFacts = slots.candidates()
     .map((fact) => readCandidateByTuple(connection, entry.ledger_entry_id, fact))
     .filter((item) => item === null || item.status === "ELIGIBLE");
   if (currentFacts.length !== 1 || currentFacts[0]?.candidateId !== candidate.candidateId) {

@@ -528,6 +528,29 @@ describe("automatic reconciliation settlement", () => {
     });
   });
 
+  it("keeps every eligible slot in order when a popular amount is ambiguous within one second", async () => {
+    await withStores(({ database, orders, reconciliation, recordCredit, setNow }) => {
+      const orderIds: string[] = [];
+      for (let index = 0; index < 10; index++) {
+        const now = BASE_TIME + index * 90;
+        setNow(now);
+        const historical = index === 0 ? undefined : { database, now };
+        const { order } = createOrder(orders, `popular-${index}`, 999, historical);
+        assert.equal(order.payableAmountCents, 1_000);
+        orderIds.push(order.orderId);
+        setNow(now + 50);
+        assert.ok(orders.closeOrder(API_CLIENT_ID, order.orderId));
+      }
+      const entry = recordCredit("popular-without-unique-owner", 1_000, BASE_TIME);
+      const result = reconciliation.reconcileEntry(entry.ledgerEntryId, BASE_TIME + 2_000);
+      assert.equal(result.kind, "ambiguous");
+      assert.deepEqual(result.candidateIds.map(id => reconciliation.candidate(id)?.orderId), orderIds);
+      assert.equal(reconciliation.exception(result.exceptionId)?.exceptionType, "AMBIGUOUS_MATCH");
+      assert.equal(database.read(db => readCount(db, "payment_matches")), 0);
+      assert.equal(database.integrityCheck().ok, true);
+    });
+  });
+
   it("leaves ambiguous amount reuse for an administrator exception", async () => {
     await withStores(async ({ database, orders, reconciliation, recordCredit, setNow }) => {
       const first = createOrder(orders, "ambiguous-first", 999);
