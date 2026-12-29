@@ -486,6 +486,17 @@ function recordedSite(connection: DatabaseSync, clientId: string, message: strin
   return site;
 }
 
+// Stop at the limit. Only a full site needs the first expiry for Retry-After.
+const fullSite = statementFor(`
+  WITH pending AS NOT MATERIALIZED (
+    SELECT expires_at FROM payment_orders
+     WHERE api_client_id = ? AND checkout_status = 'OPEN' AND payment_status = 'UNPAID'
+       AND expires_at > ?
+  )
+  SELECT (SELECT MIN(expires_at) FROM pending) AS earliest_expiry
+    FROM pending LIMIT 1 OFFSET ?
+`);
+
 export function assertSiteCanCreate(
   connection: DatabaseSync,
   clientId: string,
@@ -500,8 +511,11 @@ export function assertSiteCanCreate(
   if (!site.configuration.accepting_orders) throw new SiteError("site_paused", "该网站已暂停接收新订单。");
   const limit = site.configuration.policy.orders.pending_order_limit;
   if (limit !== null) {
-    const row = connection.prepare("SELECT count(*) AS total, min(expires_at) AS earliest_expiry FROM payment_orders WHERE api_client_id = ? AND checkout_status = 'OPEN' AND payment_status = 'UNPAID' AND expires_at > ?").get(clientId, now) as { total: number | bigint; earliest_expiry: number | bigint | null };
-    if (Number(row.total) >= limit) throw new SiteError("site_order_limit_exceeded", "该网站待付款订单已达到上限。", row.earliest_expiry === null ? undefined : Math.max(1, Math.ceil((Number(row.earliest_expiry) - now) / 1000)));
+    const full = fullSite(connection).get(clientId, now, limit - 1);
+    if (full) {
+      const seconds = Math.ceil((Number(full.earliest_expiry) - now) / 1000);
+      throw new SiteError("site_order_limit_exceeded", "该网站待付款订单已达到上限。", Math.max(1, seconds));
+    }
   }
   return site.configuration;
 }

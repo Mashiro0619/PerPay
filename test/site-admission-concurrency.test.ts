@@ -83,6 +83,27 @@ describe("multi-site admission under concurrent requests", () => {
       assert.equal(f.database.integrityCheck().ok, true);
     } finally { f.close(); }
   });
+  it("uses the earliest pending expiry in this site for the retry delay", async () => {
+    const f = await fixture();
+    try {
+      const a = f.site("A", 2);
+      const b = f.site("B");
+      for (const [site, seconds] of [[a, 180], [b, 60], [a, 90]] as const) {
+        const request = { ...payload("expires-" + seconds), expires_in_seconds: seconds };
+        assert.equal((await f.send(site, "POST", "/api/v2/orders", request)).status, 201);
+      }
+      const expiry = f.database.read(db => Number(db.prepare(
+        "SELECT min(expires_at) AS first FROM payment_orders WHERE api_client_id=?",
+      ).get(a.clientId)!.first));
+      assert.throws(() => f.sites.checkOrderAdmission(a.clientId, expiry - 1001), {
+        code: "site_order_limit_exceeded", retryAfterSeconds: 2,
+      });
+      assert.throws(() => f.sites.checkOrderAdmission(a.clientId, expiry - 1), {
+        code: "site_order_limit_exceeded", retryAfterSeconds: 1,
+      });
+      assert.doesNotThrow(() => f.sites.checkOrderAdmission(a.clientId, expiry));
+    } finally { f.close(); }
+  });
   it("coalesces concurrent idempotent requests before quota and pause checks and excludes expired-but-open orders", async () => {
     const f = await fixture();
     try {
