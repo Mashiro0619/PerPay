@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { dateTime, money, parseAmount, safeCheckoutUrl, validatePassword } from "../src/lib/format";
+import { compactDateTime, compactTimelineTime, dateTime, money, parseAmount, safeCheckoutUrl, validatePassword } from "../src/lib/format";
 import { createOperationKey } from "../src/lib/idempotency";
 
 describe("financial input and operation identity", () => {
@@ -25,6 +25,19 @@ describe("financial input and operation identity", () => {
     expect(dateTime("2025-12-31T15:59:59.999Z")).toBe("2025/12/31 23:59");
     expect(dateTime("2025-12-31T16:00:00.000Z")).toBe("2026/01/01 00:00");
     expect(dateTime("2026-01-01T00:00:00+08:00")).toBe("2026/01/01 00:00");
+  });
+
+  it("recomputes list labels at Beijing midnight, even if the reference clock moves back", () => {
+    const midnight = Date.parse("2025-12-31T16:00:00Z");
+    const clock = new Date(midnight - 1);
+    expect(compactDateTime(midnight, clock)).toBe("2026/01/01 00:00");
+    clock.setTime(midnight);
+    expect(compactDateTime(midnight, clock)).toBe("今天 00:00");
+    expect(compactDateTime(midnight - 1, clock)).toBe("昨天 23:59");
+    expect(compactDateTime(midnight - 86_400_001, clock)).toBe("2025/12/30 23:59");
+    expect(compactDateTime(midnight - 1, midnight - 1)).toBe("今天 23:59");
+    expect(compactTimelineTime(midnight, midnight + 1)).toBe("00:00:00");
+    expect(compactTimelineTime(midnight, midnight - 1)).toBe("2026/01/01 00:00:00");
   });
 
   it.each(["a", "密", "🔐"])("requires six Unicode characters for passwords containing %s", (character) => {
