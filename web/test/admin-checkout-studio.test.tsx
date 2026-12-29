@@ -155,7 +155,7 @@ describe("CheckoutStudio 1:1 workbench", () => {
 
   it("keeps the library and pending sync open when the disabled submit button loses focus", async () => {
     const user = userEvent.setup();
-    mockTheme();
+    const theme = mockTheme();
     const data = {
       revision: 1,
       preview_token: "sample-preview",
@@ -170,6 +170,8 @@ describe("CheckoutStudio 1:1 workbench", () => {
     await user.click(screen.getByRole("button", { name: "主题库" }));
     await user.click(await screen.findByRole("button", { name: "同步绑定站" }));
     const submit = await screen.findByRole("button", { name: "确认同步到 1 个网站" });
+    const refresh = Promise.withResolvers<never>();
+    vi.mocked(api.listCheckoutThemes).mockReturnValueOnce(refresh.promise);
     await user.click(submit);
     expect(submit).toBeDisabled();
     fireEvent.keyDown(document.body, { key: "Escape" });
@@ -180,6 +182,16 @@ describe("CheckoutStudio 1:1 workbench", () => {
     await act(async () => pending.resolve({ data: result, response: Response.json(result) } as never));
     await waitFor(() => expect(submit).not.toBeInTheDocument());
     expect(screen.getByRole("dialog", { name: "收银台主题库" })).toBeVisible();
+    const trigger = screen.getByRole("button", { name: "同步绑定站" });
+    await waitFor(() => expect(trigger).toHaveFocus());
+    await user.keyboard("{Enter} ");
+    fireEvent.click(trigger);
+    expect(api.previewCheckoutThemeSync).toHaveBeenCalledOnce();
+
+    const list = { data: [theme] };
+    await act(async () => refresh.resolve({ data: list, response: Response.json(list) } as never));
+    await waitFor(() => expect(trigger).not.toHaveAttribute("aria-disabled", "true"));
+    expect(trigger).toHaveFocus();
   });
 
   it("does not reopen a synchronization prompt after closing the theme library", async () => {

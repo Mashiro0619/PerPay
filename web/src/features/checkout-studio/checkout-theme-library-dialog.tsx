@@ -323,6 +323,7 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
                     accentKey as keyof typeof CHECKOUT_BRAND_ACCENT_LABELS
                   ] ??
                   "默认黑白";
+                const syncing = pending.includes(`sync-${theme.theme_id}`);
                 const isBound = boundThemeId === theme.theme_id;
                 const assetCount = [
                   theme.assets.banner_version,
@@ -406,10 +407,12 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
                             size="xs"
                             variant="outline"
                             disabled={busy}
+                            focusableWhenDisabled={syncing}
+                            className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
                             onClick={() => void previewSync(theme)}
                           >
                             <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-                            <ButtonBusyContent pending={pending.includes(`sync-${theme.theme_id}`)}>
+                            <ButtonBusyContent pending={syncing}>
                               同步绑定站
                             </ButtonBusyContent>
                           </Button>
