@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, type ReactElement } from "react";
 import {
   Area,
   AreaChart,
@@ -164,18 +164,21 @@ function OverviewTooltip({
 }
 
 function OverviewTrendChart({
+  pending,
   chartType,
   chartData,
   metric,
   avgAmountYuan,
   todayIso,
 }: {
+  pending: ReactElement | null;
   chartType: DashboardChartType;
   chartData: OverviewDailyPoint[];
   metric: OverviewMetricMode;
   avgAmountYuan: number;
   todayIso: string;
 }) {
+  if (pending) return pending;
   const isCumulative = chartType === "CUMULATIVE";
   const bars = chartType === "BAR";
   const Chart = bars ? BarChart : AreaChart;

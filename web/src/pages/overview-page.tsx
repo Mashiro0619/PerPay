@@ -675,19 +675,16 @@ export function OverviewPage() {
         />
 
         <CardContent className="px-2 pt-1 sm:px-6 sm:pt-2">
-          {analyticsQuery.isPending ? (
-            chartSkeleton
-          ) : (
-            <Suspense fallback={chartSkeleton}>
-              <OverviewTrendChart
-                chartType={chartType}
-                chartData={chartData}
-                metric={metric}
-                avgAmountYuan={dailyStats?.avgAmountYuan ?? 0}
-                todayIso={todayIso}
-              />
-            </Suspense>
-          )}
+          <Suspense fallback={chartSkeleton}>
+            <OverviewTrendChart
+              pending={analyticsQuery.isPending ? chartSkeleton : null}
+              chartType={chartType}
+              chartData={chartData}
+              metric={metric}
+              avgAmountYuan={dailyStats?.avgAmountYuan ?? 0}
+              todayIso={todayIso}
+            />
+          </Suspense>
         </CardContent>
       </Card>
 

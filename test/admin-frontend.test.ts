@@ -34,6 +34,13 @@ describe("administrator frontend delivery", () => {
     assert.ok(html.indexOf('src="/admin/theme.js"') < html.indexOf('<script type="module"'));
     assert.ok([...frontend.assets.keys()].some((path) => /^\/admin\/assets\/.+\.js$/.test(path)));
     assert.ok([...frontend.assets.keys()].every((path) => !path.endsWith(".map") && !path.includes("..")));
+
+    // The login shell should not preload Recharts through a shared dependency.
+    const charts = [...frontend.assets].filter(([path, asset]) =>
+      path.endsWith(".js") && Buffer.from(asset.body).includes("recharts-surface"),
+    );
+    assert.ok(charts.length > 0, "expected a trend chart in the production build");
+    for (const [path] of charts) assert.ok(!html.includes(path), `unexpected chart preload: ${path}`);
   });
 
   it("serves the source favicon with a content-derived URL, MIME type and ETag", () => {
