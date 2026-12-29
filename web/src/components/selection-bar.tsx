@@ -1,4 +1,5 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { isFieldTarget, shortcutBlocked, useWindowShortcut } from "@/hooks/use-window-shortcut";
 import { createPortal } from "react-dom";
 import { XIcon } from "lucide-react";
 import { cn } from "cn";
@@ -23,41 +24,18 @@ export function SelectionBar({
   children: ReactNode;
 }) {
   const active = count > 0;
-  const onClearRef = useRef(onClear);
-  onClearRef.current = onClear;
   const lastCountRef = useRef(count);
-  if (count > 0) lastCountRef.current = count;
+  useLayoutEffect(() => {
+    if (count > 0) lastCountRef.current = count;
+  }, [count]);
   const rendered = useBarPresence("selectionBar", active);
 
-  useEffect(() => {
-    if (!active || disabled) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) {
-        return;
-      }
-      const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (
-        document.querySelector(
-          '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="select-content"], [data-slot="context-menu-content"]',
-        )
-      ) {
-        return;
-      }
-      event.preventDefault();
-      onClearRef.current();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, disabled]);
+  useWindowShortcut(active && !disabled, (event) => {
+    if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (isFieldTarget(event.target) || shortcutBlocked("all")) return;
+    event.preventDefault();
+    onClear();
+  });
 
   if (!rendered) return null;
 

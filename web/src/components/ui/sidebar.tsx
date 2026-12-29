@@ -1,4 +1,5 @@
 import * as React from "react"
+import { shortcutBlocked, useWindowShortcut } from "@/hooks/use-window-shortcut"
 import { mergeProps } from "@base-ui/react/merge-props"
 import { useRender } from "@base-ui/react/use-render"
 import { cva, type VariantProps } from "class-variance-authority"
@@ -87,30 +88,13 @@ function SidebarProvider({
   }, [isMobile, setOpen, setOpenMobile])
 
   // Adds a keyboard shortcut to toggle the sidebar.
-  React.useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key.toLowerCase() === SIDEBAR_KEYBOARD_SHORTCUT &&
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        !event.isComposing
-      ) {
-        if (
-          document.querySelector(
-            '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]:not([data-sidebar-mobile="true"])',
-          )
-        ) {
-          return
-        }
-        event.preventDefault()
-        toggleSidebar()
-      }
-    }
-
-    window.addEventListener("keydown", handleKeyDown)
-    return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [toggleSidebar])
+  useWindowShortcut(true, (event) => {
+    if (event.key.toLowerCase() !== SIDEBAR_KEYBOARD_SHORTCUT ||
+        !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
+    if (shortcutBlocked("sidebar")) return
+    event.preventDefault()
+    toggleSidebar()
+  })
 
   // We add a state so that we can do data-state="expanded" or "collapsed".
   // This makes it easier to style the sidebar with Tailwind classes.

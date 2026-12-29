@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { shortcutBlocked, useWindowShortcut } from "@/hooks/use-window-shortcut";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertCircleIcon,
@@ -676,23 +677,18 @@ export function CheckoutStudio({
     }
   }
 
-  const onHistoryKey = useEffectEvent((event: KeyboardEvent) => {
-    if (disabled || fullscreenOpen || themeLibraryOpen || event.altKey || event.isComposing) return;
+  useWindowShortcut(!disabled && !fullscreenOpen && !themeLibraryOpen, (event) => {
+    if (event.altKey) return;
     if (!event.ctrlKey && !event.metaKey) return;
     const key = event.key.toLowerCase();
     if (key !== "z" && (key !== "y" || event.shiftKey)) return;
 
     const target = event.target as HTMLElement | null;
     if (target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.isContentEditable) return;
-    if (document.querySelector('[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]')) return;
+    if (shortcutBlocked("modal")) return;
 
     if (stepHistory(key === "z" && !event.shiftKey ? "undo" : "redo")) event.preventDefault();
   });
-
-  useEffect(() => {
-    window.addEventListener("keydown", onHistoryKey);
-    return () => window.removeEventListener("keydown", onHistoryKey);
-  }, []);
 
   const assetsQuery = useQuery({
     queryKey: [

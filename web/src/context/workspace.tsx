@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { shortcutBlocked, useWindowShortcut } from "@/hooks/use-window-shortcut";
 import { useLocation, useMatch } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -102,36 +103,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   if (studio && testPayment.open) setTestPayment({ ...testPayment, open: false });
   if (studio && commandOpen) setCommandOpen(false);
 
-  useEffect(() => {
-    if (!enabled || studio) return;
-    const handleKey = (event: KeyboardEvent) => {
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        !event.isComposing &&
-        event.key.toLowerCase() === "k"
-      ) {
-        if (commandOpen) {
-          event.preventDefault();
-          setCommandOpen(false);
-          return;
-        }
-        // Avoid opening command palette over another blocking modal dialog or drawer.
-        if (
-          document.querySelector(
-            '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]',
-          )
-        ) {
-          return;
-        }
-        event.preventDefault();
-        setCommandOpen(true);
-      }
-    };
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [enabled, studio, commandOpen]);
+  useWindowShortcut(enabled && !studio, (event) => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
+    if (!commandOpen && shortcutBlocked("modal")) return;
+    event.preventDefault();
+    setCommandOpen(!commandOpen);
+  });
 
   const sitesQuery = useQuery({
     queryKey: sitesKey,

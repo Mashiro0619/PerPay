@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { shortcutBlocked, useWindowShortcut } from "@/hooks/use-window-shortcut";
 import { beijingDate } from "../../../src/shared/created-dates";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
@@ -172,11 +173,7 @@ function isEditableElement(target: EventTarget | null): boolean {
   ) {
     return true;
   }
-  return Boolean(
-    document.querySelector(
-      '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="dropdown-menu-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="context-menu-content"], [data-slot="sheet-content"]',
-    ),
-  );
+  return shortcutBlocked("all");
 }
 
 const WORK_ITEM_PARAM_DEFAULTS = {
@@ -510,11 +507,11 @@ export function WorkItemsPage() {
 
   const toggleReminder = visibility === "ACTIVE" ? handleIgnore : handleRestore;
 
-  const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (!split || isPlaceholder || relatedOpen) return;
-    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing || isEditableElement(event.target)) return;
-    const inInspector = event.target instanceof Node && inspectorBodyRef.current?.contains(event.target);
+  useWindowShortcut(!isPlaceholder && !relatedOpen, (event) => {
+    if (!split || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     const key = event.key.toLowerCase();
+    if (!["j", "k", "i", "o", "x", "arrowdown", "arrowup"].includes(key) || isEditableElement(event.target)) return;
+    const inInspector = event.target instanceof Node && inspectorBodyRef.current?.contains(event.target);
     if (key === "j" || (event.key === "ArrowDown" && !inInspector)) {
       if (activeIndex >= rows.length - 1) return;
       event.preventDefault();
@@ -534,11 +531,6 @@ export function WorkItemsPage() {
       void navigate(workItemDetailPath(split.row, siteId), { state: { from: "work-items" } });
     }
   });
-
-  useEffect(() => {
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
 
   function renderDetailContent({ type, resource_id: id }: AdminWorkItem) {
     const props = { mode: "sheet" as const, hideReminderAction: true };

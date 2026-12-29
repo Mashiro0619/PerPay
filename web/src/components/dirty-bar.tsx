@@ -1,5 +1,5 @@
-import { useEffect, useEffectEvent } from "react";
 import { createPortal } from "react-dom";
+import { shortcutBlocked, useWindowShortcut } from "@/hooks/use-window-shortcut";
 import { RotateCcwIcon, SaveIcon } from "lucide-react";
 import { cn } from "cn";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
@@ -41,27 +41,15 @@ export function DirtyBar({
   useRegisterDraft(dirty, { message, allowPathname, customLeavePrompt, saving });
   const rendered = useBarPresence("dirtyBar", dirty && !headless);
 
-  const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (
-      event.defaultPrevented || event.isComposing || event.shiftKey || event.altKey ||
-      !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s"
-    ) return;
-    if (document.querySelector(
-      '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]',
-    )) return;
-
+  useWindowShortcut(dirty || saving, (event) => {
+    if (event.defaultPrevented || event.shiftKey || event.altKey ||
+        !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s") return;
+    if (shortcutBlocked("modal")) return;
     event.preventDefault();
     if (saving || event.repeat) return;
     if (disabled) onBlockedSave?.();
     else onSave();
   });
-
-  const active = dirty || saving;
-  useEffect(() => {
-    if (!active) return;
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active]);
 
   if (headless || !rendered) return null;
 

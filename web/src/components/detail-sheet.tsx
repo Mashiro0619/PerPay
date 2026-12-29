@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { isFieldTarget, shortcutBlocked, useWindowShortcut } from "@/hooks/use-window-shortcut";
 import { Link, useNavigate } from "react-router";
 import { ArrowUpRightIcon, ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, CornerUpLeftIcon, XIcon } from "lucide-react";
 import { cn } from "cn";
@@ -77,25 +78,15 @@ export function DetailSheet({
   }
 
   const visible = panes.length > 0;
-  const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
+  useWindowShortcut(visible, (event) => {
     const key = event.key.toLowerCase();
     if (key !== "j" && key !== "k" && key !== "o") return;
-    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) return;
-    const target = event.target;
-    if (target instanceof HTMLElement &&
-        (target.matches("input, textarea, select") || target.isContentEditable)) return;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || isFieldTarget(event.target)) return;
     const current = panes.at(-1);
     if (!current) return;
     const { onPrev, onNext, hasPrev, hasNext, fullPageTo, fullPageState } = current;
     const panels = document.querySelectorAll('[data-slot="sheet-content"]');
-    if (
-      document.querySelector(
-        '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="dropdown-menu-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="context-menu-content"]',
-      ) ||
-      panels[panels.length - 1] !== popupRef.current
-    ) {
-      return;
-    }
+    if (shortcutBlocked("detail") || panels[panels.length - 1] !== popupRef.current) return;
     if (key === "k" && hasPrev && onPrev) {
       event.preventDefault();
       onPrev();
@@ -107,12 +98,6 @@ export function DetailSheet({
       void navigate(fullPageTo, fullPageState !== undefined ? { state: fullPageState } : undefined);
     }
   });
-
-  useEffect(() => {
-    if (!visible) return;
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [visible]);
 
   return (
     <Sheet

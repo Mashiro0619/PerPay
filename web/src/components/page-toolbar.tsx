@@ -1,5 +1,4 @@
 import {
-  useEffect,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -8,6 +7,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { isFieldTarget, shortcutBlocked, useWindowShortcut } from "@/hooks/use-window-shortcut";
 import { RotateCcwIcon, SearchIcon, XIcon } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -124,36 +124,17 @@ export function ToolbarSearch({
   useLayoutEffect(() => cancelTimer, []);
 
   // Press `/` outside inputs/overlays to jump directly into the primary list search box.
-  useEffect(() => {
-    if (!enableSlashShortcut) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "/" || event.isComposing) return;
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      const target = event.target;
-      if (
-        target instanceof HTMLElement &&
-        (target.matches("input, textarea, select") || target.isContentEditable)
-      ) {
-        return;
-      }
-      if (
-        document.querySelector(
-          '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="select-content"]',
-        )
-      ) {
-        return;
-      }
-      const input = inputRef.current;
-      if (!input || input.offsetParent === null) return;
-      const first = document.querySelector<HTMLInputElement>("main [data-toolbar-search]");
-      if (first && first !== input) return;
-      event.preventDefault();
-      input.focus();
-      input.select();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [enableSlashShortcut]);
+  useWindowShortcut(enableSlashShortcut, (event) => {
+    if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (isFieldTarget(event.target) || shortcutBlocked("search")) return;
+    const input = inputRef.current;
+    if (!input || input.offsetParent === null) return;
+    const first = document.querySelector<HTMLInputElement>("main [data-toolbar-search]");
+    if (first && first !== input) return;
+    event.preventDefault();
+    input.focus();
+    input.select();
+  });
 
   return (
     <InputGroup
