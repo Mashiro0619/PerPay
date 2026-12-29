@@ -1548,6 +1548,30 @@ describe("local backup lock", () => {
     lock.release();
   });
 
+  it("retains a lock refreshed under the same token during reclamation", context => {
+    const config = configuration();
+    const lock = acquireBackupLock(config, "backup", Date.now());
+    const now = Date.now() + BACKUP_LOCK_STALE_MILLISECONDS + 5_000;
+    const fresh = { ...lock.record, createdAt: new Date(now).toISOString() };
+    const originalLink = fs.linkSync;
+    context.mock.method(fs, "linkSync", (path: string, link: string) => {
+      originalLink(path, link);
+      if (path === lock.path) writeFileSync(path, JSON.stringify(fresh));
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => clearStaleBackupLock(config, {
+        confirmNoBackupProcess: true, expectedToken: lock.record.token, now,
+      }), /changed/u);
+      assert.equal(lstatSync(lock.path).nlink, 1);
+      assert.throws(() => lock.release(), /changed/u);
+      assert.deepEqual(readBackupLock(config), fresh);
+    } finally {
+      context.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
+
   it("retains the public lock if an unreadable record is repaired during reclamation", (context) => {
     const config = configuration();
     const lock = acquireBackupLock(config, "backup", Date.now());

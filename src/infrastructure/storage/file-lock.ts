@@ -260,7 +260,7 @@ export function acquireFileLock(
     createdAt: new Date(now).toISOString(),
   });
   const bytes = Buffer.from(`${JSON.stringify(record)}\n`, "utf8");
-  const owner = { token, label: options.label, maxOperationLength: options.maxOperationLength };
+  const owner = { record, label: options.label, maxOperationLength: options.maxOperationLength };
   let identity: FileLockIdentity;
   try {
     identity = publishFileLock(path, bytes, owner, options.stagedPrefix);
@@ -340,12 +340,12 @@ interface LockOwner {
   readonly maxOperationLength: number;
   readonly reclaimPrefix?: string;
   /** Null permits removal of an unreadable record only. */
-  readonly token: string | null;
+  readonly record: FileLockRecord | null;
 }
 
 function readOwnedLock(path: string, size: bigint, options: LockOwner): FileLockRecord | null {
   if (size > MAX_LOCK_BYTES) return null;
-  if (options.token !== null) return parseLockFileContents(path, options.label, options.maxOperationLength);
+  if (options.record !== null) return parseLockFileContents(path, options.label, options.maxOperationLength);
   // An I/O failure does not establish that the record is corrupt.
   const text = readFileSync(path, "utf8");
   try {
@@ -373,11 +373,13 @@ function verifyLockOwner(
   const before = inspect(path);
   if (tombstone) inspect(tombstone);
   const record = readOwnedLock(path, before.size, options);
-  if (options.token === null) {
+  if (options.record === null) {
     if (record) throw new Error(`${options.label} is readable; use its exact token to clear it`);
     if (before.mtimeNs !== expected.mtimeNs) throw new Error(changed);
-  } else if (record?.token !== options.token) {
+  } else if (record?.token !== options.record.token) {
     throw new Error(`${options.label} token changed while it was ${phase}`);
+  } else if (record.operation !== options.record.operation || record.createdAt !== options.record.createdAt) {
+    throw new Error(changed);
   }
   const after = inspect(path);
   if (before.mtimeNs !== after.mtimeNs || before.size !== after.size) throw new Error(changed);

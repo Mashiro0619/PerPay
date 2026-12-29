@@ -104,7 +104,7 @@ export function clearStaleBackupLock(config: BackupConfig, options: ClearBackupL
     if (age <= BACKUP_LOCK_STALE_MILLISECONDS) {
       throw new Error("an unreadable backup lock must be older than seven hours before clearing");
     }
-    unlinkLockWithIdentity(path, identity, { ...RECLAIM, token: null });
+    unlinkLockWithIdentity(path, identity, { ...RECLAIM, record: null });
     return Object.freeze({
       formatVersion: 1,
       token: "unreadable-lock-cleared",
@@ -128,7 +128,7 @@ export function clearStaleBackupLock(config: BackupConfig, options: ClearBackupL
   if (options.now - createdAt <= BACKUP_LOCK_STALE_MILLISECONDS) {
     throw new Error("backup lock is not older than the seven-hour safety interval");
   }
-  unlinkLockWithIdentity(path, before, { ...RECLAIM, token: record.token });
+  unlinkLockWithIdentity(path, before, { ...RECLAIM, record });
   return record;
 }
 

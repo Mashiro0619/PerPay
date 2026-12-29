@@ -102,7 +102,7 @@ export function forceReleaseDatabaseMaintenanceLock(
   if (record.token !== expectedToken) {
     throw new Error("database maintenance lock token does not match");
   }
-  unlinkLockWithIdentity(path, before, { ...RECLAIM, token: expectedToken });
+  unlinkLockWithIdentity(path, before, { ...RECLAIM, record });
   return record;
 }
 
@@ -113,5 +113,5 @@ export function forceReleaseDatabaseMaintenanceLock(
 export function forceClearUnreadableDatabaseMaintenanceLock(databasePath: string): void {
   const path = databaseMaintenanceLockPath(databasePath);
   const before = inspectOrdinaryLockFile(path, `${LABEL} is not an ordinary file`);
-  unlinkLockWithIdentity(path, before, { ...RECLAIM, token: null });
+  unlinkLockWithIdentity(path, before, { ...RECLAIM, record: null });
 }
