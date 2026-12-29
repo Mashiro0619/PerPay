@@ -42,13 +42,14 @@ export interface AdminSession {
   readonly username: string;
 }
 
-export interface ActiveAdminSession {
+export interface AdminSessionSummary {
   readonly sessionId: string;
+  readonly isCurrent: boolean;
   readonly userAgent: string | null;
-  readonly sourceAddress: string | null;
+  readonly ipAddress: string | null;
+  readonly authMethod: "password";
   readonly lastSeenAt: number;
-  readonly idleExpiresAt: number;
-  readonly absoluteExpiresAt: number;
+  readonly expiresAt: number;
 }
 
 export interface ApiClientKey {
@@ -122,7 +123,7 @@ const sessionByDigest = statementFor(`
 `);
 const sessionList = statementFor(`
   SELECT s.session_id, s.user_agent, s.source_address,
-         s.last_seen_at, s.idle_expires_at, s.absolute_expires_at
+         s.last_seen_at, min(s.idle_expires_at, s.absolute_expires_at)
     FROM admin_sessions AS s WHERE ${activeSessionPredicate}
    ORDER BY (s.session_id = $current) DESC, s.last_seen_at DESC, s.created_at DESC, s.session_id
 `);
@@ -222,22 +223,20 @@ export class IdentityReadTransaction {
     };
   }
 
-  activeSessions(currentSessionId: string, now: number): ActiveAdminSession[] {
-    const rows = sessionList(this.connection).all({ $now: now, $current: currentSessionId }) as Array<{
-      session_id: string;
-      user_agent: string | null;
-      source_address: string | null;
-      last_seen_at: bigint | number;
-      idle_expires_at: bigint | number;
-      absolute_expires_at: bigint | number;
-    }>;
-    return rows.map((row) => ({
-      sessionId: row.session_id,
-      userAgent: row.user_agent,
-      sourceAddress: row.source_address,
-      lastSeenAt: Number(row.last_seen_at),
-      idleExpiresAt: Number(row.idle_expires_at),
-      absoluteExpiresAt: Number(row.absolute_expires_at),
+  sessionSummaries(currentSessionId: string, now: number): AdminSessionSummary[] {
+    const statement = sessionList(this.connection);
+    statement.setReturnArrays(true);
+    const rows = statement.all({ $now: now, $current: currentSessionId }) as unknown as Array<
+      [string, string | null, string | null, number | bigint, number | bigint]
+    >;
+    return rows.map(([sessionId, userAgent, ipAddress, seen, expires]) => ({
+      sessionId,
+      isCurrent: sessionId === currentSessionId,
+      userAgent,
+      ipAddress,
+      authMethod: "password",
+      lastSeenAt: Number(seen),
+      expiresAt: Number(expires),
     }));
   }
 

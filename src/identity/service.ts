@@ -14,6 +14,7 @@ import {
   SESSION_ABSOLUTE_TTL_MS,
   SESSION_IDLE_TTL_MS,
   type AdminSession,
+  type AdminSessionSummary,
   type ApiNonceConsumeOutcome,
   type IdentityReadTransaction,
 } from "../database/identity-store.ts";
@@ -71,15 +72,7 @@ export interface IdentityContext {
   readonly userAgent?: string | undefined;
 }
 
-export interface AdminSessionSummary {
-  readonly sessionId: string;
-  readonly isCurrent: boolean;
-  readonly userAgent: string | null;
-  readonly ipAddress: string | null;
-  readonly authMethod: "password";
-  readonly lastSeenAt: number;
-  readonly expiresAt: number;
-}
+export type { AdminSessionSummary };
 
 export interface LoginResult {
   readonly sessionToken: string;
@@ -318,15 +311,7 @@ export class IdentityService {
     const now = this.#clock();
     return this.#store.read((transaction) => {
       const current = this.#requireCurrentSession(transaction, session, now);
-      return transaction.activeSessions(current.sessionId, now).map((entry) => ({
-        sessionId: entry.sessionId,
-        isCurrent: entry.sessionId === current.sessionId,
-        userAgent: entry.userAgent,
-        ipAddress: entry.sourceAddress,
-        authMethod: "password",
-        lastSeenAt: entry.lastSeenAt,
-        expiresAt: Math.min(entry.idleExpiresAt, entry.absoluteExpiresAt),
-      }));
+      return transaction.sessionSummaries(current.sessionId, now);
     });
   }
 
