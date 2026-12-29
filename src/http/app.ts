@@ -281,7 +281,7 @@ export interface AppDependencies {
   /** Delivers the first-run capability to the startup log, never to an HTTP response. */
   readonly onSetupToken?: ((token: string) => void) | undefined;
   readonly settings?: RuntimeSettingsService | undefined;
-  readonly runtimeStatus?: (() => PaymentRuntimeStatus) | undefined;
+  readonly runtimeStatus?: ((includeAccounts?: boolean) => PaymentRuntimeStatus) | undefined;
   readonly orders: OrderService;
   readonly startedAt: Date;
   readonly clock?: (() => number) | undefined;
@@ -611,8 +611,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const { runtime } = snapshot;
     const operations = probeOperations.read(JSON.stringify([
       runtime.activeProviderAccountKey, runtime.paymentRevision, runtime.transitioning,
-      dependencies.settings?.status().revision ?? null,
-    ]), () => operationalSummaries(dependencies, true, false));
+      dependencies.settings?.instanceSnapshot().revision ?? null,
+    ]), () => operationalSummaries(dependencies, runtime, true, false));
     const { status, ready, configured } = paymentReadiness(dependencies, snapshot, operations, database.ok);
     return context.json(
       {
@@ -2158,9 +2158,9 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       let code: string | null = null;
       try {
         dependencies.sites.checkOrderAdmission(clientId, dependencies.clock?.() ?? Date.now());
-        requirePaymentEntryReady(dependencies);
+        const runtime = requirePaymentEntryReady(dependencies);
         if (dependencies.accountHealth) {
-          const healthById = dependencies.accountHealthMap?.();
+          const healthById = runtime.accountHealthById ?? dependencies.accountHealthMap?.();
           const anyAccountReady = site.configuration.collection?.accounts.some((account) =>
             healthById
               ? Boolean(healthById.get(account.account_id)?.collectionReady)
@@ -2810,8 +2810,8 @@ function currentReconciliationHealth(
     : disabledReconciliationHealth;
 }
 
-function currentRuntimeStatus(dependencies: AppDependencies): PaymentRuntimeStatus {
-  if (dependencies.runtimeStatus) return dependencies.runtimeStatus();
+function currentRuntimeStatus(dependencies: AppDependencies, includeAccounts = false): PaymentRuntimeStatus {
+  if (dependencies.runtimeStatus) return dependencies.runtimeStatus(includeAccounts);
   const snapshot = dependencies.settings?.instanceSnapshot();
   const accounts = dependencies.alipayAccounts?.store().snapshots()
     ?? dependencies.settings?.accountService()?.store().snapshots()
@@ -2877,42 +2877,27 @@ function recordDeduplicatedAdminAudit(
 
 function operationalSummaries(
   dependencies: AppDependencies,
+  runtime: PaymentRuntimeStatus,
   databaseReady: boolean,
   includeWorkItems = true,
 ): OperationalSummaries {
   if (!databaseReady) {
     return { conflicts: null, exceptions: null, workItems: null, unavailable: false };
   }
-  let conflicts: LedgerConflictSummary | null = null;
-  let exceptions: FinancialExceptionSummary | null = null;
   let unavailable = false;
-  const providerAccountKey = dependencies.alipayAccounts ? null : currentRuntimeStatus(dependencies).activeProviderAccountKey;
-  if (dependencies.ledger) {
+  function read<T>(query: () => T | undefined) {
     try {
-      conflicts = dependencies.alipayAccounts || providerAccountKey
-        ? dependencies.ledger.conflictSummary(providerAccountKey)
-        : null;
+      return query() ?? null;
     } catch {
       unavailable = true;
+      return null;
     }
   }
-  if (dependencies.reconciliation) {
-    try {
-      exceptions = dependencies.alipayAccounts || providerAccountKey
-        ? dependencies.reconciliation.exceptionSummary(providerAccountKey)
-        : null;
-    } catch {
-      unavailable = true;
-    }
-  }
-  let workItems: AdminWorkItemSummary | null = null;
-  if (includeWorkItems) {
-    try {
-      workItems = adminWorkItemSummary(dependencies.database);
-    } catch {
-      unavailable = true;
-    }
-  }
+  const key = dependencies.alipayAccounts ? null : runtime.activeProviderAccountKey;
+  const scoped = Boolean(dependencies.alipayAccounts || key);
+  const conflicts = scoped ? read(() => dependencies.ledger?.conflictSummary(key)) : null;
+  const exceptions = scoped ? read(() => dependencies.reconciliation?.exceptionSummary(key)) : null;
+  const workItems = includeWorkItems ? read(() => adminWorkItemSummary(dependencies.database)) : null;
   return { conflicts, exceptions, workItems, unavailable };
 }
 
@@ -2942,11 +2927,11 @@ function readUnpaidOrdersCount(database: AppDatabase, databaseOk: boolean, now: 
 }
 
 function backgroundSnapshot(dependencies: AppDependencies, includeAccounts = false) {
-  const runtime = currentRuntimeStatus(dependencies);
+  const runtime = currentRuntimeStatus(dependencies, true);
   const ledger = currentLedgerHealth(dependencies, runtime);
   const reconciliation = currentReconciliationHealth(dependencies, runtime);
   const webhook = dependencies.webhookHealth?.() ?? disabledWebhookHealth;
-  const accountHealthById = includeAccounts ? dependencies.accountHealthMap?.() : undefined;
+  const accountHealthById = runtime.accountHealthById ?? (includeAccounts ? dependencies.accountHealthMap?.() : undefined);
   const collection = collectionFreshness(dependencies, runtime, ledger, accountHealthById);
   const confirmation = confirmationFreshness(dependencies, runtime, reconciliation);
   return { runtime, ledger, reconciliation, webhook, accountHealthById, collection, confirmation };
@@ -2987,7 +2972,7 @@ async function adminSystemStatus(dependencies: AppDependencies) {
   // Warming yields between slices. Capture all live counts after the last yield.
   const snapshot = backgroundSnapshot(dependencies, true);
   const { runtime, ledger, reconciliation, webhook, accountHealthById, collection, confirmation } = snapshot;
-  const operations = operationalSummaries(dependencies, database.ok);
+  const operations = operationalSummaries(dependencies, runtime, database.ok);
   const unpaidOrders = readUnpaidOrdersCount(
     dependencies.database,
     database.ok,
@@ -3013,6 +2998,7 @@ async function adminSystemStatus(dependencies: AppDependencies) {
   const manualScan = currentLedgerManualScan(dependencies, database.ok);
   const backup = await currentBackupHealth(dependencies);
   const { status, initialized, configured } = paymentReadiness(dependencies, snapshot, operations, database.ok, backup);
+  const settings = dependencies.settings?.instanceView();
   return {
     status,
     version: APP_VERSION,
@@ -3020,7 +3006,7 @@ async function adminSystemStatus(dependencies: AppDependencies) {
     public_origin: dependencies.config.publicOrigin,
     initialized,
     configured,
-    settings_revision: dependencies.settings?.status().revision ?? null,
+    settings_revision: settings?.revision ?? null,
     payment_revision: runtime.paymentRevision,
     provider_account_key: runtime.activeProviderAccountKey,
     database,
@@ -3036,7 +3022,7 @@ async function adminSystemStatus(dependencies: AppDependencies) {
     },
     webhook: serializeWebhookHealth(webhook, webhookStatusCounts),
     work_items: operations.workItems,
-    ...(dependencies.settings ? { backup_policy: dependencies.settings.instanceView().backup } : {}),
+    ...(settings ? { backup_policy: settings.backup } : {}),
     ...(dependencies.alipayAccounts ? {
       alipay_accounts: dependencies.alipayAccounts.list().map(account => serializeAlipayAccount(account, dependencies, accountHealthById)),
     } : {}),
@@ -3192,9 +3178,9 @@ function confirmationFreshness(
   return schedulerFreshness(dependencies, runtime, health, current && health.state !== "stopped");
 }
 
-function requirePaymentEntryReady(dependencies: AppDependencies, alipayAccountId?: string): void {
+function requirePaymentEntryReady(dependencies: AppDependencies, alipayAccountId?: string): PaymentRuntimeStatus {
   requirePaymentDatabaseReady(dependencies);
-  const runtime = currentRuntimeStatus(dependencies);
+  const runtime = currentRuntimeStatus(dependencies, alipayAccountId === undefined);
   requirePaymentBackgroundReady(dependencies, runtime);
   if (alipayAccountId && dependencies.accountHealth) {
     const health = dependencies.accountHealth(alipayAccountId);
@@ -3205,6 +3191,7 @@ function requirePaymentEntryReady(dependencies: AppDependencies, alipayAccountId
       throw new HttpApiError(503, "reconciliation_not_ready", "这笔订单的收款账号暂时无法查账，请稍后重试。", 5);
     }
   }
+  return runtime;
 }
 
 function requirePaymentDatabaseReady(dependencies: AppDependencies): void {

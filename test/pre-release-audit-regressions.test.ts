@@ -1220,6 +1220,10 @@ describe("pre-release audit regressions", () => {
       const healthMap = controller.accountHealthMap();
       assert.equal(healthMap.size, 50);
       assert.ok(prepareCalls <= 6, `expected O(1) SQL for accountHealthMap(), got ${prepareCalls}`);
+
+      prepareCalls = 0;
+      assert.deepEqual(controller.status(true).accountHealthById, healthMap);
+      assert.ok(prepareCalls <= 6, `expected one account read for runtime and health, got ${prepareCalls}`);
     } finally {
       db.close();
     }

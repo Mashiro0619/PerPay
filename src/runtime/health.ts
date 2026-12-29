@@ -15,6 +15,7 @@ export interface RevisionedReconciliationHealth extends ReconciliationSchedulerH
 }
 
 export interface PaymentRuntimeStatus {
+  readonly accountHealthById?: ReadonlyMap<string, AccountRuntimeHealth>;
   readonly configured: boolean;
   readonly transitioning: boolean;
   readonly paymentRevision: number;

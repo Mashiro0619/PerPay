@@ -199,9 +199,9 @@ export class RuntimeController {
     return this.#accountHealthFromSnapshot(account.id, account);
   }
 
-  accountHealthMap(): ReadonlyMap<string, AccountRuntimeHealth> {
+  accountHealthMap(accounts = this.#services.accounts()): ReadonlyMap<string, AccountRuntimeHealth> {
     const result = new Map<string, AccountRuntimeHealth>();
-    for (const account of this.#services.accounts()) {
+    for (const account of accounts) {
       result.set(account.id, this.#accountHealthFromSnapshot(account.id, account));
     }
     return result;
@@ -242,9 +242,12 @@ export class RuntimeController {
     await this.#stopSchedulers();
   }
 
-  status(): PaymentRuntimeStatus {
+  status(includeAccounts = false): PaymentRuntimeStatus {
     const revision = this.#snapshot?.paymentRevision ?? 0;
-    return paymentRuntimeStatus(this.#services.accounts(), revision, this.#transitioning);
+    const accounts = this.#services.accounts();
+    const status = paymentRuntimeStatus(accounts, revision, this.#transitioning);
+    if (!includeAccounts) return status;
+    return Object.freeze({ ...status, accountHealthById: this.accountHealthMap(accounts) });
   }
 
   ledgerHealth(): RevisionedLedgerHealth {

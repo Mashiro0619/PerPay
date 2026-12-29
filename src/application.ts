@@ -122,7 +122,7 @@ export async function startApplication(
       accountHealthMap: () => controller.accountHealthMap(),
       sites,
       checkoutThemes,
-      runtimeStatus: () => controller.status(),
+      runtimeStatus: includeAccounts => controller.status(includeAccounts),
       orders,
       ledger,
       reconciliation,

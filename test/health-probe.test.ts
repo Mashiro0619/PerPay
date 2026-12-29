@@ -185,7 +185,12 @@ describe("public health probe caching", () => {
       account = "other-account"; await app.request("/readyz");
       assert.equal(conflicts.mock.callCount(), 5);
       const previousStatus = services.settings.status();
-      t.mock.method(services.settings, "status", () => ({ ...previousStatus, revision: previousStatus.revision + 1 }));
+      await services.settings.saveInstanceDisplay({
+        revision: previousStatus.revision,
+        system_name: "探针缓存测试",
+        dashboard_chart_type: "BAR",
+      }, { actorId: "admin" });
+      assert.equal(services.settings.status().revision, previousStatus.revision + 1);
       await app.request("/readyz"); assert.equal(conflicts.mock.callCount(), 6);
       // Failures are cached as unavailable summaries, not replaced with old successful data.
       conflicts.mock.restore(); const failing = t.mock.method(ledger, "conflictSummary", () => { throw new Error("unavailable"); });
