@@ -90,6 +90,27 @@ describe("filtered administrator operation integrity", () => {
     });
   });
 
+  it("rejects a stale reminder state once per item, allowing ties at the recorded time", async () => {
+    await withHttpFixture(async fixture => {
+      await ignoreThroughHttp(fixture, { type: "ALL", q: "integrity-target" });
+      fixture.database.write(connection => {
+        const state = connection.prepare("SELECT kind, item_id, updated_at FROM admin_work_item_states").get()!;
+        const request = { type: state.kind, resource_id: state.item_id };
+        for (const [delay, violations] of [[0, 0], [1, 1], [2, 1]] as const) {
+          const operationId = randomUUID();
+          recordAdminOperation(connection, {
+            operationId, action: "work_items.restore", now: Number(state.updated_at) + delay,
+            context: { actorId: "admin" }, requestFingerprint: adminFingerprint(request),
+            result: { operation_id: operationId, ...request, restored: true },
+          });
+          connection.prepare("INSERT INTO admin_work_item_operations(operation_id, kind, item_id) VALUES (?, ?, ?)")
+            .run(operationId, state.kind!, state.item_id!);
+          assert.equal(countAdminOperationViolations(connection), violations);
+        }
+      });
+    });
+  });
+
   it("rejects invalid or noncanonical filters even when operation and audit fingerprints agree", async () => {
     await withHttpFixture(async fixture => {
       const invalid = [
