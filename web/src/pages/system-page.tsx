@@ -154,22 +154,21 @@ function restoreUnavailable(file: BackupFile): string | null {
   }
 }
 
-export function SystemPage() {
-  const navigate = useNavigate();
+function useMaintenanceJobs(restoreHold: string | null) {
   const queryClient = useQueryClient();
-  const { demoReadOnly, restoreHold, forceSignedOut } = useAuth();
-  const { status, statusError, refetchStatus } = useWorkspace();
-  const getOpKey = useOperationKey();
-
-  const [trackedJobId, setTrackedJobId] = useState<string | null>(restoreHold);
-  const [unknownJob, setUnknownJob] = useState<string | null>(null);
-  const [trackedJob, setTrackedJob] = useState<MaintenanceJob | null>(null);
+  // A restore must be polled even when its submission already returned a
+  // terminal receipt. Keep that receipt visible if the session expires.
+  const [{ pollId, receipt, unknownJob }, track] = useState<{
+    pollId: string | null;
+    receipt: MaintenanceJob | null;
+    unknownJob?: string;
+  }>({ pollId: restoreHold, receipt: null });
   const prevServerActiveRef = useRef<string | undefined>(undefined);
-  const [jobBusy, setJobBusy] = useState(false);
-  const [action, setAction] = useState<MaintenanceAction | null>(null);
-
-  const [updateChannel, setUpdateChannel] = useState<"stable" | "prerelease">("stable");
-  const [refreshingStatus, setRefreshingStatus] = useState(false);
+  const maintenanceQuery = useQuery<MaintenanceState>({
+    queryKey: maintenanceKey,
+    refetchInterval: (q) => (q.state.data?.active ? 1500 : false),
+    queryFn: ({ signal }) => getMaintenanceState(signal),
+  });
 
   const invalidateMaintenanceData = (includeMaintenance = true) =>
     Promise.all([
@@ -178,34 +177,8 @@ export function SystemPage() {
       queryClient.invalidateQueries({ queryKey: statusKey }),
     ]);
 
-  const relogin = (notice: string) => {
-    forceSignedOut(notice);
-    void navigate("/login", { replace: true });
-  };
-
-  const maintenanceQuery = useQuery<MaintenanceState>({
-    queryKey: maintenanceKey,
-    refetchInterval: (q) => (q.state.data?.active ? 1500 : false),
-    queryFn: ({ signal }) => getMaintenanceState(signal),
-  });
-
-  const backupsQuery = useQuery({
-    queryKey: backupFilesKey,
-    enabled: !restoreHold,
-    queryFn: ({ signal }) => result(api.listBackupFiles({ signal })),
-  });
-
-  const updateKey = ["official-update", updateChannel] as const;
-  const officialUpdateQuery = useQuery({
-    queryKey: updateKey,
-    enabled: !restoreHold,
-    staleTime: 5 * 60_000,
-    queryFn: ({ signal }) =>
-      result(api.checkOfficialUpdate({ query: { channel: updateChannel, refresh: false }, signal })),
-  });
-
   useEffect(() => {
-    if (!trackedJobId) return;
+    if (!pollId) return;
     const controller = new AbortController();
     const { signal } = controller;
     let failures = 0;
@@ -223,17 +196,14 @@ export function SystemPage() {
         if (signal.aborted) return;
         failures = 0;
         if (!job) {
-          setTrackedJobId(null);
-          setTrackedJob(null);
-          setUnknownJob(id);
+          track({ pollId: null, receipt: null, unknownJob: id });
           releaseRestore(id);
           void invalidateMaintenanceData(false);
           return;
         }
-        setTrackedJob(job);
-        setUnknownJob(null);
-        if (job.status === "SUCCEEDED" || job.status === "FAILED") {
-          setTrackedJobId(null);
+        const finished = job.status === "SUCCEEDED" || job.status === "FAILED";
+        track({ pollId: finished ? null : id, receipt: job });
+        if (finished) {
           const label = MAINTENANCE_KIND_LABEL[job.kind] ?? job.kind;
           notifyJobResult(job, `${label}已完成`, `${label}失败`);
           if (!needsIntervention(job)) {
@@ -245,22 +215,23 @@ export function SystemPage() {
       } catch (error) {
         if (signal.aborted) return;
         if (error instanceof ApiError && error.status === 401) {
-          setTrackedJobId(null);
-          setTrackedJob((last) => needsIntervention(last) ? last : null);
+          track(last => ({
+            ...last, pollId: null, receipt: needsIntervention(last.receipt) ? last.receipt : null,
+          }));
           void queryClient.invalidateQueries({ queryKey: maintenanceKey });
           return;
         }
-        if (++failures >= 3) setUnknownJob(id);
+        if (++failures === 3) track(last => ({ ...last, unknownJob: id }));
       }
       timer = window.setTimeout(() => void poll(id), Math.min(15_000, 1000 * 2 ** failures));
     }
 
-    void poll(trackedJobId);
+    void poll(pollId);
     return () => {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [trackedJobId]);
+  }, [pollId]);
 
   const snapshot = maintenanceQuery.data;
   const serverJob = snapshot?.active ?? snapshot?.latest ?? null;
@@ -270,26 +241,77 @@ export function SystemPage() {
     const previous = prevServerActiveRef.current;
     prevServerActiveRef.current = snapshot.active?.id;
     if (serverJob?.kind === "RESTORE" && (snapshot.active || needsIntervention(serverJob))) {
-      if (trackedJob && snapshot.active?.id === trackedJob.id && !isInFlightJob(trackedJob)) return;
+      if (receipt && snapshot.active?.id === receipt.id && !isInFlightJob(receipt)) return;
       if (!getRestoreSessionHold()) setRestoreSessionHold(serverJob.id);
-      if (needsIntervention(serverJob)) setTrackedJob(serverJob);
+      if (needsIntervention(serverJob)) track(last => ({ ...last, receipt: serverJob }));
       return;
     }
-    if (previous && previous !== snapshot.active?.id && previous !== trackedJobId && previous !== trackedJob?.id) {
+    if (previous && previous !== snapshot.active?.id && previous !== pollId && previous !== receipt?.id) {
       releaseRestore(previous);
       void invalidateMaintenanceData(false);
     }
   }, [snapshot]);
 
   // An earlier list response can still describe an active job after its receipt arrived.
-  const activeJob = trackedJob && (
-    needsIntervention(trackedJob) || isInFlightJob(trackedJob) || trackedJob.id === serverJob?.id
-  ) ? trackedJob : serverJob ?? trackedJob;
+  const activeJob = receipt && (
+    needsIntervention(receipt) || isInFlightJob(receipt) || receipt.id === serverJob?.id
+  ) ? receipt : serverJob ?? receipt;
+
+  function submitted(kind: MaintenanceKind, job: MaintenanceJob) {
+    const follow = kind === "RESTORE" || isInFlightJob(job);
+    track({ pollId: follow ? job.id : null, receipt: job });
+    if (kind === "RESTORE") setRestoreSessionHold(job.id);
+    if (follow) {
+      toast.add({ title: SUBMIT_MESSAGES[kind].queued, type: "info" });
+      return;
+    }
+    const { success, failure } = SUBMIT_MESSAGES[kind];
+    notifyJobResult(job, success, failure);
+    return invalidateMaintenanceData();
+  }
+
+  return { maintenanceQuery, activeJob, unknownJob, pollId, submitted };
+}
+
+export function SystemPage() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { demoReadOnly, restoreHold, forceSignedOut } = useAuth();
+  const { status, statusError, refetchStatus } = useWorkspace();
+  const getOpKey = useOperationKey();
+
+  const { maintenanceQuery, activeJob, unknownJob, pollId, submitted } = useMaintenanceJobs(restoreHold);
+  const [jobBusy, setJobBusy] = useState(false);
+  const [action, setAction] = useState<MaintenanceAction | null>(null);
+
+  const [updateChannel, setUpdateChannel] = useState<"stable" | "prerelease">("stable");
+  const [refreshingStatus, setRefreshingStatus] = useState(false);
+
+  const relogin = (notice: string) => {
+    forceSignedOut(notice);
+    void navigate("/login", { replace: true });
+  };
+
+  const backupsQuery = useQuery({
+    queryKey: backupFilesKey,
+    enabled: !restoreHold,
+    queryFn: ({ signal }) => result(api.listBackupFiles({ signal })),
+  });
+
+  const updateKey = ["official-update", updateChannel] as const;
+  const officialUpdateQuery = useQuery({
+    queryKey: updateKey,
+    enabled: !restoreHold,
+    staleTime: 5 * 60_000,
+    queryFn: ({ signal }) =>
+      result(api.checkOfficialUpdate({ query: { channel: updateChannel, refresh: false }, signal })),
+  });
+
   const requiresRelogin = maintenanceJobRequiresLogin(activeJob);
   const maintenanceActive = isInFlightJob(activeJob) || needsIntervention(activeJob);
   const maintenanceActionBusy = jobBusy || maintenanceActive;
   const showBackupActions = !demoReadOnly && (!restoreHold || (
-    isInFlightJob(activeJob) && activeJob?.id === restoreHold && trackedJobId !== restoreHold
+    isInFlightJob(activeJob) && activeJob?.id === restoreHold && pollId !== restoreHold
   ));
   const maintenanceUnauthorizedHold =
     restoreHold !== null &&
@@ -315,21 +337,9 @@ export function SystemPage() {
       }
       const { data: job } = await result(api.startMaintenanceJob({ body, signal: new AbortController().signal }));
       getOpKey.reset();
-      setTrackedJob(job);
-      setUnknownJob(null);
       setAction(null);
-      if (kind === "RESTORE") setRestoreSessionHold(job.id);
-
-      // A restore can invalidate the current session even if submission returns a terminal job.
-      if (kind === "RESTORE" || isInFlightJob(job)) {
-        setTrackedJobId(job.id);
-        toast.add({ title: SUBMIT_MESSAGES[kind].queued, type: "info" });
-      } else {
-        setTrackedJobId(null);
-        const { success, failure } = SUBMIT_MESSAGES[kind];
-        notifyJobResult(job, success, failure);
-        await invalidateMaintenanceData();
-      }
+      const refresh = submitted(kind, job);
+      if (refresh) await refresh;
     } catch (err) {
       toastError(SUBMIT_MESSAGES[kind].error, err);
     } finally {
