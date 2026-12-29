@@ -285,13 +285,17 @@ interface PreparedSegmentPage {
   readonly responseHash: string;
 }
 
-interface RetainedSegmentPage {
-  readonly observation: "inserted" | "duplicate" | "confirmed_variant" | "variant";
+interface StablePage {
   readonly page: RawPageRecord;
-  /** True only when this response has not yet been accepted by a terminal segment. */
-  readonly shouldNormalize: boolean;
-  readonly previousVariantRawPageId: string | null;
+  readonly observation: "inserted" | "duplicate" | "confirmed_variant";
+  readonly alreadyProcessed: boolean;
 }
+
+type RetainedSegmentPage = StablePage | {
+  readonly page: RawPageRecord;
+  readonly observation: "variant";
+  readonly previousVariantRawPageId: string;
+};
 
 type PageObservationDisposition = "PROCESSED" | "REJECTED_VARIANT";
 
@@ -526,17 +530,7 @@ export class LedgerStore {
         now: clampIngestWriteTime(connection, run, cursor, requestedPage.now),
       };
 
-      const observationKind: SegmentObservationKind = input.page.hasMore
-        ? "OVERSIZED_PROBE"
-        : "ACCEPTED_LEAF";
-      const retained = retainSegmentPage(
-        connection,
-        run,
-        segment,
-        input.page,
-        prepared,
-        observationKind,
-      );
+      const retained = retainSegmentPage(connection, run, segment, input.page, prepared);
 
       const state = () => ({
         page: retained.page,
@@ -1377,14 +1371,15 @@ function mapRawPage(row: RawPageRow): RawPageRecord {
 
 function acceptPageEvents(
   connection: DatabaseSync,
-  retained: RetainedSegmentPage,
+  retained: StablePage,
   details: readonly AccountLogDetail[],
   timestamps: ReadonlyMap<string, ParsedOccurredAt>,
   now: number,
 ): PageNormalizationResult[] {
   const { providerAccountKey, rawPageId } = retained.page;
-  if (!retained.shouldNormalize) {
-    if (rawEventCountForPage(connection, rawPageId) !== details.length) {
+  if (retained.alreadyProcessed) {
+    const row = rawEventCount(connection).get(rawPageId) as { count: bigint | number };
+    if (toSafeInteger(row.count, "provider raw event count") !== details.length) {
       throw new Error("duplicate accepted leaf does not contain its stored raw events");
     }
     return [];
@@ -2221,7 +2216,6 @@ function retainSegmentPage(
   segment: IngestSegment,
   page: RecordSegmentPageInput["page"],
   prepared: PreparedSegmentPage,
-  observationKind: SegmentObservationKind,
 ): RetainedSegmentPage {
   const requestHash = requestFingerprint(
     run.providerAccountKey,
@@ -2234,7 +2228,8 @@ function retainSegmentPage(
   const existingExact = latest?.page.responseFingerprint === prepared.responseHash
     ? latest.page
     : readRawPageByFingerprints(connection, run.providerAccountKey, requestHash, prepared.responseHash);
-  if (existingExact !== null) {
+  let retainedPage: RawPageRecord;
+  if (existingExact) {
     if (
       existingExact.windowStart !== segment.windowStart ||
       existingExact.windowEnd !== segment.windowEnd ||
@@ -2247,10 +2242,8 @@ function retainSegmentPage(
     ) {
       throw new Error("duplicate provider segment metadata does not match stored evidence");
     }
-  }
-
-  let retainedPage = existingExact;
-  if (retainedPage === null) {
+    retainedPage = existingExact;
+  } else {
     const rawPageId = randomUUID();
     const inserted = addRawPage(connection).run(
       rawPageId,
@@ -2271,17 +2264,13 @@ function retainSegmentPage(
     retainedPage = requireRawPage(connection, rawPageId);
   }
 
-  let observation: RetainedSegmentPage["observation"];
-  let shouldNormalize = false;
-  let previousVariantRawPageId: string | null = null;
+  let retained: RetainedSegmentPage;
   if (!latest) {
     if (existingExact) throw new Error("stored provider page has no ordered observation evidence");
-    observation = "inserted";
-    shouldNormalize = observationKind === "ACCEPTED_LEAF";
+    retained = { observation: "inserted", page: retainedPage, alreadyProcessed: false };
   } else if (latest.page.responseFingerprint !== prepared.responseHash) {
     // A historical match is still a change from the last signed response.
-    observation = "variant";
-    previousVariantRawPageId = latest.page.rawPageId;
+    retained = { observation: "variant", page: retainedPage, previousVariantRawPageId: latest.page.rawPageId };
     insertConflict(connection, {
       providerAccountKey: run.providerAccountKey,
       conflictType: "RAW_PAGE_VARIANT",
@@ -2310,28 +2299,23 @@ function retainSegmentPage(
       now: prepared.now,
     });
   } else {
-    const processed = hasProcessedPageObservation(connection, retainedPage.rawPageId);
-    const expected = processed && observationKind === "ACCEPTED_LEAF" ? page.details.length : 0;
-    if (rawEventCountForPage(connection, retainedPage.rawPageId) !== expected) {
+    const { processed, count } = priorPageEvidence(connection, retainedPage.rawPageId);
+    const expected = processed && !page.hasMore ? page.details.length : 0;
+    if (count !== expected) {
       throw new Error("duplicate provider segment raw event count is inconsistent");
     }
-    observation = latest.disposition === "REJECTED_VARIANT" ? "confirmed_variant" : "duplicate";
-    shouldNormalize = observation === "confirmed_variant" && !processed && observationKind === "ACCEPTED_LEAF";
+    retained = {
+      page: retainedPage,
+      observation: latest.disposition === "REJECTED_VARIANT" ? "confirmed_variant" : "duplicate",
+      alreadyProcessed: latest.disposition === "PROCESSED" || processed,
+    };
   }
 
-  insertPageObservation(
-    connection,
-    run.ingestRunId,
-    segment.ingestSegmentId,
-    retainedPage.rawPageId,
-    observationKind,
-    prepared,
-    observation === "variant" ? "REJECTED_VARIANT" : "PROCESSED",
-  );
-  if (observation === "confirmed_variant" && latest) {
+  insertPageObservation(connection, segment, retained, prepared);
+  if (retained.observation === "confirmed_variant" && latest) {
     confirmPageVariantConflict(connection, latest, retainedPage, prepared.now);
   }
-  return { observation, page: retainedPage, shouldNormalize, previousVariantRawPageId };
+  return retained;
 }
 
 const addObservation = statementFor(`
@@ -2344,13 +2328,13 @@ const addObservation = statementFor(`
 
 function insertPageObservation(
   connection: DatabaseSync,
-  ingestRunId: string,
-  ingestSegmentId: string,
-  rawPageId: string,
-  observationKind: SegmentObservationKind,
+  segment: IngestSegment,
+  retained: RetainedSegmentPage,
   prepared: PreparedSegmentPage,
-  disposition: PageObservationDisposition,
 ): void {
+  const { ingestRunId, ingestSegmentId } = segment;
+  const { rawPageId, hasMore } = retained.page;
+  const observationKind: SegmentObservationKind = hasMore ? "OVERSIZED_PROBE" : "ACCEPTED_LEAF";
   const counters = observationCounters(connection).get(ingestSegmentId, rawPageId) as {
     sequence: bigint | number;
     attempt: bigint | number;
@@ -2368,7 +2352,7 @@ function insertPageObservation(
     prepared.evidence.traceId,
     prepared.evidence.signatureVerified ? 1 : 0,
     prepared.now,
-    disposition,
+    retained.observation === "variant" ? "REJECTED_VARIANT" : "PROCESSED",
     sequence,
   );
   assertChangedOnce(inserted.changes, "ingest page observation insert");
@@ -2472,9 +2456,9 @@ function failPagination(
   now: number,
   intervalMilliseconds: number,
 ): void {
-  const { page, previousVariantRawPageId } = retained;
+  const { page } = retained;
   const variant = retained.observation === "variant";
-  if (variant && previousVariantRawPageId === null) {
+  if (variant && retained.previousVariantRawPageId === null) {
     throw new Error("pagination variant failure requires conflicting page evidence");
   }
   const errorCode = variant ? "pagination_variant" : "pagination_density_exceeded";
@@ -2483,7 +2467,7 @@ function failPagination(
     window_start: segment.windowStart,
     window_end: segment.windowEnd,
     request_fingerprint: page.requestFingerprint,
-    existing_raw_page_id: previousVariantRawPageId,
+    existing_raw_page_id: retained.previousVariantRawPageId,
     incoming_raw_page_id: page.rawPageId,
     incoming_response_fingerprint: page.responseFingerprint,
   } : {
@@ -2545,29 +2529,26 @@ function latestOccurredAtForRun(connection: DatabaseSync, ingestRunId: string): 
   return toNullableInteger(row.occurred_at, "ledger run latest event");
 }
 
-function rawEventCountForPage(connection: DatabaseSync, rawPageId: string): number {
-  const row = connection
-    .prepare("SELECT COUNT(*) AS count FROM provider_raw_events WHERE raw_page_id = ?")
-    .get(rawPageId) as { count: bigint | number };
-  return toSafeInteger(row.count, "provider raw event count");
-}
+const rawEventCount = statementFor("SELECT COUNT(*) AS count FROM provider_raw_events WHERE raw_page_id = ?");
+const priorPage = statementFor(`
+  SELECT COUNT(*) AS observation_count, COALESCE(MAX(disposition = 'PROCESSED'), 0) AS was_processed,
+         (SELECT COUNT(*) FROM provider_raw_events WHERE raw_page_id = ?) AS event_count
+    FROM ingest_run_page_observations WHERE raw_page_id = ?
+`);
 
-function hasProcessedPageObservation(connection: DatabaseSync, rawPageId: string): boolean {
-  const row = connection
-    .prepare(
-      `SELECT COUNT(*) AS observation_count,
-              COALESCE(MAX(disposition = 'PROCESSED'), 0) AS was_processed
-         FROM ingest_run_page_observations
-        WHERE raw_page_id = ?`,
-    )
-    .get(rawPageId) as {
-      observation_count: bigint | number;
-      was_processed: bigint | number;
-    };
+function priorPageEvidence(connection: DatabaseSync, rawPageId: string) {
+  const row = priorPage(connection).get(rawPageId, rawPageId) as {
+    observation_count: bigint | number;
+    was_processed: bigint | number;
+    event_count: bigint | number;
+  };
   if (toSafeInteger(row.observation_count, "provider page observation count") < 1) {
     throw new Error("stored provider page has no observation evidence");
   }
-  return toSafeInteger(row.was_processed, "provider page processed state") === 1;
+  return {
+    processed: toSafeInteger(row.was_processed, "provider page processed state") === 1,
+    count: toSafeInteger(row.event_count, "provider raw event count"),
+  };
 }
 
 function completeSegmentRun(
