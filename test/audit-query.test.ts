@@ -427,6 +427,12 @@ describe("unified audit queries", () => {
       const firstPage = queryAuditEvents(test.database, query({ deduplicate_http: "true", limit: "1" }), now);
       assert.throws(() => query({ limit: "1", cursor: firstPage.page.next_cursor! }), ListQueryError);
       assert.throws(() => query({ deduplicate_http: "maybe" }), ListQueryError);
+      // The matching core event is on page one. Its HTTP activity must stay hidden on page two.
+      const secondPage = queryAuditEvents(test.database, query({
+        deduplicate_http: "true", limit: "1", cursor: firstPage.page.next_cursor!,
+      }), now);
+      assert.deepEqual(firstPage.data.map(row => row.event_id), [loginCore.eventId]);
+      assert.deepEqual(secondPage.data.map(row => row.event_id), [readHttp.eventId]);
 
       // CSV export includes linked HTTP columns for core rows and respects deduplicate_http.
       const exported = exportAuditEvents(test.database, { created_from: "2026-11-01", created_to: "2026-11-01", deduplicate_http: true }, now);

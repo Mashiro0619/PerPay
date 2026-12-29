@@ -48,6 +48,25 @@ describe("audit query bounds and metadata catalog", () => {
     } finally { test.close(); }
   });
 
+  it("looks up linked HTTP events by ID even under actor and outcome filters", () => {
+    const test = auditQueryFixture();
+    try {
+      const core = test.core();
+      test.activity({ actorType: "ADMIN", outcome: "SUCCESS", coreEventIds: [core.eventId, core.eventId] });
+      for (const filters of ["actor_type=ADMIN", "outcome=SUCCESS", "actor_type=ADMIN&outcome=SUCCESS"]) {
+        const observed = observe(test.connection);
+        const query = readAuditPageQuery(new URLSearchParams(filters + "&deduplicate_http=true"));
+        const page = queryAuditEvents(observed.database, query, now);
+        assert.deepEqual(page.data.map(row => row.event_id), [core.eventId]);
+        const select = observed.reads.find(read => read.sql.includes("json_each"))!;
+        assert.ok(select);
+        const plan = test.connection.prepare("EXPLAIN QUERY PLAN " + select.sql).all(...select.values);
+        assert.ok(plan.some(row => /SEARCH e .*event_id=\?/.test(String(row.detail))), filters);
+        assert.ok(!plan.some(row => /MATERIALIZE core_rows/.test(String(row.detail))), filters);
+      }
+    } finally { test.close(); }
+  });
+
   it("only reads new sequences after initialization, keeping delayed history and current website names", () => {
     const test = auditQueryFixture();
     try {

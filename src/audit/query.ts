@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { z } from "zod";
+import { lastStatement, statementFor } from "../database/statement.ts";
 import type { AppDatabase } from "../database/database.ts";
 import { normalizeIpAddress } from "../infrastructure/network/ip-policy.ts";
 import { csvCell } from "../http/order-csv.ts";
@@ -62,8 +63,10 @@ export class AuditQueryError extends Error {
   }
 }
 function unavailable(): AuditQueryError { return new AuditQueryError(503, "audit_query_unavailable", "审计记录暂时无法读取，请稍后重试"); }
+const auditTables = statementFor(`SELECT count(*) AS count FROM sqlite_schema
+  WHERE type = 'table' AND name IN ('audit_events', 'audit_event_context', 'activity_events')`);
 function requireAuditTables(db: DatabaseSync): void {
-  const count = db.prepare("SELECT count(*) AS count FROM sqlite_schema WHERE type = 'table' AND name IN ('audit_events', 'audit_event_context', 'activity_events')").get()?.count;
+  const count = auditTables(db).get()?.count;
   if (Number(count) !== 3) throw unavailable();
 }
 function hasTable(db: DatabaseSync, name: string): boolean {
@@ -135,8 +138,11 @@ function decodeCursor(value: string, filters: AuditFilters, limit: number): Audi
   return { snapshot: { core_sequence: parts[2], activity_sequence: parts[3], captured_at: parts[4] },
     position: { occurredAt: parts[5], source: parts[6], sequence: parts[7] } };
 }
+const auditHeads = statementFor(`
+  SELECT (SELECT COALESCE(MAX(sequence), 0) FROM audit_events) AS core,
+         (SELECT COALESCE(MAX(sequence), 0) FROM activity_events) AS activity`);
 function snapshot(db: DatabaseSync, now: number): AuditSnapshot {
-  const row = db.prepare("SELECT (SELECT COALESCE(MAX(sequence), 0) FROM audit_events) AS core, (SELECT COALESCE(MAX(sequence), 0) FROM activity_events) AS activity").get()!;
+  const row = auditHeads(db).get()!;
   return { core_sequence: safeInteger(row.core), activity_sequence: safeInteger(row.activity), captured_at: safeInteger(now) };
 }
 /** Category rules are shared by filtering, list projections and historical action metadata. */
@@ -187,82 +193,80 @@ function activityProjection(includeEvidence: boolean): string {
     FROM activity_events`;
 }
 type AuditRow = Record<string, unknown>;
-function buildFilterConditions(filters: AuditFilters, prefix = ""): { conditions: string[]; parameters: SQLInputValue[] } {
+function buildFilterConditions(filters: AuditFilters): { conditions: string[]; parameters: SQLInputValue[] } {
   const conditions: string[] = [];
   const parameters: SQLInputValue[] = [];
   for (const key of ["category", "action", "outcome", "actor_type", "source_address"] as const) {
-    if (filters[key] !== undefined) { conditions.push(`${prefix}${key} = ?`); parameters.push(filters[key]!); }
+    if (filters[key] !== undefined) { conditions.push(`${key} = ?`); parameters.push(filters[key]!); }
   }
   if (filters.site_id !== undefined) {
     const parts = filters.site_id.split(",");
     const concrete = parts.filter(id => id !== AUDIT_UNASSOCIATED_SITE);
     const sites: string[] = [];
-    if (parts.includes(AUDIT_UNASSOCIATED_SITE)) sites.push(`${prefix}site_id IS NULL`);
+    if (parts.includes(AUDIT_UNASSOCIATED_SITE)) sites.push("site_id IS NULL");
     if (concrete.length) {
-      sites.push(`${prefix}site_id IN (${concrete.map(() => "?").join(", ")})`);
+      sites.push(`site_id IN (${concrete.map(() => "?").join(", ")})`);
       parameters.push(...concrete);
     }
     conditions.push(`(${sites.join(" OR ")})`);
   }
   const dates = createdDateRange(filters.created_from, filters.created_to);
-  if (dates) { conditions.push(`${prefix}occurred_at >= ? AND ${prefix}occurred_at < ?`); parameters.push(dates.start, dates.end); }
+  if (dates) { conditions.push("occurred_at >= ? AND occurred_at < ?"); parameters.push(dates.start, dates.end); }
   if (filters.q) {
     const search = "%" + filters.q.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_") + "%";
     const columns = ["event_id", "action", "actor_id", "subject_id", "request_id", "activity_id", "site_id", "site_name", "source_address", "route"];
-    conditions.push("(" + columns.map(column => `${prefix}${column} LIKE ? ESCAPE '\\'`).join(" OR ") + ")");
+    conditions.push("(" + columns.map(column => `${column} LIKE ? ESCAPE '\\'`).join(" OR ") + ")");
     parameters.push(...columns.map(() => search));
   }
   return { conditions, parameters };
 }
 
+const pageQuery = lastStatement();
+const exportQuery = lastStatement();
 function selectRows(db: DatabaseSync, filters: AuditFilters, boundary: AuditSnapshot, position: Position | null, limit: number, evidence: boolean, now: number): AuditRow[] {
   const { conditions, parameters } = buildFilterConditions(filters);
-  const activityCutoff = Math.max(0, Math.max(now, boundary.captured_at) - ACTIVITY_RETENTION_MILLISECONDS);
+  // Snapshot filters also decide whether an HTTP activity has a visible core
+  // counterpart. Page boundaries must not hide one of those counterparts.
+  const cutoff = Math.max(0, Math.max(now, boundary.captured_at) - ACTIVITY_RETENTION_MILLISECONDS);
   const sources = filters.source ? [filters.source] : AUDIT_SOURCES;
   const bindings: SQLInputValue[] = [];
-  const selections = sources.map(source => {
-    const local = [...conditions, "sequence <= ?"];
-    const projectionValues: SQLInputValue[] = source === "core" ? [activityCutoff, boundary.activity_sequence] : [];
-    const values: SQLInputValue[] = [...parameters, boundary[source === "core" ? "core_sequence" : "activity_sequence"]];
-    // A caller-controlled cursor must never extend the activity retention window.
-    if (source === "activity") {
-      local.push("occurred_at >= ?");
-      values.push(activityCutoff);
-      const deduplicateEligible =
-        filters.deduplicate_http === true &&
-        filters.source === undefined &&
-        filters.category !== "requests" &&
-        filters.category !== "background" &&
-        filters.action !== "http.request";
-      if (deduplicateEligible) {
-        // Suppress an http.request activity row ONLY when at least one of its
-        // linked core events actually matches the active snapshot and filters,
-        // so rows searchable by ID/route/time/outcome or non-http.request rows never vanish.
-        const coreFilter = buildFilterConditions(filters, "ce.");
-        const ceConditions = ["ce.event_id IN (SELECT value FROM json_each(rows.core_event_ids_json))", "ce.sequence <= ?", ...coreFilter.conditions];
-        local.push(
-          `NOT (rows.source_type = 'HTTP' AND rows.action = 'http.request' AND rows.core_event_ids_json != '[]' AND EXISTS (SELECT 1 FROM (${coreProjection(false, true)}) AS ce WHERE ${ceConditions.join(" AND ")}))`,
-        );
-        values.push(activityCutoff, boundary.activity_sequence, boundary.core_sequence, ...coreFilter.parameters);
+  const matches = sources.map(source => {
+    const core = source === "core";
+    const projection = core ? coreProjection(evidence, true) : activityProjection(evidence);
+    const where = ["sequence <= ?", ...conditions];
+    if (core) bindings.push(cutoff, boundary.activity_sequence);
+    bindings.push(core ? boundary.core_sequence : boundary.activity_sequence, ...parameters);
+    if (!core) {
+      where.push("occurred_at >= ?");
+      bindings.push(cutoff);
+      if (filters.deduplicate_http && !filters.source && filters.category !== "requests" &&
+          filters.category !== "background" && filters.action !== "http.request") {
+        // Drive the lookup from the linked IDs even when actor or outcome has its own index.
+        where.push(`NOT (rows.source_type = 'HTTP' AND rows.action = 'http.request' AND rows.core_event_ids_json != '[]'
+          AND EXISTS (SELECT 1 FROM json_each(rows.core_event_ids_json) AS link
+            CROSS JOIN core_rows AS ce WHERE ce.event_id = link.value))`);
       }
     }
-    if (position) {
-      if (source === position.source) {
-        local.push("(occurred_at, sequence) < (?, ?)");
-        values.push(position.occurredAt, position.sequence);
-      } else {
-        local.push(source < position.source ? "occurred_at <= ?" : "occurred_at < ?");
-        values.push(position.occurredAt);
-      }
-    }
-    bindings.push(...projectionValues, ...values, limit);
-    return `${source}_rows AS (SELECT * FROM (${source === "core" ? coreProjection(evidence, true) : activityProjection(evidence)}) AS rows
-      WHERE ${local.join(" AND ")} ORDER BY occurred_at DESC, sequence DESC LIMIT ?)`;
+    return `${source}_rows AS NOT MATERIALIZED (SELECT * FROM (${projection}) AS rows WHERE ${where.join(" AND ")})`;
   });
-  // Each source uses its own time index and contributes at most one page. The
-  // outer ordering only merges these bounded candidates, in one SQLite snapshot.
-  return db.prepare(`WITH ${selections.join(", ")}
-    ${sources.map(source => `SELECT * FROM ${source}_rows`).join(" UNION ALL ")}
+
+  const pages = sources.map(source => {
+    let seek = "";
+    if (position) {
+      bindings.push(position.occurredAt);
+      if (source === position.source) {
+        seek = "WHERE (occurred_at, sequence) < (?, ?)";
+        bindings.push(position.sequence);
+      } else {
+        seek = source < position.source ? "WHERE occurred_at <= ?" : "WHERE occurred_at < ?";
+      }
+    }
+    bindings.push(limit);
+    return `SELECT * FROM (SELECT * FROM ${source}_rows ${seek} ORDER BY occurred_at DESC, sequence DESC LIMIT ?)`;
+  });
+  const statement = evidence ? exportQuery : pageQuery;
+  return statement(db, `WITH ${matches.join(", ")}
+    ${pages.join(" UNION ALL ")}
     ORDER BY occurred_at DESC, source DESC, sequence DESC LIMIT ?`).all(...bindings, limit) as AuditRow[];
 }
 function item(row: AuditRow): AuditEventItem {
@@ -365,14 +369,26 @@ function relatedProjection(row: AuditRow): AuditRelatedEvent {
   return { source: row.source as AuditSource, event_id: String(row.event_id), action: String(row.action),
     occurred_at: iso(row.occurred_at), outcome: row.outcome as AuditOutcome };
 }
+const coreDetail = statementFor(`${coreProjection(true, false)} WHERE e.event_id = ?`);
+const activityDetail = statementFor(`${activityProjection(true)} WHERE event_id = ? AND occurred_at >= ?`);
+const relatedEvents = statementFor(`
+  SELECT 'core' AS source, e.event_id, ${CORE_ACTION} AS action, e.occurred_at, e.outcome
+    FROM audit_events e WHERE e.event_id IN (
+      SELECT event_id FROM audit_event_context WHERE activity_id = ?
+      UNION ALL SELECT value FROM json_each(?))
+  UNION ALL
+  SELECT 'activity', event_id, action, occurred_at, outcome FROM activity_events
+   WHERE activity_id = ? AND occurred_at >= ?`);
+
 export function queryAuditEvent(database: ReadDatabase, source: string, eventId: string, now = Date.now()): AuditEventDetail {
   const missing = () => new AuditQueryError(404, "audit_event_not_found", "审计记录不存在，或活动记录已按保留期限清理");
   if (!AUDIT_SOURCES.includes(source as AuditSource) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(eventId)) throw missing();
   return database.read(db => {
     requireAuditTables(db);
     const activityCutoff = Math.max(0, now - ACTIVITY_RETENTION_MILLISECONDS);
-    const row = db.prepare(`${source === "core" ? coreProjection(true, false) : activityProjection(true)} WHERE ${source === "core" ? "e." : ""}event_id = ?${source === "activity" ? " AND occurred_at >= ?" : ""}`)
-      .get(...(source === "core" ? [activityCutoff, eventId] : [eventId, activityCutoff])) as AuditRow | undefined;
+    const row = (source === "core"
+      ? coreDetail(db).get(activityCutoff, eventId)
+      : activityDetail(db).get(eventId, activityCutoff)) as AuditRow | undefined;
     if (!row) throw missing();
     const activityId = textOrNull(row.activity_id);
     // An activity can link to the same core event by activity ID and by explicit ID.
@@ -385,14 +401,9 @@ export function queryAuditEvent(database: ReadDatabase, source: string, eventId:
       const unique = new Set(ids);
       explicit = unique.size === ids.length ? String(row.core_event_ids_json) : JSON.stringify([...unique]);
     }
-    const links = !activityId && source === "core" ? [] : db.prepare(`
-      SELECT 'core' AS source, e.event_id, ${CORE_ACTION} AS action, e.occurred_at, e.outcome
-        FROM audit_events e WHERE e.event_id IN (
-          SELECT event_id FROM audit_event_context WHERE activity_id = ?
-          UNION ALL SELECT value FROM json_each(?))
-      UNION ALL
-      SELECT 'activity', event_id, action, occurred_at, outcome FROM activity_events
-       WHERE activity_id = ? AND occurred_at >= ?`).all(activityId || null, explicit, activityId || null, activityCutoff);
+    const links = !activityId && source === "core"
+      ? []
+      : relatedEvents(db).all(activityId || null, explicit, activityId || null, activityCutoff);
     const related = links.filter(entry => entry.source !== source || entry.event_id !== eventId).map(relatedProjection);
     related.sort((left, right) => right.occurred_at.localeCompare(left.occurred_at) || right.source.localeCompare(left.source) || right.event_id.localeCompare(left.event_id));
     return { ...item(row), details: safeDetails(row.details_json), changes: changes(row.context_json),

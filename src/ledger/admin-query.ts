@@ -1,6 +1,7 @@
-import type { DatabaseSync, StatementSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
+import { lastStatement } from "../database/statement.ts";
 import { ALIPAY_ACCOUNT_GENERATION_PREFIX } from "../alipay-accounts/model.ts";
 import { paymentGroupSql, siblingProviderAccountKeysSql } from "../reconciliation/payment-identity.ts";
 import { listCreatedDates, listKeyset, listSearch } from "../database/list-query.ts";
@@ -206,19 +207,6 @@ export function validLedgerPosition(query: AdminLedgerQuery, value: unknown, key
   return (value === null ? nullable : typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
     && typeof key === "string" && key.length > 0 && key.length <= (groupsByAccount(query) ? 2048 : 256)
     && !key.includes("\0") && key.isWellFormed();
-}
-
-// Rebuild the SQL from current filters and identity links on every call. Retain
-// only the last compiled page and detail on each connection, never their rows.
-function lastStatement() {
-  const previous = new WeakMap<DatabaseSync, StatementSync>();
-  return (db: DatabaseSync, sql: string) => {
-    const cached = previous.get(db);
-    if (cached?.sourceSQL === sql) return cached;
-    const statement = db.prepare(sql);
-    previous.set(db, statement);
-    return statement;
-  };
 }
 
 const pageStatement = lastStatement();

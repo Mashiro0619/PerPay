@@ -14,6 +14,18 @@ export function statementFor(sql: string) {
   };
 }
 
+/** For changing filters, keep only the last statement per connection. Never cache rows or bindings. */
+export function lastStatement() {
+  const previous = new WeakMap<DatabaseSync, StatementSync>();
+  return (db: DatabaseSync, sql: string) => {
+    const cached = previous.get(db);
+    if (cached?.sourceSQL === sql) return cached;
+    const statement = db.prepare(sql);
+    previous.set(db, statement);
+    return statement;
+  };
+}
+
 /** Map the current row on every lookup, including repeat reads in a write transaction. */
 export function readByKey<Row, Value>(sql: string, map: (row: Row) => Value) {
   const statement = statementFor(sql);

@@ -1,6 +1,6 @@
-import type { DatabaseSync, StatementSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
-import { statementFor } from "../database/statement.ts";
+import { lastStatement, statementFor } from "../database/statement.ts";
 
 interface OrderIdentity<Cents> {
   order_id: string;
@@ -26,7 +26,7 @@ interface IdentityRow extends OrderIdentity<number | bigint> {
 const reportTables = statementFor(
   "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('sites', 'alipay_accounts') LIMIT 2",
 );
-const identityQuery = new WeakMap<DatabaseSync, StatementSync>();
+const identityQuery = lastStatement();
 
 // Scope the page first. A site configuration can contain a large embedded logo,
 // so decode it once per participating site within the same SQLite snapshot.
@@ -72,12 +72,7 @@ export function adminOrderIdentities(
   if (!ids.length) return new Map();
   return database.read((db) => {
     const { sql } = orderReport(db, "orders.order_id IN (SELECT value FROM json_each(?))");
-    let statement = identityQuery.get(db);
-    if (statement?.sourceSQL !== sql) {
-      statement = db.prepare(sql);
-      identityQuery.set(db, statement);
-    }
-    const rows = statement.all(JSON.stringify(ids)) as unknown as IdentityRow[];
+    const rows = identityQuery(db, sql).all(JSON.stringify(ids)) as unknown as IdentityRow[];
     const summaries = new Map<string, OrderIdentitySummary>();
     for (const order of rows) {
       summaries.set(order.order_id, {
