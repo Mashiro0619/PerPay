@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { DetailLink } from "@/components/detail-navigation";
 import {
@@ -13,7 +13,7 @@ import {
   ShieldCheckIcon,
 } from "lucide-react";
 import { cn } from "cn";
-import { api, result } from "@/api/client";
+import { api, result, type FinancialException, type LedgerConflictDetail } from "@/api/client";
 import { MAX_RECEIVED_AMOUNT_CENTS } from "../../../../src/shared/order-amount";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyText } from "@/components/copy-text";
@@ -207,47 +207,147 @@ function CompactIdCopy({ value, label }: { value: string; label: string }) {
   );
 }
 
-function ReminderButton({
-  ignored,
-  pending,
-  onClick,
-}: {
-  ignored: boolean;
-  pending: boolean;
-  onClick: () => void;
+interface IssueDisplay {
+  mode?: "page" | "sheet";
+  hideSheetHeading?: boolean;
+  hideReminderAction?: boolean;
+  backTo?: string;
+  backLabel?: string;
+}
+
+function RecordLink({ to, record, children }: {
+  to: string;
+  record: "订单" | "流水";
+  children?: string;
 }) {
-  const Icon = pending ? Spinner : ignored ? EyeIcon : EyeOffIcon;
   return (
-    <Button variant="outline" size="sm" disabled={pending} onClick={onClick}>
-      <Icon data-icon="inline-start" aria-hidden="true" />
-      {ignored ? "恢复提醒" : "忽略提醒"}
+    <Button
+      variant={children ? "outline" : "ghost"}
+      size={children ? "sm" : "xs"}
+      className={children ? undefined : "-mr-2 text-muted-foreground hover:text-foreground"}
+      render={<DetailLink returnLabel={`返回${record}`} to={to} />}
+      nativeButton={false}
+    >
+      {children ?? "打开"}
+      <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
     </Button>
   );
 }
 
-export function ExceptionDetailView({
-  exceptionId,
-  siteId = null,
-  mode = "page",
-  hideSheetHeading = false,
-  hideReminderAction = false,
-  backTo,
-  backLabel = "返回",
+function IssueHeader({
+  display, detail, siteId, reminder, primary, reversed, resourceId,
 }: {
-  exceptionId: string;
-  siteId?: string | null;
-  mode?: "sheet" | "page";
-  /** Omit duplicate title when wrapped inside DetailSheet that already shows the heading. */
-  hideSheetHeading?: boolean;
-  /** Suppress duplicate ignore/restore button when parent triage frame already owns it. */
-  hideReminderAction?: boolean;
-  backTo?: string;
-  backLabel?: string;
+  display: IssueDisplay;
+  detail: FinancialException | LedgerConflictDetail;
+  siteId: string | null;
+  reminder: ReturnType<typeof useReminderAction>;
+  primary: ReactNode;
+  reversed?: boolean;
+  resourceId: string;
 }) {
   const { demoReadOnly } = useAuth();
+  const { mode = "page", hideSheetHeading, hideReminderAction, backTo, backLabel } = display;
+  const page = mode === "page";
+  const issue = "conflict" in detail ? detail.conflict : detail;
+  const ex = "exception_type" in issue ? issue : null;
+  const conflict = "conflict_type" in issue ? issue : null;
+  const title = "exception_type" in issue
+    ? EXCEPTION_TYPE_LABEL[issue.exception_type] ?? issue.exception_type
+    : CONFLICT_TYPE_LABEL[issue.conflict_type] ?? issue.conflict_type;
+  const status: LabelSpec = conflict
+    ? conflict.conflict_type === "RAW_PAGE_VARIANT" && conflict.status === "OPEN"
+      ? { label: "等待补查", tone: "neutral" }
+      : CONFLICT_STATUS_META[conflict.status] ?? { label: conflict.status, tone: "muted" }
+    : issue.status === "OPEN" ? { label: "待处理", tone: "warning" } : { label: "已解决", tone: "success" };
+  const [busyId, changeReminder] = reminder;
+  const canToggle = !hideReminderAction && issue.status === "OPEN" && !demoReadOnly &&
+    (issue.reminder_ignored || (ex?.exception_type !== "UNMATCHED_DEBIT" && ex?.exception_type !== "UNLINKED_REFUND"));
+  const Icon = busyId !== null ? Spinner : issue.reminder_ignored ? EyeIcon : EyeOffIcon;
+  const ledgerId = "conflict" in detail ? detail.existing_ledger_entry?.ledger_entry_id : detail.ledger_entry_id;
+
+  return (
+    <div className="flex flex-col gap-3 border-b border-border/75 pb-4">
+      {page && backTo && <MobileBackLink to={backTo} label={backLabel ?? (ex ? "返回" : "返回待处理")} />}
+      {page && <p className="text-xs text-muted-foreground">{ex ? "账务异常" : "账本冲突"}</p>}
+      <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {page ? (
+            <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.025em] text-foreground md:text-2xl">
+              {title}
+            </h1>
+          ) : !hideSheetHeading ? (
+            <h2 className="text-lg font-semibold tracking-tight text-foreground">{title}</h2>
+          ) : null}
+          <StatusPill spec={status} size={page ? "sm" : "xs"} />
+          {issue.reminder_ignored && <Badge variant="secondary">已忽略提醒</Badge>}
+        </div>
+        <p className="text-xs text-muted-foreground tabular-nums">
+          {conflict?.external_event_id && (
+            <>
+              流水号{" "}
+              <span className="font-mono break-all" title={conflict.external_event_id}>
+                {conflict.external_event_id}
+              </span>{" "}
+              ·{" "}
+            </>
+          )}
+          发现于 {preciseDateTime(issue.created_at)}
+          {ex?.resolved_at ? ` · 解决于 ${preciseDateTime(ex.resolved_at)}` : ""}
+        </p>
+      </div>
+      {reversed && <p className="text-sm text-warning-foreground">{EXCEPTION_REASON_LABEL.settlement_reversed}</p>}
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        {primary}
+        {canToggle && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busyId !== null}
+            onClick={() => void changeReminder(resourceId, issue.reminder_ignored)}
+          >
+            <Icon data-icon="inline-start" aria-hidden="true" />
+            {issue.reminder_ignored ? "恢复提醒" : "忽略提醒"}
+          </Button>
+        )}
+        {ex?.order_id && (
+          <RecordLink record="订单" to={scopedPath(`/orders/${encodeURIComponent(ex.order_id)}`, siteId)}>
+            查看订单
+          </RecordLink>
+        )}
+        {ledgerId && (
+          <RecordLink record="流水" to={ledgerPath(siteId, ledgerId, ex?.order_id)}>
+            {ex ? "查看流水" : "已有流水"}
+          </RecordLink>
+        )}
+        <RawJsonAction
+          key={resourceId}
+          title={ex ? "异常原始数据" : "冲突原始数据"}
+          value={detail}
+          extraItems={ex?.candidate_id ? (
+            <DropdownMenuItem
+              render={
+                <DetailLink
+                  returnLabel="返回候选记录"
+                  to={scopedPath(`/reconciliation/candidates/${encodeURIComponent(ex.candidate_id)}`, siteId)}
+                />
+              }
+            >
+              查看候选记录
+            </DropdownMenuItem>
+          ) : undefined}
+        />
+      </div>
+    </div>
+  );
+}
+
+export function ExceptionDetailView({
+  exceptionId, siteId = null, ...display
+}: IssueDisplay & { exceptionId: string; siteId?: string | null }) {
+  const { mode = "page", backTo, backLabel = "返回" } = display;
+  const { demoReadOnly } = useAuth();
   const [manualExceptionId, setManualExceptionId] = useState<string | null>(null);
-  const [reminderBusyId, changeReminder] = useReminderAction(siteId, "FINANCIAL_EXCEPTION", exceptionId);
-  const toggling = reminderBusyId !== null;
+  const reminder = useReminderAction(siteId, "FINANCIAL_EXCEPTION", exceptionId);
 
   const query = useQuery({
     queryKey: ["exception-detail", siteId, exceptionId],
@@ -384,105 +484,20 @@ export function ExceptionDetailView({
 
   return (
     <div className="@container flex flex-col gap-5">
-      <div className="flex flex-col gap-3 border-b border-border/75 pb-4">
-        {mode === "page" && backTo && <MobileBackLink to={backTo} label={backLabel} />}
-        {mode === "page" && <p className="text-xs text-muted-foreground">账务异常</p>}
-        <div className="flex flex-col gap-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            {mode === "page" ? (
-              <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.025em] text-foreground md:text-2xl">
-                {EXCEPTION_TYPE_LABEL[ex.exception_type] ?? ex.exception_type}
-              </h1>
-            ) : !hideSheetHeading ? (
-              <h2 className="text-lg font-semibold tracking-tight text-foreground">
-                {EXCEPTION_TYPE_LABEL[ex.exception_type] ?? ex.exception_type}
-              </h2>
-            ) : null}
-            <StatusPill
-              label={ex.status === "OPEN" ? "待处理" : "已解决"}
-              tone={ex.status === "OPEN" ? "warning" : "success"}
-              size={mode === "sheet" ? "xs" : "sm"}
-            />
-            {ex.reminder_ignored && <Badge variant="secondary">已忽略提醒</Badge>}
-          </div>
-          <p className="text-xs text-muted-foreground tabular-nums">
-            发现于 {preciseDateTime(ex.created_at)}
-            {ex.resolved_at ? ` · 解决于 ${preciseDateTime(ex.resolved_at)}` : ""}
-          </p>
-        </div>
-        {wasReversed && !isResolved && (
-          <p className="text-sm text-warning-foreground">{EXCEPTION_REASON_LABEL.settlement_reversed}</p>
+      <IssueHeader
+        display={display}
+        detail={ex}
+        siteId={siteId}
+        resourceId={exceptionId}
+        reminder={reminder}
+        reversed={wasReversed && !isResolved}
+        primary={canManualSettle && (
+          <Button size="sm" onClick={() => setManualExceptionId(exceptionId)}>
+            <Link2Icon data-icon="inline-start" aria-hidden="true" />
+            {isDuplicatePayment ? "关联至其他订单" : wasReversed ? "重新核对收款" : "人工确认收款"}
+          </Button>
         )}
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          {canManualSettle && (
-            <Button size="sm" onClick={() => setManualExceptionId(exceptionId)}>
-              <Link2Icon data-icon="inline-start" aria-hidden="true" />
-              {isDuplicatePayment ? "关联至其他订单" : wasReversed ? "重新核对收款" : "人工确认收款"}
-            </Button>
-          )}
-          {!hideReminderAction &&
-            ex.status === "OPEN" &&
-            !demoReadOnly &&
-            (ex.reminder_ignored ||
-              (ex.exception_type !== "UNMATCHED_DEBIT" &&
-                ex.exception_type !== "UNLINKED_REFUND")) && (
-              <ReminderButton
-                pending={toggling}
-                ignored={ex.reminder_ignored}
-                onClick={() => void changeReminder(exceptionId, ex.reminder_ignored)}
-              />
-            )}
-          {ex.order_id && (
-            <Button
-              variant="outline"
-              size="sm"
-              render={<DetailLink returnLabel="返回订单" to={scopedPath(`/orders/${encodeURIComponent(ex.order_id)}`, siteId)} />}
-              nativeButton={false}
-            >
-              查看订单
-              <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
-            </Button>
-          )}
-          {ex.ledger_entry_id && (
-            <Button
-              variant="outline"
-              size="sm"
-              render={
-                <DetailLink
-                  returnLabel="返回流水"
-                  to={ledgerPath(siteId, ex.ledger_entry_id, ex.order_id)}
-                />
-              }
-              nativeButton={false}
-            >
-              查看流水
-              <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
-            </Button>
-          )}
-          <RawJsonAction
-            key={exceptionId}
-            title="异常原始数据"
-            value={ex}
-            extraItems={
-              ex.candidate_id ? (
-                <DropdownMenuItem
-                  render={
-                    <DetailLink
-                      returnLabel="返回候选记录"
-                      to={scopedPath(
-                        `/reconciliation/candidates/${encodeURIComponent(ex.candidate_id)}`,
-                        siteId,
-                      )}
-                    />
-                  }
-                >
-                  查看候选记录
-                </DropdownMenuItem>
-              ) : undefined
-            }
-          />
-        </div>
-      </div>
+      />
 
       {isResolved && (
         <SectionBlock title="处理结果">
@@ -741,23 +756,8 @@ export function ExceptionDetailView({
   );
 }
 
-export function ConflictDetailView({
-  conflictId,
-  mode = "page",
-  hideSheetHeading = false,
-  hideReminderAction = false,
-  backTo,
-  backLabel = "返回待处理",
-}: {
-  conflictId: string;
-  mode?: "page" | "sheet";
-  /** Omit duplicate title when wrapped inside DetailSheet that already shows the heading. */
-  hideSheetHeading?: boolean;
-  /** Suppress duplicate ignore/restore button when parent triage frame already owns it. */
-  hideReminderAction?: boolean;
-  backTo?: string;
-  backLabel?: string;
-}) {
+export function ConflictDetailView({ conflictId, ...display }: IssueDisplay & { conflictId: string }) {
+  const { mode = "page", backTo, backLabel = "返回待处理" } = display;
   const { demoReadOnly } = useAuth();
   const getOpKey = useOperationKey();
   const [resolveAction, setResolveAction] = useState<
@@ -767,8 +767,7 @@ export function ConflictDetailView({
   if (resolveAction) lastResolveActionRef.current = resolveAction;
   const dialogResolveAction = resolveAction ?? lastResolveActionRef.current;
   const [resolving, resolve] = useDetailActions("resolve-conflict", conflictId);
-  const [reminderBusyId, changeReminder] = useReminderAction(null, "LEDGER_CONFLICT", conflictId);
-  const toggling = reminderBusyId !== null;
+  const reminder = useReminderAction(null, "LEDGER_CONFLICT", conflictId);
 
   const query = useQuery({
     queryKey: ["conflict-detail", conflictId],
@@ -793,13 +792,6 @@ export function ConflictDetailView({
   // - MISSING_EXTERNAL_ID / INVALID_* -> ONLY ACKNOWLEDGE_ISOLATED
   const isDuplicate = conflict.conflict_type === "DUPLICATE_EXTERNAL_ID";
   const isRawVariant = conflict.conflict_type === "RAW_PAGE_VARIANT";
-  const isWaitingRescan = isRawVariant && conflict.status === "OPEN";
-  const statusMeta: LabelSpec = isWaitingRescan
-    ? { label: "等待补查", tone: "neutral" }
-    : (CONFLICT_STATUS_META[conflict.status] ?? {
-        label: conflict.status,
-        tone: "muted",
-      });
   const canKeepExisting = conflict.status === "OPEN" && isDuplicate && Boolean(existing) &&
     !conflict.details.both_recorded;
   const canAckIsolated = conflict.status === "OPEN" && !isRawVariant && !isDuplicate;
@@ -1072,70 +1064,24 @@ export function ConflictDetailView({
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-col gap-3 border-b border-border/75 pb-4">
-        {mode === "page" && backTo && <MobileBackLink to={backTo} label={backLabel} />}
-        {mode === "page" && <p className="text-xs text-muted-foreground">账本冲突</p>}
-        <div className="flex flex-col gap-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            {mode === "page" ? (
-              <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.025em] text-foreground md:text-2xl">
-                {CONFLICT_TYPE_LABEL[conflict.conflict_type] ?? conflict.conflict_type}
-              </h1>
-            ) : !hideSheetHeading ? (
-              <h2 className="text-lg font-semibold tracking-tight text-foreground">
-                {CONFLICT_TYPE_LABEL[conflict.conflict_type] ?? conflict.conflict_type}
-              </h2>
-            ) : null}
-            <StatusPill spec={statusMeta} size={mode === "sheet" ? "xs" : "sm"} />
-            {conflict.reminder_ignored && <Badge variant="secondary">已忽略提醒</Badge>}
-          </div>
-          <p className="text-xs text-muted-foreground tabular-nums">
-            {conflict.external_event_id && (
-              <>
-                流水号{" "}
-                <span className="font-mono break-all" title={conflict.external_event_id}>
-                  {conflict.external_event_id}
-                </span>{" "}
-                ·{" "}
-              </>
-            )}
-            发现于 {preciseDateTime(conflict.created_at)}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          {canKeepExisting && !demoReadOnly && (
-            <Button size="sm" onClick={() => setResolveAction("KEEP_EXISTING")}>
-              <ShieldCheckIcon data-icon="inline-start" aria-hidden="true" />
-              保留原流水
-            </Button>
-          )}
-          {canAckIsolated && !demoReadOnly && (
-            <Button size="sm" onClick={() => setResolveAction("ACKNOWLEDGE_ISOLATED")}>
-              <CheckIcon data-icon="inline-start" aria-hidden="true" />
-              确认隔离
-            </Button>
-          )}
-          {!hideReminderAction && conflict.status === "OPEN" && !demoReadOnly && (
-            <ReminderButton
-              pending={toggling}
-              ignored={conflict.reminder_ignored}
-              onClick={() => void changeReminder(conflictId, conflict.reminder_ignored)}
-            />
-          )}
-          {existing && (
-            <Button
-              variant="outline"
-              size="sm"
-              render={<DetailLink returnLabel="返回流水" to={`/ledger/${encodeURIComponent(existing.ledger_entry_id)}`} />}
-              nativeButton={false}
-            >
-              已有流水
-              <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
-            </Button>
-          )}
-          <RawJsonAction key={conflictId} title="冲突原始数据" value={detail} />
-        </div>
-      </div>
+      <IssueHeader
+        display={display}
+        detail={detail}
+        siteId={null}
+        resourceId={conflictId}
+        reminder={reminder}
+        primary={!demoReadOnly && (canKeepExisting ? (
+          <Button size="sm" onClick={() => setResolveAction("KEEP_EXISTING")}>
+            <ShieldCheckIcon data-icon="inline-start" aria-hidden="true" />
+            保留原流水
+          </Button>
+        ) : canAckIsolated && (
+          <Button size="sm" onClick={() => setResolveAction("ACKNOWLEDGE_ISOLATED")}>
+            <CheckIcon data-icon="inline-start" aria-hidden="true" />
+            确认隔离
+          </Button>
+        ))}
+      />
 
       {mode === "page" ? (
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_300px] xl:gap-8">
@@ -1294,18 +1240,7 @@ export function MatchDetailView({
       <div className="grid grid-cols-1 gap-5 @xl:grid-cols-2">
         <SectionBlock
           title="对应订单"
-          action={
-            <Button
-              variant="ghost"
-              size="xs"
-              className="-mr-2 text-muted-foreground hover:text-foreground"
-              render={<DetailLink returnLabel="返回订单" to={scopedPath(`/orders/${encodeURIComponent(m.order_id)}`, siteId)} />}
-              nativeButton={false}
-            >
-              打开
-              <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
-            </Button>
-          }
+          action={<RecordLink record="订单" to={scopedPath(`/orders/${encodeURIComponent(m.order_id)}`, siteId)} />}
         >
           <div className="rounded-lg border bg-card px-4 py-3">
             <MetaRow
@@ -1320,18 +1255,7 @@ export function MatchDetailView({
 
         <SectionBlock
           title="对应流水"
-          action={
-            <Button
-              variant="ghost"
-              size="xs"
-              className="-mr-2 text-muted-foreground hover:text-foreground"
-              render={<DetailLink returnLabel="返回流水" to={ledgerTo} />}
-              nativeButton={false}
-            >
-              打开
-              <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
-            </Button>
-          }
+          action={<RecordLink record="流水" to={ledgerTo} />}
         >
           <div className="rounded-lg border bg-card px-4 py-3">
             <MetaRow label="入账时间" value={preciseDateTime(m.ledger_entry.occurred_at)} tabular />
