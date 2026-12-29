@@ -32,12 +32,21 @@ export class MaintenanceController {
   readonly #hooks: MaintenanceHooks;
   readonly #jobs = new Map<string, StoredJob>();
   #latest: MaintenanceJob | null = null;
-  #paused = false;
   #execution = Promise.resolve();
-  #observer: { digest: Buffer; address: string; username: string; idle: number; absolute: number } | null = null;
+  #restore: {
+    phase: "preflight" | "pausing" | "paused" | "receipt";
+    job: MaintenanceJob;
+    digest: Buffer;
+    address: string;
+    username: string;
+    idle: number;
+    absolute: number;
+  } | null = null;
 
   constructor(hooks: MaintenanceHooks) { this.#hooks = hooks; }
-  get paused(): boolean { return this.#paused; }
+  get paused(): boolean {
+    return this.#restore?.phase === "pausing" || this.#restore?.phase === "paused";
+  }
   get #active() { return this.#latest?.finished_at === null ? this.#latest : null; }
   state(): MaintenanceState { return { active: this.#active, latest: this.#latest }; }
   get(id: string): MaintenanceJob {
@@ -53,7 +62,7 @@ export class MaintenanceController {
       }
       return previous.job;
     }
-    if (this.#active || this.#paused) throw new MaintenanceError(409, "maintenance_in_progress", "已有维护任务正在执行，请等待完成");
+    if (this.#active || this.paused) throw new MaintenanceError(409, "maintenance_in_progress", "已有维护任务正在执行，请等待完成");
     const job: MaintenanceJob = {
       id: request.operation_id, kind: request.kind, status: "QUEUED", stage: "queued", message: "任务已提交，正在准备执行",
       started_at: Date.now(), finished_at: null, error: null, result: null,
@@ -61,14 +70,12 @@ export class MaintenanceController {
     this.#jobs.set(job.id, { request, job });
     while (this.#jobs.size > 20) this.#jobs.delete(this.#jobs.keys().next().value!);
     this.#latest = job;
-    if (request.kind === "RESTORE") {
-      // Keep serving traffic while the selected snapshot is checked online.
-      this.#paused = !this.#hooks.preflight;
-      this.#observer = {
-        digest: digest(observer.session.token), address: observer.address, username: observer.session.session.username,
-        idle: observer.session.session.idleExpiresAt, absolute: observer.session.session.absoluteExpiresAt,
-      };
-    }
+    // A new operation always retires the previous observer, including its post-restore receipt.
+    this.#restore = request.kind === "RESTORE" ? {
+      job, phase: this.#hooks.preflight ? "preflight" : "pausing",
+      digest: digest(observer.session.token), address: observer.address, username: observer.session.session.username,
+      idle: observer.session.session.idleExpiresAt, absolute: observer.session.session.absoluteExpiresAt,
+    } : null;
     this.#execution = setImmediate().then(() => this.#execute(request, job));
     return job;
   }
@@ -95,7 +102,7 @@ export class MaintenanceController {
   }
 
   #authorizedObserver(request: Request, address: string, secureCookies: boolean, now = Date.now()) {
-    const observer = this.#observer;
+    const observer = this.#restore;
     if (!observer) return null;
     const prefix = secureCookies ? "__Host-perpay_session=" : "perpay_session=";
     for (const entry of request.headers.get("cookie")?.split(";") ?? []) {
@@ -116,7 +123,7 @@ export class MaintenanceController {
     frontend: AdminFrontend | null,
     cspNonce?: string,
   ): Response | null {
-    if (!this.#paused) return null;
+    if (!this.paused) return null;
     const path = new URL(request.url).pathname;
     const fetchRejection = rejectCrossSiteAdminFetch(request, path);
     if (fetchRejection) return fetchRejection;
@@ -159,11 +166,11 @@ export class MaintenanceController {
     resolveAddress: () => string,
     secureCookies: boolean,
   ): Response | null {
-    const latest = this.#latest;
-    if (!this.#observer || this.#paused || latest?.result?.requires_login !== true) return null;
+    if (this.#restore?.phase !== "receipt") return null;
+    const latest = this.#restore.job;
     const now = Date.now();
     if (latest.finished_at !== null && now > latest.finished_at + RECEIPT_TTL_MILLISECONDS) {
-      this.#observer = null;
+      this.#restore = null;
       return null;
     }
     if (request.method !== "GET") return null;
@@ -176,45 +183,54 @@ export class MaintenanceController {
   }
 
   async #execute(request: MaintenanceRequest, job: MaintenanceJob): Promise<void> {
-    let stopped = false;
+    const restore = this.#restore;
+    let acceptingProgress = true;
     let failure: Error | null = null;
     job.status = "RUNNING";
     const progress = (stage: string, message: string) => { job.stage = stage; job.message = message; };
     try {
-      if (request.kind === "RESTORE") {
+      if (restore && request.kind === "RESTORE") {
         if (this.#hooks.preflight) {
           progress("preflight", "正在在线核对备份、实例和部署密钥，收款服务仍在运行");
           await this.#hooks.preflight(request);
         }
-        this.#paused = true;
+        restore.phase = "pausing";
         progress("pausing", "正在等待当前请求结束并暂停收款、查账和通知");
         await this.#hooks.pause();
-        stopped = true;
+        restore.phase = "paused";
       }
-      job.result = await this.#hooks.run(request, progress);
+      job.result = await this.#hooks.run(request, (stage, message) => {
+        if (acceptingProgress) progress(stage, message);
+      });
     } catch (error) {
       failure = error instanceof Error ? error : new Error("维护操作失败");
       if ("result" in failure) job.result = failure.result as MaintenanceResult | null;
+    } finally {
+      acceptingProgress = false;
     }
-    if (stopped) {
+    if (restore?.phase === "paused") {
       progress("resuming", "正在重新打开数据库并恢复服务");
-      try { await this.#hooks.resume(); this.#paused = false; }
-      catch (error) { failure = error instanceof Error ? error : new Error("维护操作失败"); }
+      try {
+        await this.#hooks.resume();
+        if (job.result?.requires_login === true) restore.phase = "receipt";
+        else this.#restore = null;
+      } catch (error) {
+        failure = error instanceof Error ? error : new Error("维护操作失败");
+      }
     }
     job.finished_at = Date.now();
-    const preflightFailed = job.stage === "preflight";
+    if (restore?.phase === "preflight") this.#restore = null;
     if (failure) {
       job.status = "FAILED";
-      job.stage = this.#paused ? "recovery_required" : "failed";
-      job.message = this.#paused ? "维护失败，服务未恢复，需人工处理"
-        : preflightFailed ? "恢复预检未通过，收款服务未暂停" : "操作未完成，服务已恢复";
-      job.error = failure.message + (this.#paused ? "；服务仍处于维护状态，请检查服务日志并重启 PerPay。" : "");
+      job.stage = this.paused ? "recovery_required" : "failed";
+      job.message = this.paused ? "维护失败，服务未恢复，需人工处理"
+        : restore?.phase === "preflight" ? "恢复预检未通过，收款服务未暂停" : "操作未完成，服务已恢复";
+      job.error = failure.message + (this.paused ? "；服务仍处于维护状态，请检查服务日志并重启 PerPay。" : "");
     } else {
       job.status = "SUCCEEDED";
       job.stage = "completed";
       job.message = "操作已完成";
     }
-    if (job.result?.requires_login !== true && !this.#paused) this.#observer = null;
     try { this.#hooks.completed?.(job); }
     catch (error) { console.error(JSON.stringify({ event: "maintenance_completion_audit_failed", message: error instanceof Error ? error.message : "unknown_error" })); }
   }

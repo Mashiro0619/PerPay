@@ -174,6 +174,48 @@ it("requires complete session invalidation and treats an empty worker rejection 
   } finally { await app.close(); }
 });
 
+it("binds worker progress and the old session receipt to the restore that issued them", async t => {
+  const { config } = storage(t);
+  const app = await startApplication(config);
+  try {
+    await app.identity.setupAdmin(password);
+    const { sessionToken } = await app.identity.login(password);
+    const session = app.identity.authenticate(sessionToken)!;
+    const observer = { session, address: "127.0.0.1" };
+    let late: () => void;
+    const controller = new MaintenanceController({
+      pause: async () => {},
+      run: async (request, progress) => {
+        if (request.kind === "RESTORE") {
+          late = () => progress("copying", "unexpected");
+          throw Object.assign(new Error("restore failed"), { result: { requires_login: true } });
+        }
+        return { requires_login: true };
+      },
+      resume: async (): Promise<void> => {
+        late();
+        assert.equal(controller.state().latest?.stage, "resuming");
+        assert.equal(controller.state().latest?.result?.requires_login, true);
+      },
+    });
+    const jobs = new Request(config.publicOrigin + "/api/admin/v1/maintenance/jobs", {
+      headers: { cookie: "perpay_session=" + sessionToken },
+    });
+    const receipt = () => controller.receiptResponse(jobs, () => observer.address, false);
+    const restore = controller.start({
+      kind: "RESTORE", operation_id: randomUUID(), name: "test", expected_sha256: "0".repeat(64),
+    }, observer);
+    await controller.settled();
+    late!();
+    assert.equal(restore.stage, "failed");
+    assert.equal(restore.error, "restore failed");
+    assert.equal(receipt()?.status, 200);
+    controller.start({ kind: "BACKUP", operation_id: randomUUID() }, observer);
+    await controller.settled();
+    assert.equal(receipt(), null);
+  } finally { await app.close(); }
+});
+
 for (const failReopen of [false, true]) {
   it(`keeps checkout online during preflight and reports ${failReopen ? "failed reopen" : "a new session after restore"}`, async t => {
     const { config, backup } = storage(t);
