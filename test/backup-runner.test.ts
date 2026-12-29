@@ -469,6 +469,17 @@ describe("local backup state and scheduling", () => {
     ]);
   });
 
+  it("releases the backup lock if setting up the cycle timeout fails", async (t) => {
+    const config = configuration();
+    const fake = fakeOperations(config);
+    const timeout = t.mock.method(AbortSignal, "timeout", () => { throw new Error("no timer"); });
+    await assert.rejects(runTrackedCycle(config, fake.operations), /no timer/);
+    timeout.mock.restore();
+    assert.equal(existsSync(backupLockPath(config)), false);
+    assert.deepEqual(fake.calls, []);
+    await runTrackedCycle(config, fake.operations);
+  });
+
   it("tracks one verified cycle and reports healthy persisted state", async () => {
     const config = configuration();
     seedActiveSource(config);

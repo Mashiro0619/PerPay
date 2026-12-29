@@ -1260,24 +1260,20 @@ async function withBackupLock<T>(
 ): Promise<T> {
   ensurePrivateDirectory(config.backupDirectory);
   const lock = acquireBackupLock(config, operation, Date.now());
-  const timeout = AbortSignal.timeout(BACKUP_CYCLE_TIMEOUT_MILLISECONDS);
-  const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
-  let result: T | undefined;
-  let primaryError: unknown;
+  let result: T;
   try {
-    result = await action(combined);
+    const timeout = AbortSignal.timeout(BACKUP_CYCLE_TIMEOUT_MILLISECONDS);
+    result = await action(signal === undefined ? timeout : AbortSignal.any([signal, timeout]));
   } catch (error) {
-    primaryError = error;
+    try {
+      lock.release();
+    } catch (releaseError) {
+      throw new AggregateError([error, releaseError], "backup operation and lock release failed");
+    }
+    throw error;
   }
-  try {
-    lock.release();
-  } catch (error) {
-    primaryError = primaryError === undefined
-      ? error
-      : new AggregateError([primaryError, error], "backup operation and lock release failed");
-  }
-  if (primaryError !== undefined) throw primaryError;
-  return result as T;
+  lock.release();
+  return result;
 }
 
 function asBackupError(stage: BackupFailureStage, error: unknown): BackupCycleError {
