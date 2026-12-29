@@ -209,9 +209,20 @@
   --motion-scale-in: 0.965;
 }
 
+/* Root rules need the .dark ancestor specificity that the dark utility omits. */
+@custom-variant dark-root {
+  .dark {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) {
+      @slot;
+    }
+  }
+}
+
 /* Fallback for browsers without light-dark() support, including no-JS checkout. */
-.dark {
-  color-scheme: dark;
+@variant dark-root {
   --background: var(--background-dark);
   --foreground: var(--foreground-dark);
   --card: var(--card-dark);
@@ -253,48 +264,8 @@
   --overlay-scrim: var(--overlay-scrim-dark);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) {
-    --background: var(--background-dark);
-    --foreground: var(--foreground-dark);
-    --card: var(--card-dark);
-    --card-foreground: var(--card-foreground-dark);
-    --popover: var(--popover-dark);
-    --popover-foreground: var(--popover-foreground-dark);
-    --primary: var(--primary-dark);
-    --primary-foreground: var(--primary-foreground-dark);
-    --secondary: var(--secondary-dark);
-    --secondary-foreground: var(--secondary-foreground-dark);
-    --muted: var(--muted-dark);
-    --muted-foreground: var(--muted-foreground-dark);
-    --accent: var(--accent-dark);
-    --accent-foreground: var(--accent-foreground-dark);
-    --destructive: var(--destructive-dark);
-    --success: var(--success-dark);
-    --success-foreground: var(--success-foreground-dark);
-    --warning: var(--warning-dark);
-    --warning-foreground: var(--warning-foreground-dark);
-    --danger: var(--danger-dark);
-    --danger-foreground: var(--danger-foreground-dark);
-    --border: var(--border-dark);
-    --input: var(--input-dark);
-    --ring: var(--ring-dark);
-    --input-ring: var(--input-ring-dark);
-    --chart-1: var(--chart-1-dark);
-    --chart-2: var(--chart-2-dark);
-    --chart-3: var(--chart-3-dark);
-    --chart-4: var(--chart-4-dark);
-    --chart-5: var(--chart-5-dark);
-    --sidebar: var(--sidebar-dark);
-    --sidebar-foreground: var(--sidebar-foreground-dark);
-    --sidebar-primary: var(--sidebar-primary-dark);
-    --sidebar-primary-foreground: var(--sidebar-primary-foreground-dark);
-    --sidebar-accent: var(--sidebar-accent-dark);
-    --sidebar-accent-foreground: var(--sidebar-accent-foreground-dark);
-    --sidebar-border: var(--sidebar-border-dark);
-    --sidebar-ring: var(--ring);
-    --overlay-scrim: var(--overlay-scrim-dark);
-  }
+.dark {
+  color-scheme: dark;
 }
 
 @supports (color: light-dark(white, black)) {

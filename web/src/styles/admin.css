@@ -479,19 +479,11 @@ html:has(#root) {
   --code-num: oklch(0.43 0.12 58);
   --code-bool: oklch(0.44 0.15 280);
 }
-.dark {
+@variant dark-root {
   --code-key: oklch(0.88 0.06 245);
   --code-str: oklch(0.82 0.12 160);
   --code-num: oklch(0.84 0.12 75);
   --code-bool: oklch(0.81 0.13 285);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) {
-    --code-key: oklch(0.88 0.06 245);
-    --code-str: oklch(0.82 0.12 160);
-    --code-num: oklch(0.84 0.12 75);
-    --code-bool: oklch(0.81 0.13 285);
-  }
 }
 .code-tok-key {
   color: var(--code-key);

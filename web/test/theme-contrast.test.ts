@@ -1,8 +1,11 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
+import { compile } from "tailwindcss";
 import { describe, expect, it } from "vitest";
-const css = readFileSync(resolve(process.cwd(), "web/src/styles/theme.css"), "utf8");
+
+const source = readFileSync(resolve(process.cwd(), "web/src/styles/theme.css"), "utf8");
+const css = (await compile(source)).build([]);
 function rawVariables(selector: string) {
   const index = css.indexOf(selector + " {");
   if (index === -1) throw new Error("Selector not found: " + selector);
@@ -120,6 +123,7 @@ describe("official Neutral theme", () => {
     );
     const darkRaw = rawVariables(".dark");
     const fallbackRaw = rawVariables(":root:not([data-theme])");
+    expect(Object.keys(darkRaw).sort()).toEqual(Object.keys(supportsVars).sort());
     for (const [name, darkValue] of Object.entries(darkRaw)) {
       expect(fallbackRaw[name]).toBe(darkValue);
       if (name === "sidebar-ring") {
