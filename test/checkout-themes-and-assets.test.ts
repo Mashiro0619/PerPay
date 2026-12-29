@@ -212,6 +212,16 @@ function createTestHttpApp(
 }
 
 describe("checkout custom color calibration & theme JSON", () => {
+  it("preserves the first passing 2% lightness step for saved themes and QR colors", () => {
+    assert.equal(deriveBrandColorPalette("#767676").light.primary, "#767676");
+    assert.equal(deriveBrandColorPalette("#777777").light.primary, "#727272");
+    const { light, dark } = deriveBrandColorPalette("#1677ff");
+    assert.equal(light.gradientEnd, "#0776b2");
+    assert.equal(dark.gradientEnd, "#0776b3");
+    assert.equal(deriveBrandColorPalette("#000000").dark.accentText, "#949494");
+    assert.equal(calibrateQrForegroundColor("#ffffff"), "#4c4c4c");
+  });
+
   it("calibrates WCAG AA contrast (>= 4.5:1) across extreme arbitrary hex colors", () => {
     const samples = [
       "#000000",

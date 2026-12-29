@@ -134,40 +134,46 @@ const surfaceLuminance = {
   "#121214": relativeLuminance("#121214"),
 };
 
-export function pickReadableForeground(backgroundHex: string): Foreground {
-  const bg = relativeLuminance(backgroundHex);
+function onSurface(color: RgbColor, surface: keyof typeof surfaceLuminance): number {
+  return contrast(luminance(color), surfaceLuminance[surface]);
+}
+
+function readableForeground(bg: number): Foreground {
   return contrast(bg, surfaceLuminance["#ffffff"]) >= contrast(bg, surfaceLuminance["#111111"])
     ? "#ffffff"
     : "#111111";
 }
 
-function adjustLightnessForContrast(baseHex: string, target: keyof typeof surfaceLuminance, minRatio = 4.5): string {
-  const background = surfaceLuminance[target];
-  let best = hexToRgb(baseHex);
-  let bestRatio = contrast(luminance(best), background);
-  if (bestRatio >= minRatio) return baseHex;
-  const { h, s, l } = rgbToHsl(best);
-  // Use the original 2% steps so a saved theme keeps its exact channel values.
-  for (let step = 1; step <= 50; step += 1) {
+export function pickReadableForeground(backgroundHex: string): Foreground {
+  return readableForeground(relativeLuminance(backgroundHex));
+}
+
+function calibrated(base: RgbColor, target: keyof typeof surfaceLuminance, minRatio = 4.5): RgbColor {
+  if (onSurface(base, target) >= minRatio) return base;
+  const { h, s, l } = rgbToHsl(base);
+  // At fixed hue and saturation each channel moves with lightness. Find the
+  // first passing 2% step, keeping the exact grid used by saved themes.
+  function sample(step: number) {
     const delta = step * 0.02;
     const next = target === "#ffffff" ? Math.max(0.04, l - delta) : Math.min(0.95, l + delta);
-    const candidate = hslToRgb({ h, s, l: next });
-    const ratio = contrast(luminance(candidate), background);
-    if (ratio > bestRatio) {
-      bestRatio = ratio;
-      best = candidate;
-    }
-    if (ratio >= minRatio) break;
+    return hslToRgb({ h, s, l: next });
   }
-  return rgbToHex(best);
+  let low = 1;
+  let high = 50;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (onSurface(sample(mid), target) >= minRatio) high = mid;
+    else low = mid + 1;
+  }
+  return sample(low);
 }
 
 function deriveGradientEnd(
-  hex: string,
+  primary: RgbColor,
   mode: "light" | "dark",
   foregroundHex: Foreground,
 ): string {
-  const hsl = rgbToHsl(hexToRgb(hex));
+  const hsl = rgbToHsl(primary);
   // Shift blue toward cyan to keep the gradient close to the Alipay brand hue.
   const hueShift = hsl.h >= 200 && hsl.h <= 232 ? -14 : 14;
   const shiftedHue = (hsl.h + hueShift + 360) % 360;
@@ -178,82 +184,67 @@ function deriveGradientEnd(
         ? Math.max(0.18, Math.min(0.68, hsl.l - 0.1))
         : Math.max(0.32, Math.min(0.8, hsl.l + 0.08));
   const shiftedSat = hsl.s < 0.08 ? hsl.s : Math.min(0.92, Math.max(0.35, hsl.s + 0.06));
-  const raw = rgbToHex(hslToRgb({ h: shiftedHue, s: shiftedSat, l: shiftedLightness }));
-  return adjustLightnessForContrast(raw, foregroundHex);
+  const raw = hslToRgb({ h: shiftedHue, s: shiftedSat, l: shiftedLightness });
+  return rgbToHex(calibrated(raw, foregroundHex));
 }
 
 /** Calibrate QR foregrounds for a contrast ratio of at least 8:1 on white. */
 export function calibrateQrForegroundColor(rawHex: string): string {
   const normalized = normalizeCheckoutHexColor(rawHex);
   if (!normalized) return "#2f2f2c";
-  const darkened = adjustLightnessForContrast(normalized, "#ffffff", 8);
-  return contrastRatio(darkened, "#ffffff") >= 8.0 ? darkened : "#2f2f2c";
+  const darkened = calibrated(hexToRgb(normalized), "#ffffff", 8);
+  return onSurface(darkened, "#ffffff") >= 8 ? rgbToHex(darkened) : "#2f2f2c";
 }
 
-export interface DerivedBrandPaletteMode {
-  readonly primary: string;
-  readonly primaryForeground: Foreground;
-  readonly primaryContrast: number;
-  readonly accentText: string;
-  readonly accentSoft: string;
-  readonly accentTint: string;
-  readonly accentBorder: string;
-  readonly gradientEnd: string;
-}
-
-export interface DerivedBrandPalette {
-  readonly source: string;
-  readonly light: DerivedBrandPaletteMode;
-  readonly dark: DerivedBrandPaletteMode;
-}
+export type DerivedBrandPaletteMode = ReturnType<typeof derivePaletteMode>;
+export type DerivedBrandPalette = ReturnType<typeof deriveBrandColorPalette>;
 
 /**
  * Derive WCAG-AA calibrated light and dark palettes from any arbitrary #rrggbb brand color.
  */
-export function deriveBrandColorPalette(rawHex: string): DerivedBrandPalette {
+export function deriveBrandColorPalette(rawHex: string) {
   const source = normalizeCheckoutHexColor(rawHex);
   if (!source) {
     throw new RangeError("brand color must be a valid #rrggbb hex string");
   }
 
-  return { source, light: derivePaletteMode(source, "light"), dark: derivePaletteMode(source, "dark") };
+  const rgb = hexToRgb(source);
+  return { source, light: derivePaletteMode(rgb, "light"), dark: derivePaletteMode(rgb, "dark") } as const;
 }
 
-function derivePaletteMode(source: string, mode: "light" | "dark"): DerivedBrandPaletteMode {
-  const dark = mode === "dark";
-  // Lift dark shades off the card first. For saturated mid-tones prefer white
-  // text, but only when darkening the button preserves its card contrast.
-  let primary = dark && contrastRatio(source, "#121214") < 2.8
-    ? adjustLightnessForContrast(source, "#121214", 3.4)
+function buttonColor(source: RgbColor, dark: boolean) {
+  // Lift dark shades off the card. Prefer white text on mid-tones only when
+  // darkening the button preserves its contrast against the card.
+  let primary = dark && onSurface(source, "#121214") < 2.8
+    ? calibrated(source, "#121214", 3.4)
     : source;
-  const accentText = dark
-    ? adjustLightnessForContrast(source, "#121214", 6)
-    : adjustLightnessForContrast(source, "#ffffff");
-  const whiteContrast = contrastRatio(primary, "#ffffff");
-  if (whiteContrast >= 3.2 && whiteContrast < 4.5) {
-    const candidate = dark ? adjustLightnessForContrast(primary, "#ffffff") : accentText;
-    if (!dark || (contrastRatio(candidate, "#ffffff") >= 4.5 && contrastRatio(candidate, "#121214") >= 2.8)) {
+  const white = onSurface(primary, "#ffffff");
+  if (white >= 3.2 && white < 4.5) {
+    const candidate = calibrated(primary, "#ffffff");
+    if (!dark || (onSurface(candidate, "#ffffff") >= 4.5 && onSurface(candidate, "#121214") >= 2.8)) {
       primary = candidate;
     }
   }
-  let foreground: Foreground = contrastRatio(primary, "#ffffff") >= 4.5 ? "#ffffff" : pickReadableForeground(primary);
-  if (contrastRatio(primary, foreground) < 4.5) {
-    primary = adjustLightnessForContrast(primary, foreground);
-    foreground = pickReadableForeground(primary);
-  }
+  const foreground = readableForeground(luminance(primary));
+  return { primary: calibrated(primary, foreground), foreground };
+}
 
-  const { r, g, b } = hexToRgb(primary);
+function derivePaletteMode(source: RgbColor, mode: "light" | "dark", secondary?: RgbColor) {
+  const dark = mode === "dark";
+  const { primary, foreground } = buttonColor(source, dark);
+  const accentText = dark ? calibrated(source, "#121214", 6) : calibrated(source, "#ffffff");
+  const { r, g, b } = primary;
   const rgba = (alpha: number) => `rgba(${r}, ${g}, ${b}, ${alpha})`;
   return {
-    primary,
+    primary: rgbToHex(primary),
     primaryForeground: foreground,
-    primaryContrast: Math.round(contrastRatio(primary, foreground) * 10) / 10,
-    accentText,
+    primaryContrast: Math.round(onSurface(primary, foreground) * 10) / 10,
+    accentText: rgbToHex(accentText),
     accentSoft: rgba(dark ? 0.18 : 0.1),
     accentTint: rgba(dark ? 0.14 : 0.07),
     accentBorder: rgba(dark ? 0.38 : 0.28),
-    gradientEnd: deriveGradientEnd(primary, mode, foreground),
-  };
+    gradientEnd: secondary ? rgbToHex(calibrated(secondary, foreground)) : deriveGradientEnd(primary, mode, foreground),
+  } as const;
 }
 
 export interface CheckoutCustomThemeStyleInput {
@@ -315,17 +306,14 @@ export function buildCheckoutCustomThemeCss(
   const blur = clampInt(input.bgBlur, 0, 24);
   const overlay = clampInt(input.bgOverlay, 0, 80);
 
-  const palette = brandHex ? deriveBrandColorPalette(brandHex) : null;
-  const secondary = !palette && secondaryHex ? deriveBrandColorPalette(secondaryHex) : null;
+  const brand = brandHex ? hexToRgb(brandHex) : null;
+  const secondary = secondaryHex ? hexToRgb(secondaryHex) : undefined;
 
   function declarations(mode: "light" | "dark", canvas: string | null | undefined): string {
-    if (!palette && !secondary && !canvas) return "";
+    if (!brand && !secondary && !canvas) return "";
     const lines: string[] = [];
-    if (palette) {
-      const colors = palette[mode];
-      const gradient = secondaryHex
-        ? adjustLightnessForContrast(secondaryHex, colors.primaryForeground)
-        : colors.gradientEnd;
+    if (brand) {
+      const colors = derivePaletteMode(brand, mode, secondary);
       lines.push(
         `--primary: ${colors.primary};`,
         `--primary-foreground: ${colors.primaryForeground};`,
@@ -336,10 +324,11 @@ export function buildCheckoutCustomThemeCss(
         `--checkout-accent-soft: ${colors.accentSoft};`,
         `--checkout-accent-tint: ${colors.accentTint};`,
         `--checkout-accent-border: ${colors.accentBorder};`,
-        `--checkout-gradient-end: ${gradient};`,
+        `--checkout-gradient-end: ${colors.gradientEnd};`,
       );
     } else if (secondary) {
-      lines.push(`--checkout-gradient-end: ${secondary[mode].primary};`);
+      const { primary } = buttonColor(secondary, mode === "dark");
+      lines.push(`--checkout-gradient-end: ${rgbToHex(primary)};`);
     }
     if (canvas) lines.push(...buildCanvasVars(canvas, mode));
     return lines.join(" ");
