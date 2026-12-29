@@ -84,6 +84,21 @@ function orderPage(status?: 0 | 1) {
 const allOrders = orderPage();
 const filteredPages = [orderPage(0), orderPage(1)] as const;
 
+const siteTotals = statementFor(`
+  WITH history AS (
+    SELECT epay.created_at >= :today AND epay.created_at < :tomorrow AS today,
+           epay.created_at >= :yesterday AND epay.created_at < :today AS yesterday,
+           orders.payment_status = 'CONFIRMED' AS paid, orders.requested_amount_cents AS amount
+      FROM epay_orders AS epay JOIN payment_orders AS orders ON orders.order_id = epay.order_id
+     WHERE epay.site_id = :site
+  )
+  SELECT count(*) AS total, count(*) FILTER (WHERE today) AS today,
+         count(*) FILTER (WHERE yesterday) AS yesterday, count(*) FILTER (WHERE paid) AS paid,
+         coalesce(sum(amount) FILTER (WHERE paid AND today), 0) AS today_amount,
+         coalesce(sum(amount) FILTER (WHERE paid AND yesterday), 0) AS yesterday_amount,
+         coalesce(sum(amount) FILTER (WHERE paid), 0) AS amount
+    FROM history
+`);
 const settlementTimes = statementFor(`
   SELECT match.order_id, operation.created_at
     FROM json_each(?) AS requested
@@ -299,15 +314,9 @@ export class EpayStore {
     siteClientIdSchema.parse(siteId);
     const day = Math.floor((safeInteger(now) + 28_800_000) / 86_400_000) * 86_400_000 - 28_800_000;
     return this.#database.read(connection => {
-      const row = connection.prepare(`SELECT count(*) AS total,
-        coalesce(sum(epay.created_at >= ? AND epay.created_at < ?), 0) AS today,
-        coalesce(sum(epay.created_at >= ? AND epay.created_at < ?), 0) AS yesterday,
-        coalesce(sum(orders.payment_status = 'CONFIRMED'), 0) AS paid,
-        coalesce(sum(CASE WHEN orders.payment_status = 'CONFIRMED' AND epay.created_at >= ? AND epay.created_at < ? THEN orders.requested_amount_cents ELSE 0 END), 0) AS today_amount,
-        coalesce(sum(CASE WHEN orders.payment_status = 'CONFIRMED' AND epay.created_at >= ? AND epay.created_at < ? THEN orders.requested_amount_cents ELSE 0 END), 0) AS yesterday_amount,
-        coalesce(sum(CASE WHEN orders.payment_status = 'CONFIRMED' THEN orders.requested_amount_cents ELSE 0 END), 0) AS amount
-        FROM epay_orders AS epay JOIN payment_orders AS orders ON orders.order_id = epay.order_id WHERE epay.site_id = ?`)
-        .get(day, day + 86_400_000, day - 86_400_000, day, day, day + 86_400_000, day - 86_400_000, day, siteId) as Record<string, number | bigint>;
+      const row = siteTotals(connection).get({
+        site: siteId, today: day, yesterday: day - 86_400_000, tomorrow: day + 86_400_000,
+      }) as Record<string, number | bigint>;
       return { total: safeInteger(row.total!), today: safeInteger(row.today!), yesterday: safeInteger(row.yesterday!), paid: safeInteger(row.paid!),
         amountCents: safeInteger(row.amount!), todayAmountCents: safeInteger(row.today_amount!), yesterdayAmountCents: safeInteger(row.yesterday_amount!) };
     });
