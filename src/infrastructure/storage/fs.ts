@@ -3,13 +3,10 @@ import {
   closeSync,
   createReadStream,
   fsyncSync,
-  lstatSync,
   openSync,
-  readFileSync,
   readSync,
   rmSync,
 } from "node:fs";
-import { resolve } from "node:path";
 
 export function isFileSystemError(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
@@ -85,48 +82,4 @@ export function removeSqliteSidecars(path: string): void {
 export function removeSqliteArtifacts(path: string): void {
   rmSync(path, { force: true });
   removeSqliteSidecars(path);
-}
-
-const MASTER_KEY_HEX_PATTERN = /^[0-9a-fA-F]{64}$/u;
-
-export function loadMasterKeyFromEnvOrFile(
-  environment: NodeJS.ProcessEnv,
-  options: {
-    readonly errorPrefix: string;
-    readonly missingMessage: string;
-  },
-): Buffer {
-  const configured = environment.PERPAY_MASTER_KEY?.trim();
-  if (configured !== undefined && configured.length > 0) {
-    if (!MASTER_KEY_HEX_PATTERN.test(configured)) {
-      throw new Error(
-        `${options.errorPrefix}: PERPAY_MASTER_KEY must contain 64 hexadecimal characters`,
-      );
-    }
-    return Buffer.from(configured, "hex");
-  }
-  const secretsDirectory = environment.PERPAY_SECRETS_DIR?.trim();
-  if (secretsDirectory === undefined || secretsDirectory.length === 0) {
-    throw new Error(options.missingMessage);
-  }
-  const path = resolve(secretsDirectory, "master-key");
-  let stat;
-  try {
-    stat = lstatSync(path);
-  } catch (error) {
-    if (isFileSystemError(error, "ENOENT")) {
-      throw new Error(`${options.errorPrefix}: secrets/master-key is missing`, { cause: error });
-    }
-    throw error;
-  }
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) {
-    throw new Error(`${options.errorPrefix}: secrets/master-key must be a private ordinary file`);
-  }
-  const value = readFileSync(path, "utf8").trim();
-  if (!MASTER_KEY_HEX_PATTERN.test(value)) {
-    throw new Error(
-      `${options.errorPrefix}: secrets/master-key must contain 64 hexadecimal characters`,
-    );
-  }
-  return Buffer.from(value, "hex");
 }

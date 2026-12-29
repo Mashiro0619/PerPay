@@ -17,8 +17,8 @@ import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 
 import { inspectFileLock } from "../infrastructure/storage/file-lock.ts";
+import { loadMasterKeyFromEnvOrFile } from "../infrastructure/storage/master-key.ts";
 import {
-  loadMasterKeyFromEnvOrFile,
   removeSqliteArtifacts,
   sha256FileSync as sha256File,
   syncFile,

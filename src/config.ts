@@ -1,17 +1,3 @@
-import { randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  existsSync,
-  fsyncSync,
-  linkSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  closeSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
 import { isIP } from "node:net";
 import { resolve } from "node:path";
 
@@ -22,18 +8,14 @@ import {
   type TrustedProxyPolicy,
 } from "./infrastructure/network/trusted-proxy.ts";
 import { pathsOverlap } from "./infrastructure/storage/path-separation.ts";
-import { syncDirectory } from "./database/maintenance-lock.ts";
-
-const MASTER_KEY_BYTES = 32;
-const MASTER_KEY_HEX_LENGTH = MASTER_KEY_BYTES * 2;
-const masterKeyHexPattern = /^[0-9a-fA-F]{64}$/;
+import { loadOrCreateMasterKey, MASTER_KEY_BYTES, MASTER_KEY_HEX_PATTERN } from "./infrastructure/storage/master-key.ts";
 
 const rawDeploymentConfigSchema = z.object({
   PERPAY_HOST: z.string().trim().min(1).default("127.0.0.1"),
   PERPAY_PORT: z.coerce.number().int().min(1).max(65535).default(6190),
   PERPAY_DATA_DIR: z.string().trim().min(1).default("./data"),
   PERPAY_BACKUP_DIR: z.string().trim().min(1).default("/backups"),
-  PERPAY_MASTER_KEY: z.string().length(MASTER_KEY_HEX_LENGTH).regex(masterKeyHexPattern).optional(),
+  PERPAY_MASTER_KEY: z.string().length(MASTER_KEY_BYTES * 2).regex(MASTER_KEY_HEX_PATTERN).optional(),
   PERPAY_SECRETS_DIR: z.string().trim().min(1).optional(),
   PERPAY_PUBLIC_URL: z.string().trim().min(1).default("http://localhost:6190"),
   PERPAY_TRUSTED_PROXY_CIDRS: z.string().default(""),
@@ -97,18 +79,15 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env): AppCon
       "configuration validation failed: PERPAY_SECRETS_DIR and PERPAY_BACKUP_DIR must be separate",
     );
   }
-  const masterKey = resolveMasterKey(
-    parsed.data.PERPAY_MASTER_KEY,
-    secretsDirectory,
-    resolve(dataDir, "perpay.sqlite3"),
-  );
+  const databasePath = resolve(dataDir, "perpay.sqlite3");
+  const masterKey = resolveMasterKey(parsed.data.PERPAY_MASTER_KEY, secretsDirectory, databasePath);
 
   return Object.freeze({
     host: parsed.data.PERPAY_HOST,
     port: parsed.data.PERPAY_PORT,
     dataDir,
     backupDir,
-    databasePath: resolve(dataDir, "perpay.sqlite3"),
+    databasePath,
     masterKey,
     publicOrigin: publicUrl.origin,
     secureCookies: publicUrl.protocol === "https:",
@@ -132,45 +111,7 @@ function resolveMasterKey(
   if (secretsDirectory === null) {
     throw new Error("configuration validation failed: set PERPAY_SECRETS_DIR or PERPAY_MASTER_KEY");
   }
-  mkdirSync(secretsDirectory, { recursive: true, mode: 0o700 });
-  if (process.platform !== "win32") chmodSync(secretsDirectory, 0o700);
-  const path = resolve(secretsDirectory, "master-key");
-  if (existsSync(databasePath) && lstatSync(databasePath).size > 0 && !existsSync(path)) {
-    throw new Error("configuration validation failed: master-key is missing for an existing database");
-  }
-  if (existsSync(path)) return readMasterKey(path);
-  const value = randomBytes(MASTER_KEY_BYTES).toString("hex");
-  const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(temporary, `${value}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
-  try {
-    if (process.platform !== "win32") chmodSync(temporary, 0o600);
-    if (process.platform !== "win32") {
-      const handle = openSync(temporary, "r");
-      try { fsyncSync(handle); } finally { closeSync(handle); }
-    }
-    try {
-      linkSync(temporary, path);
-    } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
-    }
-  } finally {
-    unlinkSync(temporary);
-  }
-  syncDirectory(secretsDirectory);
-  return readMasterKey(path);
-}
-
-function readMasterKey(path: string): Buffer {
-  const stat = lstatSync(path);
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) {
-    throw new Error("configuration validation failed: master-key must be a private ordinary file");
-  }
-  if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) chmodSync(path, 0o600);
-  const value = readFileSync(path, "utf8").trim();
-  if (!masterKeyHexPattern.test(value)) {
-    throw new Error("configuration validation failed: master-key file must contain 64 hexadecimal characters");
-  }
-  return Buffer.from(value, "hex");
+  return loadOrCreateMasterKey(secretsDirectory, databasePath);
 }
 
 function parsePublicUrl(value: string): URL {

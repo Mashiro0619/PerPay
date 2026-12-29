@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 
 import { z } from "zod";
 
-import { loadMasterKeyFromEnvOrFile } from "../infrastructure/storage/fs.ts";
+import { loadMasterKeyFromEnvOrFile } from "../infrastructure/storage/master-key.ts";
 import { pathsOverlap } from "../infrastructure/storage/path-separation.ts";
 
 const rawBackupConfigSchema = z.object({
