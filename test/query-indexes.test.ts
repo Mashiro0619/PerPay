@@ -22,7 +22,6 @@ import {
   adminWorkItemSummary,
   ignoreAllAdminWorkItems,
   restoreAdminWorkItem,
-  searchAdminWorkItems,
   workItemsCte,
 } from "../src/http/admin-work-items.ts";
 import { siteOverview, warmSiteOverviewIndexes } from "../src/http/site-overview.ts";
@@ -196,10 +195,10 @@ describe("incremental confirmed-totals and active-work-items indexes", () => {
       const query = { q: "", sortBy: "priority", sortOrder: "asc" } as const;
       const input = { apiClientId: "site_a", type: "ALL", limit: 3, query } as const;
       const first = adminWorkItemPage(f.database, { ...input, cursor: null });
-      assert.deepEqual(first.items.map(item => item.itemId), selected.slice(0, 3));
+      assert.deepEqual(first.items.map(item => item.resource_id), selected.slice(0, 3));
       assert.ok(first.nextCursor);
       const second = adminWorkItemPage(f.database, { ...input, cursor: first.nextCursor });
-      assert.deepEqual(second.items.map(item => item.itemId), selected.slice(3, 6));
+      assert.deepEqual(second.items.map(item => item.resource_id), selected.slice(3, 6));
     } finally {
       f.close();
     }
@@ -415,10 +414,10 @@ describe("incremental confirmed-totals and active-work-items indexes", () => {
           query: { q, sortBy: "priority", sortOrder: "desc" },
         } as const;
         const first = adminWorkItemPage(f.database, input);
-        assert.deepEqual(await searchAdminWorkItems(f.database, input, signal), first, q);
+        assert.deepEqual(await adminWorkItemPage(f.database, input, signal), first, q);
         if (first.nextCursor) {
           const next = { ...input, cursor: first.nextCursor };
-          assert.deepEqual(await searchAdminWorkItems(f.database, next, signal), adminWorkItemPage(f.database, next));
+          assert.deepEqual(await adminWorkItemPage(f.database, next, signal), adminWorkItemPage(f.database, next));
         }
         const notices = { limit: 1, query: { q, sortBy: "created_at", sortOrder: "desc" } } as const;
         const page = await webhooks.searchDeliveries(notices, signal);
@@ -434,7 +433,7 @@ describe("incremental confirmed-totals and active-work-items indexes", () => {
         query: { q: "", sortBy: "priority", sortOrder: "desc" },
       });
       assert.deepEqual(
-        activePage.items.map((item) => item.itemId),
+        activePage.items.map((item) => item.resource_id),
         [claimB1.delivery.deliveryId, claimA.delivery.deliveryId],
       );
 

@@ -39,7 +39,7 @@ it("continues retrying ignored notifications, retains dismissal through final fa
     assert.notEqual(replay.delivery.deliveryId, dead.deliveryId);
     const redelivery = store.claimNext({ clientId: "default", siteRevision: fixture.services.sites.get("default")!.revision, now: replay.delivery.nextAttemptAt, leaseMilliseconds: 10_000, maximumAttempts: 2 }); assert.ok(redelivery);
     const newFailure = finish(redelivery, replay.delivery.nextAttemptAt + 1);
-    assert.deepEqual(adminWorkItemPage(fixture.database, { type: "ALL", cursor: null, limit: 20 }).items.map((item) => item.itemId), [newFailure.deliveryId]);
+    assert.deepEqual(adminWorkItemPage(fixture.database, { type: "ALL", cursor: null, limit: 20 }).items.map((item) => item.resource_id), [newFailure.deliveryId]);
     const originalHistory = adminWorkItemPage(fixture.database, { type: "NOTIFICATION_FAILURE", visibility: "IGNORED", cursor: null, limit: 20 });
     assert.equal(originalHistory.items[0]?.ended, true);
     const ignoreNew = ignoreAllAdminWorkItems(fixture.database, { operation_id: randomUUID(), type: "NOTIFICATION_FAILURE" }, context);
@@ -48,7 +48,7 @@ it("continues retrying ignored notifications, retains dismissal through final fa
     assert.equal(finish(final, newFailure.nextAttemptAt + 1, true).status, "ACKNOWLEDGED");
     const history = adminWorkItemPage(fixture.database, { type: "NOTIFICATION_FAILURE", visibility: "IGNORED", cursor: null, limit: 20 });
     assert.equal(history.items.length, 2); assert.ok(history.items.every((item) => item.ended));
-    for (const item of history.items) assert.throws(() => restoreAdminWorkItem(fixture.database, { operation_id: randomUUID(), type: "NOTIFICATION_FAILURE", resource_id: item.itemId }, context), (error) => error instanceof AdminOperationError && error.code === "work_item_ended");
+    for (const item of history.items) assert.throws(() => restoreAdminWorkItem(fixture.database, { operation_id: randomUUID(), type: "NOTIFICATION_FAILURE", resource_id: item.resource_id }, context), (error) => error instanceof AdminOperationError && error.code === "work_item_ended");
     assert.equal(fixture.database.integrityCheck().ok, true);
   });
 });

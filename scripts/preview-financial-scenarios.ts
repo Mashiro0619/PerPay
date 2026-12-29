@@ -156,7 +156,7 @@ export function seedFinancialScenarios(context: FinancialScenarioContext): Finan
   function ignoreReminder(key: string, type: AdminWorkItemKind, itemId: string, restore = false) {
     const active = adminWorkItemPage(database, { type, cursor: null, limit: 200 });
     assert.equal(active.nextCursor, null, "演示提醒应落在单个已知批次内");
-    assert.ok(active.items.some(item => item.itemId === itemId));
+    assert.ok(active.items.some(item => item.resource_id === itemId));
     // Unfiltered bulk operations have the canonical audit form understood by
     // the current offline integrity verifier. Restore every other active item
     // afterward, preserving earlier ignored items and the requested final state.
@@ -165,9 +165,9 @@ export function seedFinancialScenarios(context: FinancialScenarioContext): Finan
     }, { ...audit, now: advance() });
     assert.equal(result.ignored_count, active.items.length);
     for (const item of active.items) {
-      if (!restore && item.itemId === itemId) continue;
+      if (!restore && item.resource_id === itemId) continue;
       restoreAdminWorkItem(database, {
-        operation_id: randomUUID(), type, resource_id: item.itemId,
+        operation_id: randomUUID(), type, resource_id: item.resource_id,
       }, { ...audit, now: advance() });
     }
     manifest.reminders[key] = itemId;

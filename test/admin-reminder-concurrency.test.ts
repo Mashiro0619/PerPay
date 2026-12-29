@@ -61,9 +61,9 @@ it("takes ignore-all membership inside the SQLite write transaction and leaves a
       assert.equal(ignored.ignored_count, 1);
       assert.deepEqual(await committed, ["committed"]);
       assert.deepEqual(await exit, [0]);
-      assert.deepEqual(adminWorkItemPage(fixture.database, { type: "ALL", cursor: null, limit: 20 }).items.map((item) => item.itemId), [newId]);
+      assert.deepEqual(adminWorkItemPage(fixture.database, { type: "ALL", cursor: null, limit: 20 }).items.map((item) => item.resource_id), [newId]);
       assert.deepEqual(ignoreAllAdminWorkItems(fixture.database, input, context), ignored);
-      assert.deepEqual(adminWorkItemPage(fixture.database, { type: "ALL", cursor: null, limit: 20 }).items.map((item) => item.itemId), [newId]);
+      assert.deepEqual(adminWorkItemPage(fixture.database, { type: "ALL", cursor: null, limit: 20 }).items.map((item) => item.resource_id), [newId]);
       assert.equal(fixture.database.integrityCheck().ok, true);
     } finally { await worker.terminate(); }
   });

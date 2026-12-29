@@ -186,12 +186,10 @@ import {
   ADMIN_WORK_ITEM_TYPES,
   adminWorkItemPage, adminWorkItemSummary, adminActiveIgnoredWorkItemIds, adminIgnoredWorkItemIds,
   warmWorkItemsIndex,
-  searchAdminWorkItems,
   ignoreAllAdminWorkItems, ignoreAllWorkItemsSchema,
   ignoreSelectedAdminWorkItems, ignoreSelectedWorkItemsSchema,
   restoreAdminWorkItem, restoreWorkItemSchema,
   type AdminWorkItemKind, type AdminWorkItemSummary,
-  type AdminWorkItem,
   type AdminWorkItemType,
 } from "./admin-work-items.ts";
 
@@ -1108,16 +1106,16 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const { input: query, encode } = readAdminWorkItemPageQuery(adminQuery(context));
     if (!query.query.q && query.visibility === "ACTIVE") await warmWorkItemsIndex(dependencies.database);
     const page = query.query.q
-      ? await searchAdminWorkItems(dependencies.database, query, context.req.raw.signal)
+      ? await adminWorkItemPage(dependencies.database, query, context.req.raw.signal)
       : adminWorkItemPage(dependencies.database, query);
     const identities = adminOrderIdentities(
       dependencies.database,
-      page.items.flatMap(item => item.orderId ? [item.orderId] : []),
+      page.items.flatMap(item => item.order_id ? [item.order_id] : []),
     );
     return context.json({
       data: page.items.map(item => ({
-        ...serializeAdminWorkItem(item),
-        order_summary: item.orderId ? identities.get(item.orderId) ?? null : null,
+        ...item,
+        order_summary: item.order_id ? identities.get(item.order_id) ?? null : null,
       })),
       page: { next_cursor: encode(page.nextCursor) },
     });
@@ -3253,52 +3251,6 @@ function requireOrderId(value: string): string {
 
 function orderNotFoundHttpError(): HttpApiError {
   return new HttpApiError(404, "order_not_found", "订单不存在");
-}
-
-function serializeAdminWorkItem(item: AdminWorkItem) {
-  const common = {
-    type: item.kind,
-    resource_id: item.itemId,
-    provider_account_key: item.providerAccountKey,
-    order_id: item.orderId,
-    ledger_entry_id: item.ledgerEntryId,
-    created_at: new Date(item.createdAt).toISOString(),
-    actionable_at: new Date(item.actionableAt).toISOString(),
-    ignored_at: nullableIsoTime(item.ignoredAt), ignored_by: item.ignoredBy, ended: item.ended,
-  };
-  switch (item.kind) {
-    case "FINANCIAL_EXCEPTION":
-      return {
-        ...common,
-        status: item.status,
-        exception_type: item.exceptionType,
-        candidate_id: item.candidateId,
-        detail_url:
-          `/api/admin/v1/reconciliation/exceptions/${encodeURIComponent(item.itemId)}`,
-      };
-    case "LEDGER_CONFLICT":
-      return {
-        ...common,
-        status: item.status,
-        conflict_type: item.conflictType,
-        external_event_id: item.externalEventId,
-        detail_url: `/api/admin/v1/ledger/conflicts/${encodeURIComponent(item.itemId)}`,
-      };
-    case "NOTIFICATION_FAILURE":
-      return {
-        ...common,
-        status: item.status,
-        event_type: item.eventType,
-        attempt_count: item.attemptCount,
-        next_attempt_at: item.status === "RETRY_WAIT"
-          ? new Date(item.nextAttemptAt).toISOString()
-          : null,
-        last_error_code: item.lastErrorCode,
-        dead_lettered_at: nullableIsoTime(item.deadLetteredAt),
-        updated_at: new Date(item.updatedAt).toISOString(),
-        detail_url: `/api/admin/v1/webhooks/deliveries/${encodeURIComponent(item.itemId)}`,
-      };
-  }
 }
 
 function serializeAdminOrderDetail(order: AdminOrderDetailProjection, database: AppDatabase,

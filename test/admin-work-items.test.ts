@@ -15,6 +15,7 @@ import {
   adminWorkItemPage, adminWorkItemSummary, ignoreAllAdminWorkItems, ignoreSelectedAdminWorkItems, restoreAdminWorkItem,
   type AdminWorkItem,
   type AdminWorkItemCursor,
+  type AdminWorkItemPage,
   type AdminWorkItemType,
 } from "../src/http/admin-work-items.ts";
 import { decodeListCursor, encodeListCursor } from "../src/http/list-cursor.ts";
@@ -75,8 +76,8 @@ describe("administrator work item projection", () => {
       const page = (apiClientId?: string, visibility: "ACTIVE" | "IGNORED" = "ACTIVE") => adminWorkItemPage(database, { type: "ALL", cursor: null, limit: 20, visibility, ...(apiClientId ? { apiClientId } : {}) });
       const a = page("site_a"), b = page("site_b");
       assert.equal(a.items.length, 3); assert.equal(b.items.length, 1);
-      assert.ok(a.items.every(item => item.kind !== "LEDGER_CONFLICT"));
-      assert.ok(!a.items.some(item => item.itemId === IDS.exceptionHigher));
+      assert.ok(a.items.every(item => item.type !== "LEDGER_CONFLICT"));
+      assert.ok(!a.items.some(item => item.resource_id === IDS.exceptionHigher));
       const command = { operation_id: randomUUID(), type: "ALL" as const, api_client_id: "site_a" };
       assert.equal(ignoreAllAdminWorkItems(database, command, { actorId: "admin", now: 4000 }).ignored_count, 3);
       assert.equal(page("site_a").items.length, 0);
@@ -169,24 +170,36 @@ describe("administrator work item projection", () => {
       ]);
 
       const linked = requireItem(page.items, IDS.retryNewest, "NOTIFICATION_FAILURE");
-      assert.equal(linked.providerAccountKey, "generation-2");
-      assert.equal(linked.eventType, "PAYMENT_CONFIRMED");
+      assert.equal(linked.provider_account_key, "generation-2");
+      assert.equal(linked.event_type, "PAYMENT_CONFIRMED");
       assert.equal(linked.status, "RETRY_WAIT");
-      assert.equal(linked.attemptCount, 1);
-      assert.equal(linked.lastErrorCode, "transport_timeout");
-      assert.equal(linked.createdAt, 100);
-      assert.equal(linked.actionableAt, 401);
+      assert.equal(linked.attempt_count, 1);
+      assert.equal(linked.last_error_code, "transport_timeout");
+      assert.equal(linked.created_at, new Date(100).toISOString());
+      assert.equal(linked.actionable_at, new Date(401).toISOString());
 
       const fallback = requireItem(page.items, IDS.deadLetter, "NOTIFICATION_FAILURE");
-      assert.equal(fallback.providerAccountKey, "legacy-generation");
+      assert.equal(fallback.provider_account_key, "legacy-generation");
       assert.equal(fallback.status, "DEAD_LETTER");
-      assert.equal(fallback.deadLetteredAt, 251);
+      assert.equal(fallback.next_attempt_at, null);
+      assert.equal(fallback.dead_lettered_at, new Date(251).toISOString());
 
-      assert.equal(page.items.some((item) => item.itemId === IDS.supersededDeadLetter), false);
-      assert.equal(page.items.some((item) => item.itemId === IDS.successor), false);
-      assert.equal(page.items.some((item) => item.itemId === IDS.excludedPending), false);
-      assert.equal(page.items.some((item) => item.itemId === IDS.excludedLeased), false);
-      assert.equal(page.items.some((item) => item.itemId === IDS.excludedAcknowledged), false);
+      assert.equal(page.items.some((item) => item.resource_id === IDS.supersededDeadLetter), false);
+      assert.equal(page.items.some((item) => item.resource_id === IDS.successor), false);
+      assert.equal(page.items.some((item) => item.resource_id === IDS.excludedPending), false);
+      assert.equal(page.items.some((item) => item.resource_id === IDS.excludedLeased), false);
+      assert.equal(page.items.some((item) => item.resource_id === IDS.excludedAcknowledged), false);
+    });
+  });
+
+  it("validates stored retry times even when the response hides them for dead letters", () => {
+    withFixture(({ database, connection }) => {
+      connection.prepare("UPDATE webhook_deliveries SET next_attempt_at = -1 WHERE delivery_id = ?")
+        .run(IDS.deadLetter);
+      assert.throws(
+        () => adminWorkItemPage(database, { type: "NOTIFICATION_FAILURE", cursor: null, limit: 20 }),
+        /administrator work item value is invalid/,
+      );
     });
   });
 
@@ -212,9 +225,9 @@ describe("administrator work item projection", () => {
         const summary = adminWorkItemSummary(database);
         assert.deepEqual(summary, {
           total: items.length,
-          financial_exceptions: items.filter(item => item.kind === "FINANCIAL_EXCEPTION").length,
-          ledger_conflicts: items.filter(item => item.kind === "LEDGER_CONFLICT").length,
-          notification_failures: items.filter(item => item.kind === "NOTIFICATION_FAILURE").length,
+          financial_exceptions: items.filter(item => item.type === "FINANCIAL_EXCEPTION").length,
+          ledger_conflicts: items.filter(item => item.type === "LEDGER_CONFLICT").length,
+          notification_failures: items.filter(item => item.type === "NOTIFICATION_FAILURE").length,
         });
         return summary;
       };
@@ -251,7 +264,7 @@ describe("administrator work item projection", () => {
       const seen: string[] = [];
       let cursor: AdminWorkItemCursor | null = null;
       do {
-        const page = adminWorkItemPage(database, { type: "ALL", cursor, limit: 1 });
+        const page: AdminWorkItemPage = adminWorkItemPage(database, { type: "ALL", cursor, limit: 1 });
         assert.equal(page.items.length, 1);
         seen.push(itemIdentity(page.items[0]!));
         cursor = page.nextCursor;
@@ -309,10 +322,10 @@ describe("administrator work item projection", () => {
           const seen: string[] = [];
           let cursor: AdminWorkItemCursor | null = null;
           do {
-            const page = adminWorkItemPage(database, {
+            const page: AdminWorkItemPage = adminWorkItemPage(database, {
               type: "ALL", cursor, limit, query: { q: "", sortBy: "priority", sortOrder },
             });
-            seen.push(...page.items.map((item) => item.itemId));
+            seen.push(...page.items.map((item) => item.resource_id));
             cursor = page.nextCursor;
             assert.ok(seen.length <= descending.length, "Priority paging must make progress");
           } while (cursor);
@@ -330,11 +343,11 @@ describe("administrator work item projection", () => {
       connection.exec("INSERT INTO payment_orders(order_id, collection_profile_id, api_client_id) VALUES ('order-exception-lower', 'profile-linked', 'site_a')");
       const query = { q: "", sortBy: "priority", sortOrder: "desc" } as const;
       const a = adminWorkItemPage(database, { type: "ALL", apiClientId: "site_a", query, cursor: null, limit: 1 });
-      assert.equal(a.items[0]?.itemId, IDS.exceptionLower);
-      assert.equal(adminWorkItemPage(database, { type: "ALL", apiClientId: "site_b", query, cursor: null, limit: 1 }).items[0]?.itemId, IDS.deadLetter);
-      assert.equal(adminWorkItemPage(database, { type: "NOTIFICATION_FAILURE", apiClientId: "site_a", query, cursor: null, limit: 1 }).items[0]?.itemId, IDS.retryNewest);
+      assert.equal(a.items[0]?.resource_id, IDS.exceptionLower);
+      assert.equal(adminWorkItemPage(database, { type: "ALL", apiClientId: "site_b", query, cursor: null, limit: 1 }).items[0]?.resource_id, IDS.deadLetter);
+      assert.equal(adminWorkItemPage(database, { type: "NOTIFICATION_FAILURE", apiClientId: "site_a", query, cursor: null, limit: 1 }).items[0]?.resource_id, IDS.retryNewest);
       ignoreAllAdminWorkItems(database, { operation_id: randomUUID(), type: "FINANCIAL_EXCEPTION", api_client_id: "site_a" }, { actorId: "admin", now: 3000 });
-      assert.equal(adminWorkItemPage(database, { type: "ALL", apiClientId: "site_a", query, cursor: null, limit: 1 }).items[0]?.itemId, IDS.retryNewest);
+      assert.equal(adminWorkItemPage(database, { type: "ALL", apiClientId: "site_a", query, cursor: null, limit: 1 }).items[0]?.resource_id, IDS.retryNewest);
     });
   });
 
@@ -375,7 +388,7 @@ describe("administrator work item projection", () => {
           limit: 20,
         });
         assert.equal(page.items.length, count);
-        assert.equal(page.items.every((item) => item.kind === type), true);
+        assert.equal(page.items.every((item) => item.type === type), true);
       }
     });
   });
@@ -420,13 +433,13 @@ describe("administrator work item projection", () => {
         const underlyingBefore = connection.prepare("SELECT * FROM webhook_deliveries ORDER BY delivery_id").all();
         const op = { operation_id: randomUUID(), type };
         const result = ignoreAllAdminWorkItems(database, op, { actorId: "admin", now: 1000 });
-        const expected = before.filter((item) => type === "ALL" || item.kind === type);
+        const expected = before.filter((item) => type === "ALL" || item.type === type);
         assert.equal(result.ignored_count, expected.length);
         assert.deepEqual(adminWorkItemPage(database, { type: "ALL", cursor: null, limit: 200 }).items.map(itemIdentity),
-          before.filter((item) => type !== "ALL" && item.kind !== type).map(itemIdentity));
+          before.filter((item) => type !== "ALL" && item.type !== type).map(itemIdentity));
         const ignored = adminWorkItemPage(database, { type, visibility: "IGNORED", cursor: null, limit: 200 });
         assert.equal(ignored.items.length, expected.length);
-        assert.ok(ignored.items.every((item) => item.ignoredAt === 1000 && item.ignoredBy === "admin" && !item.ended));
+        assert.ok(ignored.items.every((item) => item.ignored_at === new Date(1000).toISOString() && item.ignored_by === "admin" && !item.ended));
         assert.deepEqual(connection.prepare("SELECT * FROM webhook_deliveries ORDER BY delivery_id").all(), underlyingBefore);
         assert.equal(Number((connection.prepare("SELECT count(*) AS n FROM admin_work_item_operations WHERE operation_id = ?").get(op.operation_id) as { n: bigint }).n), expected.length);
         assert.equal(connection.prepare("SELECT status FROM ledger_conflicts WHERE conflict_id = ?").get(IDS.conflict)?.status, "OPEN");
@@ -444,26 +457,26 @@ describe("administrator work item projection", () => {
       const added = randomUUID();
       connection.prepare("INSERT INTO financial_exceptions VALUES (?, 'primary', 'UNMATCHED_CREDIT', NULL, NULL, NULL, 'OPEN', 1500)").run(added);
       assert.deepEqual(ignoreAllAdminWorkItems(database, op, { actorId: "admin", now: 2000 }), first);
-      assert.deepEqual(adminWorkItemPage(database, { type: "ALL", cursor: null, limit: 200 }).items.map((x) => x.itemId), [added]);
+      assert.deepEqual(adminWorkItemPage(database, { type: "ALL", cursor: null, limit: 200 }).items.map((x) => x.resource_id), [added]);
       for (const status of ["LEASED", "RETRY_WAIT", "DEAD_LETTER"]) {
         connection.prepare("UPDATE webhook_deliveries SET status = ?, updated_at = updated_at + 1 WHERE delivery_id = ?").run(status, IDS.retryNewest);
         assert.equal(adminWorkItemPage(database, { type: "NOTIFICATION_FAILURE", cursor: null, limit: 200 }).items.length, 0);
-        assert.equal(adminWorkItemPage(database, { type: "NOTIFICATION_FAILURE", visibility: "IGNORED", cursor: null, limit: 200 }).items.find((x) => x.itemId === IDS.retryNewest)?.ended, false);
+        assert.equal(adminWorkItemPage(database, { type: "NOTIFICATION_FAILURE", visibility: "IGNORED", cursor: null, limit: 200 }).items.find((x) => x.resource_id === IDS.retryNewest)?.ended, false);
       }
       const restore = { operation_id: randomUUID(), type: "FINANCIAL_EXCEPTION" as const, resource_id: IDS.exceptionLower };
       const restored = restoreAdminWorkItem(database, restore, { actorId: "admin", now: 3000 });
       assert.equal(restored.restored, true);
-      assert.ok(adminWorkItemPage(database, { type: "ALL", cursor: null, limit: 200 }).items.some((x) => x.itemId === IDS.exceptionLower));
+      assert.ok(adminWorkItemPage(database, { type: "ALL", cursor: null, limit: 200 }).items.some((x) => x.resource_id === IDS.exceptionLower));
       ignoreAllAdminWorkItems(database, { operation_id: randomUUID(), type: "FINANCIAL_EXCEPTION" }, { actorId: "admin", now: 4000 });
       assert.deepEqual(restoreAdminWorkItem(database, restore, { actorId: "admin", now: 5000 }), restored);
       assert.equal(adminWorkItemPage(database, { type: "FINANCIAL_EXCEPTION", cursor: null, limit: 200 }).items.length, 0);
       connection.prepare("UPDATE webhook_deliveries SET status = 'ACKNOWLEDGED' WHERE delivery_id = ?").run(IDS.retryNewest);
-      const ended = adminWorkItemPage(database, { type: "ALL", visibility: "IGNORED", cursor: null, limit: 200 }).items.find((x) => x.itemId === IDS.retryNewest);
+      const ended = adminWorkItemPage(database, { type: "ALL", visibility: "IGNORED", cursor: null, limit: 200 }).items.find((x) => x.resource_id === IDS.retryNewest);
       assert.equal(ended?.ended, true);
       assert.throws(() => restoreAdminWorkItem(database, { operation_id: randomUUID(), type: "NOTIFICATION_FAILURE", resource_id: IDS.retryNewest }, { actorId: "admin" }),
         (e: unknown) => e instanceof AdminOperationError && e.code === "work_item_ended");
       connection.prepare("UPDATE webhook_deliveries SET status = 'RETRY_WAIT' WHERE delivery_id = ?").run(IDS.successor);
-      assert.ok(adminWorkItemPage(database, { type: "NOTIFICATION_FAILURE", cursor: null, limit: 200 }).items.some((x) => x.itemId === IDS.successor));
+      assert.ok(adminWorkItemPage(database, { type: "NOTIFICATION_FAILURE", cursor: null, limit: 200 }).items.some((x) => x.resource_id === IDS.successor));
     });
   });
 
@@ -488,7 +501,7 @@ describe("administrator work item projection", () => {
       const seen: string[] = [];
       let cursor: AdminWorkItemCursor | null = null;
       do {
-        const page = adminWorkItemPage(database, { type: "ALL", visibility: "IGNORED", cursor, limit: 1 });
+        const page: AdminWorkItemPage = adminWorkItemPage(database, { type: "ALL", visibility: "IGNORED", cursor, limit: 1 });
         seen.push(...page.items.map(itemIdentity)); cursor = page.nextCursor;
       } while (cursor);
       assert.equal(seen.length, 6); assert.equal(new Set(seen).size, 6);
@@ -842,8 +855,8 @@ describe("administrator work item projection", () => {
       // Simulate IDS.retryNewest being leased for its next retry attempt (attempt_count >= 1, last_error_code IS NOT NULL).
       connection.prepare("UPDATE webhook_deliveries SET status = 'LEASED', attempt_count = 2 WHERE delivery_id = ?").run(IDS.retryNewest);
       const activeWhileLeased = adminWorkItemPage(database, { type: "NOTIFICATION_FAILURE", cursor: null, limit: 20 });
-      assert.ok(activeWhileLeased.items.some((item) => item.itemId === IDS.retryNewest && item.kind === "NOTIFICATION_FAILURE" && item.status === "LEASED"));
-      assert.equal(activeWhileLeased.items.some((item) => item.itemId === IDS.excludedLeased), false);
+      assert.ok(activeWhileLeased.items.some((item) => item.resource_id === IDS.retryNewest && item.type === "NOTIFICATION_FAILURE" && item.status === "LEASED"));
+      assert.equal(activeWhileLeased.items.some((item) => item.resource_id === IDS.excludedLeased), false);
 
       // Ignoring and restoring while LEASED for retry works seamlessly.
       const ignored = ignoreSelectedAdminWorkItems(
@@ -871,8 +884,8 @@ describe("administrator work item projection", () => {
       connection.prepare("UPDATE webhook_targets SET order_id = ? WHERE target_id = 'fixture-native'").run(IDS.orderLinked);
       connection.prepare("INSERT INTO provider_account_bindings(provider_account_key, provider_endpoint) VALUES ('generation-2', ?)").run(SANDBOX_PROVIDER_ENDPOINT);
       const afterSandbox = adminWorkItemPage(database, { type: "NOTIFICATION_FAILURE", cursor: null, limit: 20 });
-      assert.equal(afterSandbox.items.some((item) => item.itemId === IDS.retryNewest), false);
-      assert.equal(afterSandbox.items.some((item) => item.itemId === IDS.retrySameTime), false);
+      assert.equal(afterSandbox.items.some((item) => item.resource_id === IDS.retryNewest), false);
+      assert.equal(afterSandbox.items.some((item) => item.resource_id === IDS.retrySameTime), false);
 
       // Dotted site client_id keys round-trip cleanly through list cursors.
       const encoded = encodeListCursor("sites-overview", ["work_items", "desc"], { value: 3, keys: ["shop.example.com"] });
@@ -1139,15 +1152,15 @@ function seedFixture(connection: DatabaseSync): void {
 }
 
 function itemIdentity(item: AdminWorkItem): string {
-  return `${item.kind}:${item.itemId}`;
+  return `${item.type}:${item.resource_id}`;
 }
 
-function requireItem<K extends AdminWorkItem["kind"]>(
+function requireItem<K extends AdminWorkItem["type"]>(
   items: readonly AdminWorkItem[],
   itemId: string,
   kind: K,
-): Extract<AdminWorkItem, { readonly kind: K }> {
-  const item = items.find((candidate) => candidate.itemId === itemId && candidate.kind === kind);
+): Extract<AdminWorkItem, { readonly type: K }> {
+  const item = items.find((candidate) => candidate.resource_id === itemId && candidate.type === kind);
   assert.ok(item);
-  return item as Extract<AdminWorkItem, { readonly kind: K }>;
+  return item as Extract<AdminWorkItem, { readonly type: K }>;
 }

@@ -113,9 +113,9 @@ export interface AdminWorkItemCursor {
 
 // The row decoder is the boundary between nullable SQL columns and typed work items.
 export type AdminWorkItem = ReturnType<typeof mapWorkItem>;
-export type AdminFinancialExceptionWorkItem = Extract<AdminWorkItem, { kind: "FINANCIAL_EXCEPTION" }>;
-export type AdminLedgerConflictWorkItem = Extract<AdminWorkItem, { kind: "LEDGER_CONFLICT" }>;
-export type AdminNotificationFailureWorkItem = Extract<AdminWorkItem, { kind: "NOTIFICATION_FAILURE" }>;
+export type AdminFinancialExceptionWorkItem = Extract<AdminWorkItem, { type: "FINANCIAL_EXCEPTION" }>;
+export type AdminLedgerConflictWorkItem = Extract<AdminWorkItem, { type: "LEDGER_CONFLICT" }>;
+export type AdminNotificationFailureWorkItem = Extract<AdminWorkItem, { type: "NOTIFICATION_FAILURE" }>;
 
 export interface AdminWorkItemPageInput {
   readonly apiClientId?: string;
@@ -327,24 +327,9 @@ function workItemSearch(q: string) {
   };
 }
 
+export function adminWorkItemPage(database: AppDatabase, input: AdminWorkItemPageInput): AdminWorkItemPage;
+export function adminWorkItemPage(database: AppDatabase, input: AdminWorkItemPageInput, signal: AbortSignal): Promise<AdminWorkItemPage>;
 export function adminWorkItemPage(
-  database: AppDatabase,
-  input: AdminWorkItemPageInput,
-): AdminWorkItemPage {
-  return readWorkItemPage(database, input);
-}
-
-export function searchAdminWorkItems(
-  database: AppDatabase,
-  input: AdminWorkItemPageInput,
-  signal: AbortSignal,
-): Promise<AdminWorkItemPage> {
-  return readWorkItemPage(database, input, signal);
-}
-
-function readWorkItemPage(database: AppDatabase, input: AdminWorkItemPageInput): AdminWorkItemPage;
-function readWorkItemPage(database: AppDatabase, input: AdminWorkItemPageInput, signal: AbortSignal): Promise<AdminWorkItemPage>;
-function readWorkItemPage(
   database: AppDatabase,
   input: AdminWorkItemPageInput,
   signal?: AbortSignal,
@@ -885,51 +870,68 @@ function assertItemStatus<S extends string>(value: string, allowed: readonly S[]
 }
 
 function mapWorkItem(row: WorkItemRow) {
-  const base = {
-    itemId: row.item_id,
-    providerAccountKey: row.provider_account_key,
-    createdAt: safeInteger(row.created_at),
-    actionableAt: safeInteger(row.actionable_at),
-    orderId: row.order_id,
-    ledgerEntryId: row.ledger_entry_id,
-    ignoredAt: nullableInteger(row.ignored_at),
-    ignoredBy: row.ignored_by,
-    ended: Number(row.ended) === 1,
+  const createdAt = safeInteger(row.created_at);
+  const actionableAt = safeInteger(row.actionable_at);
+  const ignoredAt = nullableInteger(row.ignored_at);
+  const common = <K extends AdminWorkItemKind>(type: K) => {
+    const created = new Date(createdAt).toISOString();
+    return {
+      type,
+      resource_id: row.item_id,
+      provider_account_key: row.provider_account_key,
+      order_id: row.order_id,
+      ledger_entry_id: row.ledger_entry_id,
+      created_at: created,
+      actionable_at: actionableAt === createdAt ? created : new Date(actionableAt).toISOString(),
+      ignored_at: ignoredAt === null ? null : new Date(ignoredAt).toISOString(),
+      ignored_by: row.ignored_by,
+      ended: Number(row.ended) === 1,
+    };
   };
+
   switch (row.kind) {
     case "FINANCIAL_EXCEPTION":
       assertItemStatus(row.status, FINANCIAL_EXCEPTION_STATUSES, "financial");
       return {
-        ...base,
-        kind: row.kind,
+        ...common(row.kind),
         status: row.status,
-        exceptionType: row.category,
-        candidateId: row.candidate_id,
+        exception_type: row.category,
+        candidate_id: row.candidate_id,
+        detail_url: `/api/admin/v1/reconciliation/exceptions/${encodeURIComponent(row.item_id)}`,
       } as const;
     case "LEDGER_CONFLICT":
       assertItemStatus(row.status, LEDGER_CONFLICT_STATUSES, "ledger");
       return {
-        ...base,
-        kind: row.kind,
+        ...common(row.kind),
         status: row.status,
-        conflictType: row.category,
-        externalEventId: row.external_event_id,
+        conflict_type: row.category,
+        external_event_id: row.external_event_id,
+        detail_url: `/api/admin/v1/ledger/conflicts/${encodeURIComponent(row.item_id)}`,
       } as const;
-    case "NOTIFICATION_FAILURE":
+    case "NOTIFICATION_FAILURE": {
       assertItemStatus(row.status, WEBHOOK_DELIVERY_STATUSES, "notification");
+      const attemptCount = safeInteger(row.attempt_count);
+      // Validate the stored time even when the delivery is no longer scheduled.
+      const nextAttemptAt = safeInteger(row.next_attempt_at);
+      const deadLetteredAt = nullableInteger(row.dead_lettered_at);
+      const updatedAt = safeInteger(row.updated_at);
+      const base = common(row.kind);
+      const time = (ms: number) => ms === actionableAt ? base.actionable_at : new Date(ms).toISOString();
       return {
         ...base,
-        kind: row.kind,
         status: row.status,
-        eventType: row.category,
-        attemptCount: safeInteger(row.attempt_count),
-        nextAttemptAt: safeInteger(row.next_attempt_at),
-        lastErrorCode: row.last_error_code,
-        deadLetteredAt: nullableInteger(row.dead_lettered_at),
-        updatedAt: safeInteger(row.updated_at),
+        event_type: row.category,
+        attempt_count: attemptCount,
+        next_attempt_at: row.status === "RETRY_WAIT" ? time(nextAttemptAt) : null,
+        last_error_code: row.last_error_code,
+        dead_lettered_at: deadLetteredAt === null ? null : time(deadLetteredAt),
+        updated_at: time(updatedAt),
+        detail_url: `/api/admin/v1/webhooks/deliveries/${encodeURIComponent(row.item_id)}`,
       } as const;
+    }
   }
 }
+
 function safeInteger(value: number | bigint | null): number {
   if (
     value === null ||

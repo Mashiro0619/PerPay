@@ -149,7 +149,7 @@ describe("administrator operation HTTP contracts", () => {
       const claim = fixture.createOrder("resolve-ignored", 9999);
       fixture.reconciliation.settleManually({ financialOperationId: randomUUID(), orderId: claim.orderId, ledgerEntryId: resources[1]!.ledgerId, actorId: "admin", reason: "resolve an ignored financial exception" });
       const history = adminWorkItemPage(fixture.database, { type: "FINANCIAL_EXCEPTION", visibility: "IGNORED", cursor: null, limit: 200 });
-      assert.equal(history.items.find((item) => item.itemId === resources[1]!.id)?.ended, true);
+      assert.equal(history.items.find((item) => item.resource_id === resources[1]!.id)?.ended, true);
       const ended = await postFinancial(fixture.app, "/api/admin/v1/work-items/FINANCIAL_EXCEPTION/" + resources[1]!.id + "/actions/restore", auth, { operation_id: randomUUID() });
       assert.equal(ended.status, 409); assert.equal(await responseErrorCode(ended), "work_item_ended");
       assert.equal(fixture.database.integrityCheck().ok, true);
