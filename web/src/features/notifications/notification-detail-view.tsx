@@ -222,36 +222,38 @@ export function NotificationDetailView({
                   a.connected_address ||
                   a.response_bytes !== null) && (
                   <Disclosure label={`第 ${a.attempt_number} 次投递详情`}>
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                      {a.error_code && a.error_code !== a.ack_code && (
-                        <span className="wrap-anywhere">错误码：<span className="font-mono">{a.error_code}</span></span>
-                      )}
-                      {a.ack_code && (
-                        <span className="wrap-anywhere">
-                          应答：<span className="font-mono">{a.ack_code}</span>
-                        </span>
-                      )}
-                      {a.native_version && <span>原生 v{a.native_version}{a.previous_key_id ? " · 双签" : ""}</span>}
-                      {a.key_id && (
-                        <span className="inline-flex items-center gap-1">
-                          <span>签名密钥</span>
-                          <CopyText subtle value={a.key_id} label="签名 Key ID" truncate />
-                        </span>
-                      )}
-                      {a.previous_key_id && (
-                        <span className="inline-flex items-center gap-1">
-                          <span>上一把密钥</span>
-                          <CopyText subtle value={a.previous_key_id} label="上一把签名密钥编号" truncate />
-                        </span>
-                      )}
-                      {a.request_method && <span className="font-mono">{a.request_method}</span>}
-                      {a.connected_address && (
-                        <span className="font-mono wrap-anywhere">{a.connected_address}</span>
-                      )}
-                      {a.response_bytes !== null && (
-                        <span className="tabular-nums">{formatBytes(a.response_bytes)}</span>
-                      )}
-                    </div>
+                    {() => (
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                        {a.error_code && a.error_code !== a.ack_code && (
+                          <span className="wrap-anywhere">错误码：<span className="font-mono">{a.error_code}</span></span>
+                        )}
+                        {a.ack_code && (
+                          <span className="wrap-anywhere">
+                            应答：<span className="font-mono">{a.ack_code}</span>
+                          </span>
+                        )}
+                        {a.native_version && <span>原生 v{a.native_version}{a.previous_key_id ? " · 双签" : ""}</span>}
+                        {a.key_id && (
+                          <span className="inline-flex items-center gap-1">
+                            <span>签名密钥</span>
+                            <CopyText subtle value={a.key_id} label="签名 Key ID" truncate />
+                          </span>
+                        )}
+                        {a.previous_key_id && (
+                          <span className="inline-flex items-center gap-1">
+                            <span>上一把密钥</span>
+                            <CopyText subtle value={a.previous_key_id} label="上一把签名密钥编号" truncate />
+                          </span>
+                        )}
+                        {a.request_method && <span className="font-mono">{a.request_method}</span>}
+                        {a.connected_address && (
+                          <span className="font-mono wrap-anywhere">{a.connected_address}</span>
+                        )}
+                        {a.response_bytes !== null && (
+                          <span className="tabular-nums">{formatBytes(a.response_bytes)}</span>
+                        )}
+                      </div>
+                    )}
                   </Disclosure>
                 )}
               </div>

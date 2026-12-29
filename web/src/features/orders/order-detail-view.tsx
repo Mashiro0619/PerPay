@@ -794,7 +794,9 @@ function OrderPane({
       )}
       {reversedMatches.length > 0 && (
         <Disclosure label={`已撤销关联（${reversedMatches.length}）`}>
-          <div className="grid grid-cols-1 gap-2.5">{reversedMatches.map(renderMatchTile)}</div>
+          {() => (
+            <div className="grid grid-cols-1 gap-2.5">{reversedMatches.map(renderMatchTile)}</div>
+          )}
         </Disclosure>
       )}
     </SectionBlock>
@@ -1006,19 +1008,21 @@ function OrderPane({
             )}
             {order.refund_mark_history.length > 1 && (
               <Disclosure label={`变更记录（${order.refund_mark_history.length}）`}>
-                <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">
-                  {order.refund_mark_history.map((h) => (
-                    <div key={h.operation_id} className="flex items-start justify-between gap-2">
-                      <span className="min-w-0 wrap-anywhere">
-                        {h.marked ? "标记已退款" : "取消标记"}
-                        {h.note ? ` · ${h.note}` : ""}
-                      </span>
-                      <span className="shrink-0 tabular-nums">
-                        {preciseDateTime(h.updated_at)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                {() => (
+                  <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+                    {order.refund_mark_history.map((h) => (
+                      <div key={h.operation_id} className="flex items-start justify-between gap-2">
+                        <span className="min-w-0 wrap-anywhere">
+                          {h.marked ? "标记已退款" : "取消标记"}
+                          {h.note ? ` · ${h.note}` : ""}
+                        </span>
+                        <span className="shrink-0 tabular-nums">
+                          {preciseDateTime(h.updated_at)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </Disclosure>
             )}
           </div>

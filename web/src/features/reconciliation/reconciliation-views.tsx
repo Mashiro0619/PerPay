@@ -949,7 +949,7 @@ export function ConflictDetailView({ conflictId, ...display }: IssueDisplay & { 
                 label={`一致字段（${matchingRows.length}）`}
                 defaultOpen={attentionRows.length === 0}
               >
-                {renderComparisonTable(matchingRows, "账本冲突一致字段对照")}
+                {() => renderComparisonTable(matchingRows, "账本冲突一致字段对照")}
               </Disclosure>
             )}
           </>
@@ -1373,21 +1373,23 @@ export function CandidateDetailView({
 
       {evidenceEntries.length > 0 && (
         <Disclosure label="原始匹配证据">
-          <div className="rounded-lg border bg-card px-4 py-3">
-            {evidenceEntries.map(([k, v]) => {
-              const label = auditFieldLabel(k);
-              return (
-                <MetaRow
-                  key={k}
-                  label={label}
-                  labelClassName={label === k ? "font-mono text-xs" : undefined}
-                  value={formatEvidenceValue(k, v)}
-                  mono={typeof v === "number" || (typeof v === "string" && /^[0-9a-f-]{12,}$/i.test(v))}
-                  wrap
-                />
-              );
-            })}
-          </div>
+          {() => (
+            <div className="rounded-lg border bg-card px-4 py-3">
+              {evidenceEntries.map(([k, v]) => {
+                const label = auditFieldLabel(k);
+                return (
+                  <MetaRow
+                    key={k}
+                    label={label}
+                    labelClassName={label === k ? "font-mono text-xs" : undefined}
+                    value={formatEvidenceValue(k, v)}
+                    mono={typeof v === "number" || (typeof v === "string" && /^[0-9a-f-]{12,}$/i.test(v))}
+                    wrap
+                  />
+                );
+              })}
+            </div>
+          )}
         </Disclosure>
       )}
 
