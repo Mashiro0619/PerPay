@@ -302,9 +302,36 @@ export function TestPaymentForm({
     }
     return items;
   }, [availableSites, requestedSiteId, missingRequested, requestedSiteQuery.isPending]);
+  const locked = submitting || demoReadOnly;
+  const siteSelect = useMemo(() => (
+    <Select
+      items={siteItems}
+      value={selectedSite}
+      onValueChange={(v) => {
+        if (!locked && typeof v === "string") {
+          setChoice({ requested: requestedSiteId, id: v });
+          setAttempt(null);
+        }
+      }}
+      disabled={siteItems.length === 0 || locked}
+    >
+      <SelectTrigger id={siteFieldId} className="w-full">
+        <SelectValue placeholder={sitesLoading ? "正在加载网站…" : "暂无可选网站"} />
+      </SelectTrigger>
+      <SelectContent align="start" alignItemWithTrigger={false}>
+        <SelectGroup>
+          {siteItems.map((item) => (
+            <SelectItem key={item.value} value={item.value}>
+              {item.label}
+            </SelectItem>
+          ))}
+        </SelectGroup>
+      </SelectContent>
+    </Select>
+  ), [siteItems, selectedSite, requestedSiteId, locked, siteFieldId, sitesLoading]);
   const targetSiteMissing =
     selectedSite === requestedSiteId && missingRequested && !requestedSiteQuery.isPending;
-  const cannotSubmit = submitting || demoReadOnly || !target || paused || needsAccount;
+  const cannotSubmit = locked || !target || paused || needsAccount;
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -379,30 +406,7 @@ export function TestPaymentForm({
       <FieldGroup>
         <Field>
           <FieldLabel htmlFor={siteFieldId}>目标网站</FieldLabel>
-          <Select
-            items={siteItems}
-            value={selectedSite}
-            onValueChange={(v) => {
-              if (!submitting && typeof v === "string") {
-                setChoice({ requested: requestedSiteId, id: v });
-                setAttempt(null);
-              }
-            }}
-            disabled={siteItems.length === 0 || submitting || demoReadOnly}
-          >
-            <SelectTrigger id={siteFieldId} className="w-full">
-              <SelectValue placeholder={sitesLoading ? "正在加载网站…" : "暂无可选网站"} />
-            </SelectTrigger>
-            <SelectContent align="start" alignItemWithTrigger={false}>
-              <SelectGroup>
-                {siteItems.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
+          {siteSelect}
           {!sitesLoading && siteItems.length === 0 && !demoReadOnly && (
             <FieldDescription>
               {accounts.some((account) => account.enabled && account.configured) ? (
@@ -441,7 +445,7 @@ export function TestPaymentForm({
               aria-invalid={Boolean(amountError) || undefined}
               placeholder={minimum}
               className="font-mono tabular-nums"
-              disabled={submitting || demoReadOnly}
+              disabled={locked}
             />
           </InputGroup>
           <div className="flex flex-wrap gap-1.5 pt-1">
@@ -453,7 +457,7 @@ export function TestPaymentForm({
                 aria-pressed={amountInput === preset}
                 variant={amountInput === preset ? "secondary" : "outline"}
                 className="tabular-nums"
-                disabled={submitting || demoReadOnly}
+                disabled={locked}
                 onClick={() => editAmount(preset)}
               >
                 ¥{preset}
