@@ -50,8 +50,8 @@ import { useDetailPair } from "@/hooks/use-detail-pair";
 import { buildConflictComparison, type ConflictComparisonRow } from "@/lib/conflict-comparison";
 import { useDetailActions, useReminderAction } from "@/lib/detail-actions";
 import { useOperationKey } from "@/lib/idempotency";
+import { auditFieldLabel } from "@/lib/audit-fields";
 import {
-  auditFieldLabel,
   CANDIDATE_STATUS_LABEL,
   CHECKOUT_STATUS_META,
   CONFLICT_ACTION_LABEL,

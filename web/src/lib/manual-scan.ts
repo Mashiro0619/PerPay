@@ -1,6 +1,20 @@
 import type { AlipayAccount, LedgerManualScanStatus } from "@/api/client";
-import { MANUAL_SCAN_UNAVAILABLE_LABEL } from "./labels";
+import { labelTable } from "./label-table";
 import { canCollect } from "./site-collection";
+
+export const MANUAL_SCAN_UNAVAILABLE_LABEL: Record<string, string> = labelTable({
+  demo_read_only: "本地演示环境未连接支付宝，暂不支持手动查账",
+  not_configured: "尚未完成收款账号密钥配置",
+  account_disabled: "该收款账号已停用",
+  transitioning: "查账服务正在启动或切换状态，请稍候",
+  stopped: "查账服务已停止",
+  stopping: "系统正在停止，暂不可查账",
+  storage_unavailable: "存储暂不可用，无法执行查账",
+  database_unavailable: "数据库暂不可用，无法执行查账",
+  in_progress: "已有查账任务正在执行",
+  maintenance: "系统维护期间暂停查账",
+  unavailable: "支付宝查账服务暂不可用",
+});
 
 type ScanStatus = LedgerManualScanStatus | undefined;
 

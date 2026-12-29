@@ -53,9 +53,9 @@ import { useAuth } from "@/context/auth";
 import { useDraftNavigation } from "@/context/drafts";
 import { useWorkspace } from "@/context/workspace";
 import { alipayApplicationUrl } from "@/lib/application-key";
-import { manualScanStatus, scanInFlight } from "@/lib/manual-scan";
+import { MANUAL_SCAN_UNAVAILABLE_LABEL, manualScanStatus, scanInFlight } from "@/lib/manual-scan";
 import { compactDateTime, preciseDateTime, shortId } from "@/lib/format";
-import { accountCollectionStatus, MANUAL_SCAN_UNAVAILABLE_LABEL } from "@/lib/labels";
+import { accountCollectionStatus } from "@/lib/labels";
 import { useDraftSave, useRevisionDraft } from "@/hooks/use-revision-draft";
 import { siteBasePath } from "@/lib/scope";
 import {

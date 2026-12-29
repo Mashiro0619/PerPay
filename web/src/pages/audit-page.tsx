@@ -52,12 +52,8 @@ import { AuditDetailView } from "@/features/audit/audit-detail-view";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
 import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { compactDateTime, preciseDateTime, shortId } from "@/lib/format";
-import {
-  ACTOR_TYPE_LABEL,
-  HEALTH_STATE_META,
-  auditActionLabel,
-  auditCategoryLabel,
-} from "@/lib/labels";
+import { ACTOR_TYPE_LABEL, auditActionLabel, auditCategoryLabel } from "@/lib/audit-labels";
+import { HEALTH_STATE_META } from "@/lib/labels";
 import { formatAuditClient } from "@/lib/session-device";
 import { parseMultiSiteParam, serializeMultiSiteParam } from "@/lib/site-filter";
 import {

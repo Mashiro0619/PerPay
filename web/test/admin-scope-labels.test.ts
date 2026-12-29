@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { auditFieldLabel } from "../src/lib/audit-fields";
+import { auditActionLabel, auditSubjectTypeLabel } from "../src/lib/audit-labels";
 import {
-  auditActionLabel,
-  auditFieldLabel,
-  auditSubjectTypeLabel,
   conflictReasonLabel,
   formatBytes,
   ledgerStateSpec,

@@ -13,14 +13,14 @@ import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { durationLabel, money, preciseDateTime, shortId } from "@/lib/format";
+import { auditFieldLabel } from "@/lib/audit-fields";
 import {
   ACTOR_TYPE_LABEL,
   AUDIT_SOURCE_LABEL,
   auditActionLabel,
   auditCategoryLabel,
-  auditFieldLabel,
   auditSubjectTypeLabel,
-} from "@/lib/labels";
+} from "@/lib/audit-labels";
 import { formatAuditClient } from "@/lib/session-device";
 import {
   type AuditEventDetail,
