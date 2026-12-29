@@ -129,8 +129,14 @@ describe("admin order notification summaries", () => {
         now: now + 5,
       });
       assertSummary(fixture, order.orderId, "PENDING", 2, 1);
+      assert.deepEqual(latestOrderNotification(fixture.database, order.orderId), {
+        event_type: "PAYMENT_DISPUTED", status: "PENDING", completed_at: null,
+      });
       finish(fixture, claim(fixture, now + 5), "ACKNOWLEDGED", now + 6);
       assertSummary(fixture, order.orderId, "ACKNOWLEDGED", 2, 2);
+      assert.deepEqual(latestOrderNotification(fixture.database, order.orderId), {
+        event_type: "PAYMENT_DISPUTED", status: "ACKNOWLEDGED", completed_at: new Date(now + 6).toISOString(),
+      });
     });
   });
 
