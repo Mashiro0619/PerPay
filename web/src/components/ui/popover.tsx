@@ -1,6 +1,7 @@
 import * as React from "react"
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
 import { cn } from "cn"
+import { styledSlot } from "./styled-slot"
 
 function Popover({ ...props }: PopoverPrimitive.Root.Props) {
   return <PopoverPrimitive.Root data-slot="popover" {...props} />
@@ -53,15 +54,11 @@ function PopoverPanel({
   )
 }
 
-function PopoverHeader({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="popover-header"
-      className={cn("flex flex-col gap-0.5 text-sm", className)}
-      {...props}
-    />
-  )
-}
+const PopoverHeader = styledSlot(
+  "div",
+  "popover-header",
+  "flex flex-col gap-0.5 text-sm"
+)
 
 function PopoverTitle({ className, ...props }: PopoverPrimitive.Title.Props) {
   return (

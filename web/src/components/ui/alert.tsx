@@ -1,6 +1,7 @@
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
+import { styledSlot } from "./styled-slot"
 
 const alertVariants = cva(
   "group/alert relative grid w-full gap-0.5 rounded-lg border px-3 py-2.5 text-left text-sm has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-2.5 has-data-[slot=alert-action]:sm:grid-cols-[1fr_auto] has-data-[slot=alert-action]:has-[>svg]:sm:grid-cols-[auto_1fr_auto] has-data-[slot=alert-action]:sm:gap-x-3 *:[svg]:row-span-2 *:[svg]:translate-y-0.5 *:[svg]:text-current *:[svg:not([class*='size-'])]:size-4",
@@ -41,46 +42,22 @@ function Alert({
   )
 }
 
-function AlertTitle({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="alert-title"
-      className={cn(
-        "font-medium group-has-[>svg]/alert:col-start-2 [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const AlertTitle = styledSlot(
+  "div",
+  "alert-title",
+  "font-medium group-has-[>svg]/alert:col-start-2 [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground"
+)
 
-function AlertDescription({
-  className,
-  ...props
-}: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="alert-description"
-      className={cn(
-        "text-sm text-pretty text-muted-foreground [&_a:not([data-slot=button]):not([class*='border'])]:underline [&_a:not([data-slot=button]):not([class*='border'])]:underline-offset-3 [&_a:not([data-slot=button]):not([class*='border'])]:hover:text-foreground [&>p:not(:last-child)]:mb-2",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const AlertDescription = styledSlot(
+  "div",
+  "alert-description",
+  "text-sm text-pretty text-muted-foreground [&_a:not([data-slot=button]):not([class*='border'])]:underline [&_a:not([data-slot=button]):not([class*='border'])]:underline-offset-3 [&_a:not([data-slot=button]):not([class*='border'])]:hover:text-foreground [&>p:not(:last-child)]:mb-2"
+)
 
-function AlertAction({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="alert-action"
-      className={cn(
-        "col-start-1 mt-2 flex shrink-0 flex-wrap items-center gap-2 group-has-[>svg]/alert:col-start-2 sm:col-start-2 sm:row-span-2 sm:row-start-1 sm:mt-0 sm:self-center sm:justify-self-end sm:group-has-[>svg]/alert:col-start-3",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const AlertAction = styledSlot(
+  "div",
+  "alert-action",
+  "col-start-1 mt-2 flex shrink-0 flex-wrap items-center gap-2 group-has-[>svg]/alert:col-start-2 sm:col-start-2 sm:row-span-2 sm:row-start-1 sm:mt-0 sm:self-center sm:justify-self-end sm:group-has-[>svg]/alert:col-start-3"
+)
 
 export { Alert, AlertTitle, AlertDescription, AlertAction }

@@ -1,28 +1,18 @@
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
+import { styledSlot } from "./styled-slot"
 
-function Empty({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="empty"
-      className={cn(
-        "flex w-full min-w-0 flex-1 flex-col items-center justify-center gap-4 rounded-xl border-dashed p-6 text-center text-balance",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const Empty = styledSlot(
+  "div",
+  "empty",
+  "flex w-full min-w-0 flex-1 flex-col items-center justify-center gap-4 rounded-xl border-dashed p-6 text-center text-balance"
+)
 
-function EmptyHeader({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="empty-header"
-      className={cn("flex max-w-sm flex-col items-center gap-2", className)}
-      {...props}
-    />
-  )
-}
+const EmptyHeader = styledSlot(
+  "div",
+  "empty-header",
+  "flex max-w-sm flex-col items-center gap-2"
+)
 
 const emptyMediaVariants = cva(
   "mb-2 flex shrink-0 items-center justify-center [&_svg]:pointer-events-none [&_svg]:shrink-0",
@@ -54,18 +44,11 @@ function EmptyMedia({
   )
 }
 
-function EmptyTitle({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="empty-title"
-      className={cn(
-        "text-sm font-medium tracking-tight",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const EmptyTitle = styledSlot(
+  "div",
+  "empty-title",
+  "text-sm font-medium tracking-tight"
+)
 
 function EmptyDescription({ className, ...props }: React.ComponentProps<"p">) {
   return (
@@ -80,18 +63,11 @@ function EmptyDescription({ className, ...props }: React.ComponentProps<"p">) {
   )
 }
 
-function EmptyContent({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="empty-content"
-      className={cn(
-        "flex w-full max-w-sm min-w-0 flex-col items-center gap-2.5 text-sm text-balance",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const EmptyContent = styledSlot(
+  "div",
+  "empty-content",
+  "flex w-full max-w-sm min-w-0 flex-col items-center gap-2.5 text-sm text-balance"
+)
 
 export {
   Empty,

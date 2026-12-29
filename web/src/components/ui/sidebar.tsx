@@ -4,6 +4,7 @@ import { mergeProps } from "@base-ui/react/merge-props"
 import { useRender } from "@base-ui/react/use-render"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
+import { styledSlot } from "./styled-slot"
 
 import { useIsMobile } from "@/hooks/use-mobile"
 import { Button } from "@/components/ui/button"
@@ -279,18 +280,11 @@ function SidebarRail({ className, ...props }: React.ComponentProps<"button">) {
   )
 }
 
-function SidebarInset({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="sidebar-inset"
-      className={cn(
-        "relative flex min-w-0 flex-1 flex-col bg-background transition-[margin] duration-200 ease-linear md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-sm md:peer-data-[variant=inset]:peer-data-[collapsible=offcanvas]:ml-2 dark:md:peer-data-[variant=inset]:ring-1 dark:md:peer-data-[variant=inset]:ring-border",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const SidebarInset = styledSlot(
+  "div",
+  "sidebar-inset",
+  "relative flex min-w-0 flex-1 flex-col bg-background transition-[margin] duration-200 ease-linear md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-sm md:peer-data-[variant=inset]:peer-data-[collapsible=offcanvas]:ml-2 dark:md:peer-data-[variant=inset]:ring-1 dark:md:peer-data-[variant=inset]:ring-border"
+)
 
 function SidebarHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (

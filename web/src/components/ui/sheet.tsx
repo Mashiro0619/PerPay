@@ -1,8 +1,8 @@
 "use client"
 
-import * as React from "react"
 import { Dialog as SheetPrimitive } from "@base-ui/react/dialog"
 import { cn } from "cn"
+import { styledSlot } from "./styled-slot"
 
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
@@ -75,15 +75,11 @@ function SheetContent({
   )
 }
 
-function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="sheet-header"
-      className={cn("flex flex-col gap-0.5 p-4", className)}
-      {...props}
-    />
-  )
-}
+const SheetHeader = styledSlot(
+  "div",
+  "sheet-header",
+  "flex flex-col gap-0.5 p-4"
+)
 
 function SheetTitle({ className, ...props }: SheetPrimitive.Title.Props) {
   return (

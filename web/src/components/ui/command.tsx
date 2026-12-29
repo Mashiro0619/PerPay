@@ -3,6 +3,7 @@
 import * as React from "react"
 import { Command as CommandPrimitive } from "cmdk"
 import { cn } from "cn"
+import { styledSlot } from "./styled-slot"
 
 import {
   Dialog,
@@ -236,21 +237,11 @@ function CommandItem({
   )
 }
 
-function CommandShortcut({
-  className,
-  ...props
-}: React.ComponentProps<"span">) {
-  return (
-    <span
-      data-slot="command-shortcut"
-      className={cn(
-        "ml-auto text-xs tracking-widest text-muted-foreground group-data-selected/command-item:text-foreground",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const CommandShortcut = styledSlot(
+  "span",
+  "command-shortcut",
+  "ml-auto text-xs tracking-widest text-muted-foreground group-data-selected/command-item:text-foreground"
+)
 
 export {
   Command,

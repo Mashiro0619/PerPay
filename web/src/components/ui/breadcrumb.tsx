@@ -2,6 +2,7 @@ import * as React from "react"
 import { mergeProps } from "@base-ui/react/merge-props"
 import { useRender } from "@base-ui/react/use-render"
 import { cn } from "cn"
+import { styledSlot } from "./styled-slot"
 import { ChevronRightIcon } from "lucide-react"
 
 function Breadcrumb({ className, ...props }: React.ComponentProps<"nav">) {
@@ -15,28 +16,17 @@ function Breadcrumb({ className, ...props }: React.ComponentProps<"nav">) {
   )
 }
 
-function BreadcrumbList({ className, ...props }: React.ComponentProps<"ol">) {
-  return (
-    <ol
-      data-slot="breadcrumb-list"
-      className={cn(
-        "flex flex-wrap items-center gap-1.5 text-sm wrap-break-word text-muted-foreground",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const BreadcrumbList = styledSlot(
+  "ol",
+  "breadcrumb-list",
+  "flex flex-wrap items-center gap-1.5 text-sm wrap-break-word text-muted-foreground"
+)
 
-function BreadcrumbItem({ className, ...props }: React.ComponentProps<"li">) {
-  return (
-    <li
-      data-slot="breadcrumb-item"
-      className={cn("inline-flex items-center gap-1", className)}
-      {...props}
-    />
-  )
-}
+const BreadcrumbItem = styledSlot(
+  "li",
+  "breadcrumb-item",
+  "inline-flex items-center gap-1"
+)
 
 function BreadcrumbLink({
   className,

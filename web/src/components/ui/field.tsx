@@ -1,21 +1,15 @@
 import { useMemo } from "react"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
+import { styledSlot } from "./styled-slot"
 
 import { Label } from "@/components/ui/label"
 
-function FieldGroup({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="field-group"
-      className={cn(
-        "group/field-group @container/field-group flex w-full min-w-0 flex-col gap-5 data-[slot=checkbox-group]:gap-3 *:data-[slot=field-group]:gap-4",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const FieldGroup = styledSlot(
+  "div",
+  "field-group",
+  "group/field-group @container/field-group flex w-full min-w-0 flex-col gap-5 data-[slot=checkbox-group]:gap-3 *:data-[slot=field-group]:gap-4"
+)
 
 const fieldVariants = cva(
   "group/field flex w-full min-w-0 gap-2",
