@@ -1,27 +1,20 @@
 import type { CheckoutViewState } from "./checkout-view.ts";
 
-export const CHECKOUT_LOCALES = ["auto", "zh-CN", "zh-TW", "en"] as const;
-export type CheckoutLocale = (typeof CHECKOUT_LOCALES)[number];
-
 export const RESOLVED_CHECKOUT_LOCALES = ["zh-CN", "zh-TW", "en"] as const;
 export type ResolvedCheckoutLocale = (typeof RESOLVED_CHECKOUT_LOCALES)[number];
-
+export const CHECKOUT_LOCALES = ["auto", ...RESOLVED_CHECKOUT_LOCALES] as const;
+export type CheckoutLocale = (typeof CHECKOUT_LOCALES)[number];
 export const DEFAULT_CHECKOUT_LOCALE: CheckoutLocale = "zh-CN";
 
-export const CHECKOUT_LOCALE_LABELS: Readonly<Record<CheckoutLocale, string>> =
-  Object.freeze({
-    auto: "跟随买家浏览器",
-    "zh-CN": "简体中文",
-    "zh-TW": "繁體中文",
-    en: "English",
-  });
-
-export const RESOLVED_CHECKOUT_LOCALE_LABELS: Readonly<
-  Record<ResolvedCheckoutLocale, string>
-> = Object.freeze({
+export const RESOLVED_CHECKOUT_LOCALE_LABELS: Readonly<Record<ResolvedCheckoutLocale, string>> = Object.freeze({
   "zh-CN": "简体中文",
   "zh-TW": "繁體中文",
   en: "English",
+});
+
+export const CHECKOUT_LOCALE_LABELS: Readonly<Record<CheckoutLocale, string>> = Object.freeze({
+  auto: "跟随买家浏览器",
+  ...RESOLVED_CHECKOUT_LOCALE_LABELS,
 });
 
 export function isCheckoutLocale(value: unknown): value is CheckoutLocale {
@@ -40,433 +33,259 @@ export function isResolvedCheckoutLocale(
   );
 }
 
+const MAX_ACCEPT_LANGUAGE_LENGTH = 256;
+const MAX_ACCEPT_LANGUAGE_ENTRIES = 16;
 const EXPLICIT_LANGUAGE_TAG_PATTERN = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/;
 
-function normalizeLocaleTag(tag: string): string {
-  return tag.trim().toLowerCase().replaceAll("_", "-");
-}
-
-function isExplicitLanguageTag(tag: string): boolean {
-  const normalized = normalizeLocaleTag(tag);
-  return normalized.length > 0 && normalized !== "*" && EXPLICIT_LANGUAGE_TAG_PATTERN.test(normalized);
-}
-
 function matchLocaleTag(tag: string): ResolvedCheckoutLocale | null {
-  const normalized = normalizeLocaleTag(tag);
-  if (!normalized || normalized === "*") return null;
-  if (
-    normalized === "zh-tw" ||
-    normalized === "zh-hk" ||
-    normalized === "zh-mo" ||
-    normalized === "zh-hant" ||
-    normalized.startsWith("zh-hant-") ||
-    normalized.startsWith("zh-tw-") ||
-    normalized.startsWith("zh-hk-") ||
-    normalized.startsWith("zh-mo-")
-  ) {
-    return "zh-TW";
-  }
-  if (normalized === "zh" || normalized.startsWith("zh-")) {
-    return "zh-CN";
-  }
-  if (normalized === "en" || normalized.startsWith("en-")) {
-    return "en";
-  }
+  if (/^zh-(?:tw|hk|mo|hant)(?:-|$)/.test(tag)) return "zh-TW";
+  if (tag === "zh" || tag.startsWith("zh-")) return "zh-CN";
+  if (tag === "en" || tag.startsWith("en-")) return "en";
   return null;
 }
 
-/**
- * Parse an HTTP Accept-Language header honoring q-weights and return the best
- * supported checkout locale: matches zh-TW / zh-CN / en first, falls back to
- * en when an explicit non-Chinese/English language is requested, and falls back
- * to zh-CN when the header is missing, wildcard-only, or malformed.
- */
-const MAX_ACCEPT_LANGUAGE_LENGTH = 256;
-const MAX_ACCEPT_LANGUAGE_ENTRIES = 16;
-
-export function parseAcceptLanguage(
-  header: string | null | undefined,
-): ResolvedCheckoutLocale {
-  if (!header || typeof header !== "string") return "zh-CN";
-  const entries = header
-    .slice(0, MAX_ACCEPT_LANGUAGE_LENGTH)
-    .split(",", MAX_ACCEPT_LANGUAGE_ENTRIES)
-    .map((part, index) => {
-      const [rawTag = "", ...params] = part.split(";", 4);
-      let q = 1;
-      for (const param of params) {
-        const match = /^\s*q\s*=\s*(.+?)\s*$/i.exec(param);
-        if (match?.[1] !== undefined) {
-          q = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(match[1])
-            ? Number.parseFloat(match[1])
-            : 0;
+// Browser preferences are ordered. HTTP also supplies weights, with order
+// breaking ties. An explicit unsupported language only affects the fallback.
+function preferredLocale(entries: readonly string[], weighted: boolean): ResolvedCheckoutLocale {
+  let best: ResolvedCheckoutLocale | null = null;
+  let weight = 0;
+  let fallback: ResolvedCheckoutLocale = "zh-CN";
+  const limit = Math.min(entries.length, MAX_ACCEPT_LANGUAGE_ENTRIES);
+  for (let i = 0; i < limit; i++) {
+    let tag = entries[i]!;
+    let q = 1;
+    if (weighted && tag.includes(";")) {
+      const parts = tag.split(";", 4);
+      tag = parts[0]!;
+      for (let j = 1; j < parts.length; j++) {
+        const value = /^\s*q\s*=\s*(.+?)\s*$/i.exec(parts[j]!)?.[1];
+        if (value !== undefined) {
+          q = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(value) ? Number.parseFloat(value) : 0;
         }
       }
-      return { tag: rawTag.trim(), q, index };
-    })
-    .filter((entry) => entry.tag.length > 0 && entry.q > 0)
-    .sort((a, b) => (b.q !== a.q ? b.q - a.q : a.index - b.index));
-
-  let hasExplicitOtherLanguage = false;
-  for (const entry of entries) {
-    const matched = matchLocaleTag(entry.tag);
-    if (matched) return matched;
-    if (isExplicitLanguageTag(entry.tag)) {
-      hasExplicitOtherLanguage = true;
+    }
+    if (q <= weight) continue;
+    const normalized = tag.trim().toLowerCase().replaceAll("_", "-");
+    const locale = matchLocaleTag(normalized);
+    if (locale) {
+      if (q === 1) return locale;
+      best = locale;
+      weight = q;
+    } else if (EXPLICIT_LANGUAGE_TAG_PATTERN.test(normalized)) {
+      fallback = "en";
     }
   }
-  return hasExplicitOtherLanguage ? "en" : "zh-CN";
+  return best ?? fallback;
+}
+
+export function parseAcceptLanguage(header: string | null | undefined): ResolvedCheckoutLocale {
+  if (!header || typeof header !== "string") return "zh-CN";
+  return preferredLocale(header.slice(0, MAX_ACCEPT_LANGUAGE_LENGTH).split(",", MAX_ACCEPT_LANGUAGE_ENTRIES), true);
 }
 
 export function resolveCheckoutLocale(
   configured: CheckoutLocale | null | undefined,
-  acceptLanguageOrLanguages?: string | readonly string[] | null,
+  preferences?: string | readonly string[] | null,
 ): ResolvedCheckoutLocale {
   if (isResolvedCheckoutLocale(configured)) return configured;
-  if (configured === "auto") {
-    if (Array.isArray(acceptLanguageOrLanguages)) {
-      const limit = Math.min(acceptLanguageOrLanguages.length, MAX_ACCEPT_LANGUAGE_ENTRIES);
-      let hasExplicitOtherLanguage = false;
-      for (let i = 0; i < limit; i += 1) {
-        const tag = acceptLanguageOrLanguages[i]!;
-        const matched = matchLocaleTag(tag);
-        if (matched) return matched;
-        if (isExplicitLanguageTag(tag)) {
-          hasExplicitOtherLanguage = true;
-        }
-      }
-      return hasExplicitOtherLanguage ? "en" : "zh-CN";
-    }
-    return parseAcceptLanguage(
-      typeof acceptLanguageOrLanguages === "string"
-        ? acceptLanguageOrLanguages
-        : null,
-    );
-  }
-  return "zh-CN";
+  if (configured !== "auto") return "zh-CN";
+  return Array.isArray(preferences)
+    ? preferredLocale(preferences, false)
+    : parseAcceptLanguage(typeof preferences === "string" ? preferences : null);
 }
 
-export interface CheckoutMessages {
-  readonly states: Readonly<
-    Record<CheckoutViewState, { readonly badge: string; readonly heading: string; readonly detail: string }>
-  >;
-  readonly pageTitle: (subject: string, systemName: string) => string;
-  readonly confirmedTabTitle: (systemName: string) => string;
-  readonly loadingHeading: string;
-  readonly loadingDescription: string;
-  readonly loadingBadge: string;
-  readonly suspendedHeading: string;
-  readonly suspendedBadge: string;
-  readonly suspendedDetail: string;
-  readonly suspendedStatusLive: string;
-  readonly countdownPrefix: string;
-  readonly amountLabels: {
-    readonly payable: string;
-    readonly paid: string;
-    readonly order: string;
-  };
-  readonly copyAmountAria: (formatted: string) => string;
-  readonly copyAmountTitle: string;
-  readonly copyAmountSuccess: (formatted: string) => string;
-  readonly copyOrderNoAria: (orderNo: string) => string;
-  readonly copyOrderNoTitle: string;
-  readonly copyOrderNoSuccess: string;
-  readonly copyUnsupported: string;
-  readonly actions: {
-    readonly returnMerchant: string;
-    readonly returnMerchantCountdown: (seconds: number) => string;
-    readonly stayOnPage: string;
-    readonly returnMerchantResolve: string;
-    readonly openAlipay: string;
-    readonly queryOpen: string;
-    readonly reviewPayment: string;
-    readonly resumePayment: string;
-    readonly queryTerminal: string;
-    readonly queryDisputed: string;
-    readonly queryClosed: string;
-    readonly retryOrder: string;
-    readonly reloadPage: string;
-  };
-  readonly qr: {
-    readonly triggerAria: string;
-    readonly triggerTitle: string;
-    readonly alt: string;
-    readonly dialogTitle: string;
-    readonly dialogCloseAria: string;
-    readonly dialogAlt: string;
-    readonly dialogDescription: string;
-    readonly zoom: string;
-    readonly copy: string;
-    readonly copied: string;
-    readonly save: string;
-    readonly failedTitle: string;
-    readonly failedRetry: string;
-    readonly saveSuccess: string;
-    readonly saveFailed: string;
-    readonly copySuccess: string;
-    readonly copyFailed: string;
-    readonly copyUnsupported: string;
-  };
-  readonly alipayLaunch: {
-    readonly wechatBlocked: string;
-    readonly launching: (amount: string) => string;
-    readonly launchingCopied: (amount: string) => string;
-    readonly unavailable: string;
-    readonly unsupported: string;
-  };
-  readonly instructions: {
-    readonly desktop: (amount: string) => string;
-    readonly mobileLaunch: (amount: string) => string;
-    readonly mobileScan: (amount: string) => string;
-  };
-  readonly summary: {
-    readonly regionLabel: string;
-    readonly heading: string;
-    readonly paymentHeading: string;
-    readonly product: string;
-    readonly merchantOrderNo: string;
-    readonly originalAmount: string;
-    readonly adjustment: string;
-    readonly actualPayable: string;
-    readonly refundFullTitle: string;
-    readonly refundPartialTitle: string;
-    readonly refundDetail: string;
-    readonly highlightsHeading: string;
-    readonly faqHeading: string;
-    readonly supportQrTrigger: string;
-    readonly supportQrTitle: string;
-    readonly supportQrHint: string;
-    readonly standeeHeader: string;
-    readonly standeeFooter: string;
-    readonly confirmedGuideCta: string;
-  };
-  readonly helpDefaultLabel: string;
-  readonly localeSwitcher: {
-    readonly label: string;
-    readonly ariaCurrent: (localeLabel: string) => string;
-  };
-  readonly theme: {
-    readonly label: string;
-    readonly ariaCurrent: (modeLabel: string) => string;
-    readonly light: string;
-    readonly dark: string;
-    readonly system: string;
-  };
-  readonly controller: {
-    readonly stillChecking: string;
-    readonly offline: string;
-    readonly online: string;
-    readonly checking: string;
-    readonly queryIncompleteOrder: string;
-    readonly queryIncompleteMissing: string;
-    readonly rateLimited: string;
-    readonly refreshUnavailable: string;
-    readonly queueWaiting: (seconds: number) => string;
-    readonly scanning: string;
-    readonly reconciling: string;
-    readonly notFoundCompleted: string;
-    readonly waitingForCoverage: string;
-    readonly verificationFailed: string;
-    readonly syncing: string;
-    readonly queryFailedOrder: string;
-    readonly refreshTimeout: string;
-  };
-  readonly rejection: {
-    readonly notFoundTitle: string;
-    readonly notFoundDetail: string;
-    readonly rateLimitedTitle: string;
-    readonly rateLimitedDetail: string;
-    readonly reload: string;
-  };
-  readonly preview: {
-    readonly sampleProduct: string;
-    readonly unnamed: string;
-    readonly expiresSample: string;
-  };
-}
+// The default text defines the fields and formatter signatures. All translations
+// must cover every checkout state and match the same nested, read-only shape.
+const simplifiedChinese = {
+  states: {
+    UNPAID: { badge: "待付款", heading: "支付宝付款", detail: "" },
+    CONFIRMED: { badge: "已付款", heading: "付款成功", detail: "收款已确认。如商家页面尚未更新，请刷新原订单，勿重复付款。" },
+    DISPUTED: {
+      badge: "核实中",
+      heading: "付款待商家核实",
+      detail: "请勿重复付款，联系商家核对付款记录即可。",
+    },
+    CLOSED: {
+      badge: "已关闭",
+      heading: "订单已关闭",
+      detail: "请勿继续付款。如已扣款，请联系商家核对。",
+    },
+    EXPIRED: {
+      badge: "已过期",
+      heading: "付款时间已过",
+      detail:
+        "如已完成付款，请点击“刷新付款状态”；若仍未确认，请联系商家，勿重复付款。",
+    },
+    NOT_FOUND: {
+      badge: "订单不可用",
+      heading: "找不到这个订单",
+      detail: "链接已失效或不完整。已付款请联系商家核对，勿重复付款。未付款请向商家获取新链接。",
+    },
+    RATE_LIMITED: {
+      badge: "稍后自动重试",
+      heading: "当前访问较多",
+      detail: "",
+    },
+    UNAVAILABLE: {
+      badge: "暂不可用",
+      heading: "收银台暂不可用",
+      detail: "请暂勿付款，页面会自动重试。",
+    },
+  } satisfies Record<CheckoutViewState, { badge: string; heading: string; detail: string }>,
+  pageTitle: (subject: string, systemName: string) => `${subject} | ${systemName} 收银台`,
+  confirmedTabTitle: (systemName: string) => `✓ 付款成功 | ${systemName}`,
+  loadingHeading: "正在加载收银台…",
+  loadingDescription:
+    "页面正在准备中，请稍候；如长时间未显示二维码，请刷新页面或更换浏览器打开。",
+  loadingBadge: "加载中",
+  suspendedHeading: "请暂勿付款",
+  suspendedBadge: "等待状态确认",
+  suspendedDetail: "付款时间已到，正在为您确认订单状态。",
+  suspendedStatusLive: "付款时间已到，请暂勿付款。",
+  countdownPrefix: "剩余 ",
+  amountLabels: {
+    payable: "应付金额",
+    paid: "实付金额",
+    order: "商品原价",
+  },
+  copyAmountAria: (formatted: string) => `应付金额 ${formatted}，点击复制`,
+  copyAmountTitle: "点击复制应付金额",
+  copyAmountSuccess: (formatted: string) => `已复制应付金额 ${formatted}`,
+  copyOrderNoAria: (orderNo: string) => `商家订单号 ${orderNo}，点击复制`,
+  copyOrderNoTitle: "点击复制商家订单号",
+  copyOrderNoSuccess: "已复制商家订单号",
+  copyUnsupported: "当前浏览器不支持自动复制，请长按手动复制。",
+  actions: {
+    returnMerchant: "返回商家",
+    returnMerchantCountdown: (seconds: number) => `返回商家 (${seconds}s)`,
+    stayOnPage: "留在当前页",
+    returnMerchantResolve: "返回商家处理",
+    openAlipay: "打开支付宝",
+    queryOpen: "我已付款，查询状态",
+    reviewPayment: "核对付款结果",
+    resumePayment: "还没付款，返回付款码",
+    queryTerminal: "刷新付款状态",
+    queryDisputed: "刷新核实结果",
+    queryClosed: "已付款？刷新确认",
+    retryOrder: "重新获取订单",
+    reloadPage: "刷新页面",
+  },
+  qr: {
+    triggerAria: "放大付款二维码",
+    triggerTitle: "点击放大付款二维码",
+    alt: "用于支付此订单的支付宝付款二维码",
+    dialogTitle: "付款二维码",
+    dialogCloseAria: "关闭二维码",
+    dialogAlt: "放大的支付宝付款二维码",
+    dialogDescription: "请按此金额付款，勿重复付款。",
+    zoom: "放大二维码",
+    copy: "复制二维码",
+    copied: "已复制",
+    save: "保存二维码",
+    failedTitle: "二维码加载失败",
+    failedRetry: "重新加载二维码",
+    saveSuccess: "二维码已开始下载，请保存后用支付宝扫码付款。",
+    saveFailed: "二维码图片保存失败，请重试或截图。",
+    copySuccess: "已复制二维码图片，可直接粘贴或扫码付款。",
+    copyFailed: "复制失败，请保存二维码或截图。",
+    copyUnsupported: "浏览器不支持复制图片，请保存二维码或截图。",
+  },
+  alipayLaunch: {
+    wechatBlocked:
+      "微信或 QQ 内置浏览器不支持直接唤起支付宝，请点击右上角选择“在浏览器打开”，或保存二维码扫码付款。",
+    launching: (amount: string) =>
+      `正在打开支付宝，请严格按 ${amount} 付款；如未自动跳转，请保存二维码后扫码。`,
+    launchingCopied: (amount: string) =>
+      `已复制应付金额 ${amount}，正在打开支付宝；如未自动跳转，请保存二维码后扫码。`,
+    unavailable: "暂时无法打开支付宝，请保存二维码后扫码付款。",
+    unsupported: "此订单不支持直接打开支付宝，请保存二维码后扫码付款。",
+  },
+  instructions: {
+    desktop: (amount: string) =>
+      `打开支付宝「扫一扫」，严格按 ${amount} 付款，切勿修改金额。`,
+    mobileLaunch: (amount: string) =>
+      `点「打开支付宝」或扫码，严格按 ${amount} 付款`,
+    mobileScan: (amount: string) =>
+      `保存二维码后用支付宝扫一扫，严格按 ${amount} 付款`,
+  },
+  summary: {
+    regionLabel: "订单信息",
+    heading: "订单信息",
+    paymentHeading: "付款信息",
+    product: "商品",
+    merchantOrderNo: "商家订单号",
+    originalAmount: "商品原价",
+    adjustment: "金额调整",
+    actualPayable: "实际应付",
+    refundFullTitle: "订单已有全额退款记录",
+    refundPartialTitle: "订单已有部分退款记录",
+    refundDetail: "具体退款金额与到账进度请联系商家确认。",
+    highlightsHeading: "权益与须知",
+    faqHeading: "常见问题",
+    supportQrTrigger: "扫码联系客服",
+    supportQrTitle: "联系客服",
+    supportQrHint: "扫码添加客服，或先保存二维码。",
+    standeeHeader: "支付宝扫一扫付款",
+    standeeFooter: "请按页面应付金额准确支付",
+    confirmedGuideCta: "立即前往",
+  },
+  helpDefaultLabel: "商家帮助",
+  localeSwitcher: {
+    label: "语言",
+    ariaCurrent: (localeLabel: string) => `语言，当前${localeLabel}`,
+  },
+  theme: {
+    label: "外观",
+    ariaCurrent: (modeLabel: string) => `外观，当前${modeLabel}`,
+    light: "浅色",
+    dark: "深色",
+    system: "跟随系统",
+  },
+  controller: {
+    stillChecking: "仍在查询付款结果，页面会自动更新，请勿重复付款。",
+    offline: "网络已断开，恢复连接后会自动刷新订单状态。",
+    online: "网络已恢复，正在刷新订单状态…",
+    checking: "正在查询付款结果，请勿重复付款。",
+    queryIncompleteOrder:
+      "本次查询未完成，页面会继续自动刷新，请勿重复付款。",
+    queryIncompleteMissing: "暂时无法获取订单，页面会继续自动刷新。",
+    rateLimited: "查询过于频繁，请稍候，页面会自动刷新。",
+    refreshUnavailable: "订单状态暂时无法刷新，当前显示的是上次获取的结果。",
+    queueWaiting: (seconds: number) =>
+      `正在排队查询，约 ${seconds} 秒后再次查账，请勿重复付款。`,
+    waitingForCoverage: "账单还没同步，稍后会自动核对，请勿重复付款。",
+    scanning: "正在查询付款记录，请勿重复付款。",
+    reconciling: "正在确认付款结果，请勿重复付款。",
+    notFoundCompleted:
+      "暂未查到付款。若支付宝已扣款，请等待自动更新或联系商家核对，勿重复付款。",
+    verificationFailed:
+      "本次查账失败，付款结果尚不确定。页面会自动刷新，请勿重复付款。",
+    syncing: "付款结果同步中，页面会自动刷新，请勿重复付款。",
+    queryFailedOrder: "查询暂时失败，页面会继续自动刷新，请勿重复付款。",
+    refreshTimeout: "刷新超时，页面会自动重试。",
+  },
+  rejection: {
+    notFoundTitle: "收银台不存在",
+    notFoundDetail: "已付款请联系商家核对，勿重复付款。未付款请向商家获取新的付款链接。",
+    rateLimitedTitle: "请求过于频繁，请稍后重试",
+    rateLimitedDetail: "请稍后重新加载页面。",
+    reload: "重新加载页面",
+  },
+  preview: {
+    sampleProduct: "示例商品 · 专业版年度订阅",
+    unnamed: "未命名收银台",
+    expiresSample: "剩余 04:58",
+  },
+};
+
+type MessageShape<T> = T extends string ? string
+  : T extends (...args: never[]) => string ? T
+  : { readonly [K in keyof T]: MessageShape<T[K]> };
+
+export type CheckoutMessages = MessageShape<typeof simplifiedChinese>;
 
 const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
-  "zh-CN": {
-    states: {
-      UNPAID: { badge: "待付款", heading: "支付宝付款", detail: "" },
-      CONFIRMED: { badge: "已付款", heading: "付款成功", detail: "收款已确认。如商家页面尚未更新，请刷新原订单，勿重复付款。" },
-      DISPUTED: {
-        badge: "核实中",
-        heading: "付款待商家核实",
-        detail: "请勿重复付款，联系商家核对付款记录即可。",
-      },
-      CLOSED: {
-        badge: "已关闭",
-        heading: "订单已关闭",
-        detail: "请勿继续付款。如已扣款，请联系商家核对。",
-      },
-      EXPIRED: {
-        badge: "已过期",
-        heading: "付款时间已过",
-        detail:
-          "如已完成付款，请点击“刷新付款状态”；若仍未确认，请联系商家，勿重复付款。",
-      },
-      NOT_FOUND: {
-        badge: "订单不可用",
-        heading: "找不到这个订单",
-        detail: "链接已失效或不完整。已付款请联系商家核对，勿重复付款。未付款请向商家获取新链接。",
-      },
-      RATE_LIMITED: {
-        badge: "稍后自动重试",
-        heading: "当前访问较多",
-        detail: "",
-      },
-      UNAVAILABLE: {
-        badge: "暂不可用",
-        heading: "收银台暂不可用",
-        detail: "请暂勿付款，页面会自动重试。",
-      },
-    },
-    pageTitle: (subject, systemName) => `${subject} | ${systemName} 收银台`,
-    confirmedTabTitle: (systemName) => `✓ 付款成功 | ${systemName}`,
-    loadingHeading: "正在加载收银台…",
-    loadingDescription:
-      "页面正在准备中，请稍候；如长时间未显示二维码，请刷新页面或更换浏览器打开。",
-    loadingBadge: "加载中",
-    suspendedHeading: "请暂勿付款",
-    suspendedBadge: "等待状态确认",
-    suspendedDetail: "付款时间已到，正在为您确认订单状态。",
-    suspendedStatusLive: "付款时间已到，请暂勿付款。",
-    countdownPrefix: "剩余 ",
-    amountLabels: {
-      payable: "应付金额",
-      paid: "实付金额",
-      order: "商品原价",
-    },
-    copyAmountAria: (formatted) => `应付金额 ${formatted}，点击复制`,
-    copyAmountTitle: "点击复制应付金额",
-    copyAmountSuccess: (formatted) => `已复制应付金额 ${formatted}`,
-    copyOrderNoAria: (orderNo) => `商家订单号 ${orderNo}，点击复制`,
-    copyOrderNoTitle: "点击复制商家订单号",
-    copyOrderNoSuccess: "已复制商家订单号",
-    copyUnsupported: "当前浏览器不支持自动复制，请长按手动复制。",
-    actions: {
-      returnMerchant: "返回商家",
-      returnMerchantCountdown: (seconds) => `返回商家 (${seconds}s)`,
-      stayOnPage: "留在当前页",
-      returnMerchantResolve: "返回商家处理",
-      openAlipay: "打开支付宝",
-      queryOpen: "我已付款，查询状态",
-      reviewPayment: "核对付款结果",
-      resumePayment: "还没付款，返回付款码",
-      queryTerminal: "刷新付款状态",
-      queryDisputed: "刷新核实结果",
-      queryClosed: "已付款？刷新确认",
-      retryOrder: "重新获取订单",
-      reloadPage: "刷新页面",
-    },
-    qr: {
-      triggerAria: "放大付款二维码",
-      triggerTitle: "点击放大付款二维码",
-      alt: "用于支付此订单的支付宝付款二维码",
-      dialogTitle: "付款二维码",
-      dialogCloseAria: "关闭二维码",
-      dialogAlt: "放大的支付宝付款二维码",
-      dialogDescription: "请按此金额付款，勿重复付款。",
-      zoom: "放大二维码",
-      copy: "复制二维码",
-      copied: "已复制",
-      save: "保存二维码",
-      failedTitle: "二维码加载失败",
-      failedRetry: "重新加载二维码",
-      saveSuccess: "二维码已开始下载，请保存后用支付宝扫码付款。",
-      saveFailed: "二维码图片保存失败，请重试或截图。",
-      copySuccess: "已复制二维码图片，可直接粘贴或扫码付款。",
-      copyFailed: "复制失败，请保存二维码或截图。",
-      copyUnsupported: "浏览器不支持复制图片，请保存二维码或截图。",
-    },
-    alipayLaunch: {
-      wechatBlocked:
-        "微信或 QQ 内置浏览器不支持直接唤起支付宝，请点击右上角选择“在浏览器打开”，或保存二维码扫码付款。",
-      launching: (amount) =>
-        `正在打开支付宝，请严格按 ${amount} 付款；如未自动跳转，请保存二维码后扫码。`,
-      launchingCopied: (amount) =>
-        `已复制应付金额 ${amount}，正在打开支付宝；如未自动跳转，请保存二维码后扫码。`,
-      unavailable: "暂时无法打开支付宝，请保存二维码后扫码付款。",
-      unsupported: "此订单不支持直接打开支付宝，请保存二维码后扫码付款。",
-    },
-    instructions: {
-      desktop: (amount) =>
-        `打开支付宝「扫一扫」，严格按 ${amount} 付款，切勿修改金额。`,
-      mobileLaunch: (amount) =>
-        `点「打开支付宝」或扫码，严格按 ${amount} 付款`,
-      mobileScan: (amount) =>
-        `保存二维码后用支付宝扫一扫，严格按 ${amount} 付款`,
-    },
-    summary: {
-      regionLabel: "订单信息",
-      heading: "订单信息",
-      paymentHeading: "付款信息",
-      product: "商品",
-      merchantOrderNo: "商家订单号",
-      originalAmount: "商品原价",
-      adjustment: "金额调整",
-      actualPayable: "实际应付",
-      refundFullTitle: "订单已有全额退款记录",
-      refundPartialTitle: "订单已有部分退款记录",
-      refundDetail: "具体退款金额与到账进度请联系商家确认。",
-      highlightsHeading: "权益与须知",
-      faqHeading: "常见问题",
-      supportQrTrigger: "扫码联系客服",
-      supportQrTitle: "联系客服",
-      supportQrHint: "扫码添加客服，或先保存二维码。",
-      standeeHeader: "支付宝扫一扫付款",
-      standeeFooter: "请按页面应付金额准确支付",
-      confirmedGuideCta: "立即前往",
-    },
-    helpDefaultLabel: "商家帮助",
-    localeSwitcher: {
-      label: "语言",
-      ariaCurrent: (localeLabel) => `语言，当前${localeLabel}`,
-    },
-    theme: {
-      label: "外观",
-      ariaCurrent: (modeLabel) => `外观，当前${modeLabel}`,
-      light: "浅色",
-      dark: "深色",
-      system: "跟随系统",
-    },
-    controller: {
-      stillChecking: "仍在查询付款结果，页面会自动更新，请勿重复付款。",
-      offline: "网络已断开，恢复连接后会自动刷新订单状态。",
-      online: "网络已恢复，正在刷新订单状态…",
-      checking: "正在查询付款结果，请勿重复付款。",
-      queryIncompleteOrder:
-        "本次查询未完成，页面会继续自动刷新，请勿重复付款。",
-      queryIncompleteMissing: "暂时无法获取订单，页面会继续自动刷新。",
-      rateLimited: "查询过于频繁，请稍候，页面会自动刷新。",
-      refreshUnavailable: "订单状态暂时无法刷新，当前显示的是上次获取的结果。",
-      queueWaiting: (seconds) =>
-        `正在排队查询，约 ${seconds} 秒后再次查账，请勿重复付款。`,
-      waitingForCoverage: "账单还没同步，稍后会自动核对，请勿重复付款。",
-      scanning: "正在查询付款记录，请勿重复付款。",
-      reconciling: "正在确认付款结果，请勿重复付款。",
-      notFoundCompleted:
-        "暂未查到付款。若支付宝已扣款，请等待自动更新或联系商家核对，勿重复付款。",
-      verificationFailed:
-        "本次查账失败，付款结果尚不确定。页面会自动刷新，请勿重复付款。",
-      syncing: "付款结果同步中，页面会自动刷新，请勿重复付款。",
-      queryFailedOrder: "查询暂时失败，页面会继续自动刷新，请勿重复付款。",
-      refreshTimeout: "刷新超时，页面会自动重试。",
-    },
-    rejection: {
-      notFoundTitle: "收银台不存在",
-      notFoundDetail: "已付款请联系商家核对，勿重复付款。未付款请向商家获取新的付款链接。",
-      rateLimitedTitle: "请求过于频繁，请稍后重试",
-      rateLimitedDetail: "请稍后重新加载页面。",
-      reload: "重新加载页面",
-    },
-    preview: {
-      sampleProduct: "示例商品 · 专业版年度订阅",
-      unnamed: "未命名收银台",
-      expiresSample: "剩余 04:58",
-    },
-  },
+  "zh-CN": simplifiedChinese,
   "zh-TW": {
     states: {
       UNPAID: { badge: "待付款", heading: "支付寶付款", detail: "" },

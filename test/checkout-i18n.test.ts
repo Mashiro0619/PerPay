@@ -35,6 +35,15 @@ describe("checkout i18n locale negotiation", () => {
     assert.equal(parseAcceptLanguage(hugeOtherHeader), "en");
   });
 
+  it("retains the first highest-weight match and treats other languages only as fallback", () => {
+    assert.equal(parseAcceptLanguage("fr,zh_Hant;q=0.6,en;q=0.6,zh-CN;q=0.1"), "zh-TW");
+    assert.equal(parseAcceptLanguage("en;q=0.7,zh-HK;q=0.9,zh;q=0.9"), "zh-TW");
+    assert.equal(parseAcceptLanguage("fr;q=0,en;q=0,*"), "zh-CN");
+    assert.equal(parseAcceptLanguage("zh-HK;q=1;q=0.2,en;q=0.3"), "en");
+    assert.equal(resolveCheckoutLocale("auto", [...Array<string>(16).fill("fr"), "zh-CN"]), "en");
+    assert.equal(resolveCheckoutLocale("auto", ["zh_MO", "en"]), "zh-TW");
+  });
+
   it("honors explicit configured locales over Accept-Language and resolves auto mode", () => {
     assert.equal(resolveCheckoutLocale("en", "zh-CN,zh;q=0.9"), "en");
     assert.equal(resolveCheckoutLocale("zh-TW", "en-US"), "zh-TW");
