@@ -1,5 +1,6 @@
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { isFileSystemError } from "./fs.ts";
 
 export function pathsOverlap(leftInput: string, rightInput: string): boolean {
   const left = canonicalizeThroughExistingAncestor(leftInput);
@@ -26,6 +27,7 @@ function sameExistingDirectory(left: string, right: string): boolean {
 function canonicalizeThroughExistingAncestor(pathInput: string): string {
   let candidate = resolve(pathInput);
   const missingSegments: string[] = [];
+  let rechecked = false;
   for (;;) {
     try {
       return resolve(realpathSync.native(candidate), ...missingSegments);
@@ -33,21 +35,27 @@ function canonicalizeThroughExistingAncestor(pathInput: string): string {
       if (!isFileSystemError(error, "ENOENT")) {
         throw new Error("storage path cannot be resolved safely", { cause: error });
       }
+      let entry;
       try {
-        lstatSync(candidate);
-      } catch (statError) {
-        if (!isFileSystemError(statError, "ENOENT")) {
-          throw new Error("storage path cannot be inspected safely", { cause: statError });
-        }
-        const parent = dirname(candidate);
-        if (parent === candidate) {
-          throw new Error("storage path has no resolvable ancestor", { cause: error });
-        }
-        missingSegments.unshift(basename(candidate));
-        candidate = parent;
-        continue;
+        entry = lstatSync(candidate, { throwIfNoEntry: false });
+      } catch (cause) {
+        throw new Error("storage path cannot be inspected safely", { cause });
       }
-      throw new Error("storage path contains a dangling symbolic link", { cause: error });
+      if (entry) {
+        // Another process may have created the directory after realpath failed.
+        if (!rechecked && entry.isDirectory()) {
+          rechecked = true;
+          continue;
+        }
+        throw new Error("storage path contains a dangling symbolic link", { cause: error });
+      }
+      const parent = dirname(candidate);
+      if (parent === candidate) {
+        throw new Error("storage path has no resolvable ancestor", { cause: error });
+      }
+      missingSegments.unshift(basename(candidate));
+      candidate = parent;
+      rechecked = false;
     }
   }
 }
@@ -59,8 +67,4 @@ function isDescendantOrSame(parent: string, candidate: string): boolean {
     !path.startsWith(`..${sep}`) &&
     !isAbsolute(path)
   );
-}
-
-function isFileSystemError(error: unknown, code: string): error is NodeJS.ErrnoException {
-  return error instanceof Error && "code" in error && error.code === code;
 }

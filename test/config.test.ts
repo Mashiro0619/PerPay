@@ -206,6 +206,28 @@ describe("deployment configuration", () => {
     );
   });
 
+  it("resolves a directory created by another process during the storage checks", (t) => {
+    const root = mkdtempSync(resolve(tmpdir(), "perpay-config-path-race-"));
+    const directory = resolve(root, "keys");
+    const inspect = fs.lstatSync;
+    const arrival = t.mock.method(fs, "lstatSync", (path: fs.PathLike, options?: fs.StatOptions) => {
+      if (path === directory && !existsSync(directory)) fs.mkdirSync(directory);
+      return inspect(path, options);
+    });
+    syncBuiltinESMExports();
+    try {
+      const env = { PERPAY_DATA_DIR: resolve(root, "data"), PERPAY_SECRETS_DIR: directory, PERPAY_MASTER_KEY: MASTER_KEY };
+      assert.throws(() => loadConfig({ ...env, PERPAY_BACKUP_DIR: resolve(directory, "nested") }), /must be separate/);
+      assert.equal(existsSync(directory), true);
+      assert.equal(loadConfig({ ...env, PERPAY_BACKUP_DIR: resolve(root, "backups") }).port, 6190);
+    } finally {
+      arrival.mock.restore();
+      syncBuiltinESMExports();
+      assert.equal(resolve(root, ".."), resolve(tmpdir()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("keeps data and backup storage separate", () => {
     const config = loadConfig({
       PERPAY_MASTER_KEY: MASTER_KEY,
