@@ -77,10 +77,10 @@ function safeInteger(value: unknown): number {
   if (!Number.isSafeInteger(number) || number < 0) throw unavailable();
   return number;
 }
-function iso(value: unknown): string {
+function iso(value: unknown, offset = 0): string {
   const time = safeInteger(value);
   if (time > 8_640_000_000_000_000) throw unavailable();
-  return new Date(time).toISOString();
+  return new Date(time + offset).toISOString();
 }
 function textOrNull(value: unknown): string | null { return typeof value === "string" ? value : null; }
 function isObject(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === "object" && !Array.isArray(value); }
@@ -228,14 +228,14 @@ function selectRows(db: DatabaseSync, filters: AuditFilters, boundary: AuditSnap
   // Snapshot filters also decide whether an HTTP activity has a visible core
   // counterpart. Page boundaries must not hide one of those counterparts.
   const cutoff = Math.max(0, Math.max(now, boundary.captured_at) - ACTIVITY_RETENTION_MILLISECONDS);
-  const sources = filters.source ? [filters.source] : AUDIT_SOURCES;
+  const sources: readonly AuditSource[] = filters.source ? [filters.source] : AUDIT_SOURCES;
   const bindings: SQLInputValue[] = [];
   const matches = sources.map(source => {
     const core = source === "core";
     const projection = core ? coreProjection(evidence, true) : activityProjection(evidence);
     const where = ["sequence <= ?", ...conditions];
     if (core) bindings.push(cutoff, boundary.activity_sequence);
-    bindings.push(core ? boundary.core_sequence : boundary.activity_sequence, ...parameters);
+    bindings.push(boundary[`${source}_sequence`], ...parameters);
     if (!core) {
       where.push("occurred_at >= ?");
       bindings.push(cutoff);
@@ -244,12 +244,32 @@ function selectRows(db: DatabaseSync, filters: AuditFilters, boundary: AuditSnap
         // Drive the lookup from the linked IDs even when actor or outcome has its own index.
         where.push(`NOT (rows.source_type = 'HTTP' AND rows.action = 'http.request' AND rows.core_event_ids_json != '[]'
           AND EXISTS (SELECT 1 FROM json_each(rows.core_event_ids_json) AS link
-            CROSS JOIN core_rows AS ce WHERE ce.event_id = link.value))`);
+            CROSS JOIN core_matches AS ce WHERE ce.event_id = link.value))`);
       }
     }
-    return `${source}_rows AS NOT MATERIALIZED (SELECT * FROM (${projection}) AS rows WHERE ${where.join(" AND ")})`;
+    return `${source}_rows AS NOT MATERIALIZED (${projection}),
+      ${source}_matches AS NOT MATERIALIZED (SELECT * FROM ${source}_rows AS rows WHERE ${where.join(" AND ")})`;
   });
 
+  const statement = evidence ? exportQuery : pageQuery;
+  if (evidence && sources.reduce((n, source) => n + boundary[`${source}_sequence`], 0) >= limit) {
+    // Count only matching IDs, in the same SQLite snapshot. On overflow, one
+    // row carrying the count is enough to reject the whole export.
+    const keys = sources.map(source => `SELECT source, sequence FROM ${source}_matches`).join(" UNION ALL ");
+    const expand = sources.map(source => `
+      SELECT r.*, k.total FROM picked k CROSS JOIN ${source}_rows r
+      WHERE k.source = '${source}' AND k.sequence = r.sequence`);
+    return statement(db, `WITH ${matches.join(", ")},
+      keys AS MATERIALIZED (${keys} LIMIT ?),
+      size AS (SELECT count(*) AS total FROM keys),
+      picked AS (
+        SELECT * FROM keys CROSS JOIN size
+        LIMIT (SELECT CASE WHEN total = ? THEN 1 ELSE -1 END FROM size)
+      )
+      ${expand.join(" UNION ALL ")}
+      ORDER BY occurred_at DESC, source DESC, sequence DESC`)
+      .all(...bindings, limit, limit) as AuditRow[];
+  }
   const pages = sources.map(source => {
     let seek = "";
     if (position) {
@@ -262,17 +282,16 @@ function selectRows(db: DatabaseSync, filters: AuditFilters, boundary: AuditSnap
       }
     }
     bindings.push(limit);
-    return `SELECT * FROM (SELECT * FROM ${source}_rows ${seek} ORDER BY occurred_at DESC, sequence DESC LIMIT ?)`;
+    return `SELECT * FROM (SELECT * FROM ${source}_matches ${seek} ORDER BY occurred_at DESC, sequence DESC LIMIT ?)`;
   });
-  const statement = evidence ? exportQuery : pageQuery;
   return statement(db, `WITH ${matches.join(", ")}
     ${pages.join(" UNION ALL ")}
     ORDER BY occurred_at DESC, source DESC, sequence DESC LIMIT ?`).all(...bindings, limit) as AuditRow[];
 }
-function item(row: AuditRow): AuditEventItem {
+function item(row: AuditRow, formatInterval = iso): AuditEventItem {
   return {
     source: row.source as AuditSource, event_id: String(row.event_id), sequence: safeInteger(row.sequence),
-    occurred_at: iso(row.occurred_at), first_occurred_at: iso(row.first_occurred_at), last_occurred_at: iso(row.last_occurred_at), category: row.category as AuditCategory,
+    occurred_at: iso(row.occurred_at), first_occurred_at: formatInterval(row.first_occurred_at), last_occurred_at: formatInterval(row.last_occurred_at), category: row.category as AuditCategory,
     action: String(row.action), outcome: row.outcome as AuditOutcome, actor_type: row.actor_type as AuditActorType,
     actor_id: textOrNull(row.actor_id), subject_type: textOrNull(row.subject_type), subject_id: textOrNull(row.subject_id),
     request_id: textOrNull(row.request_id), activity_id: textOrNull(row.activity_id), site_id: textOrNull(row.site_id),
@@ -290,7 +309,7 @@ export function queryAuditEvents(database: ReadDatabase, query: AuditPageQuery, 
     const rows = selectRows(db, query.filters, boundary, query.cursor?.position ?? null, query.limit + 1, false, now);
     const selected = rows.slice(0, query.limit);
     const last = selected.at(-1);
-    return { data: selected.map(item), page: { snapshot_at: iso(boundary.captured_at), next_cursor: rows.length > query.limit && last ? encodeCursor({ snapshot: boundary,
+    return { data: selected.map(row => item(row)), page: { snapshot_at: iso(boundary.captured_at), next_cursor: rows.length > query.limit && last ? encodeCursor({ snapshot: boundary,
       position: { occurredAt: safeInteger(last.occurred_at), source: last.source as AuditSource, sequence: safeInteger(last.sequence) } }, query.filters, query.limit) : null } };
   });
 }
@@ -546,7 +565,7 @@ export function queryAuditMetadata(database: ReadDatabase, capture?: AuditCaptur
       capture: capture ?? projectAuditCaptureState(null), retention: { activity_days: ACTIVITY_RETENTION_DAYS, core: "indefinite" } };
   });
 }
-function csvTimestamp(value: string): string { return new Date(Date.parse(value) + 8 * 3_600_000).toISOString().replace("T", " ").replace("Z", " +08:00"); }
+function csvTimestamp(value: unknown): string { return iso(value, 8 * 3_600_000).replace("T", " ").replace("Z", " +08:00"); }
 export function exportAuditEvents(database: ReadDatabase, input: unknown, now = Date.now()): AuditExportResult {
   const parsed = auditExportSchema.safeParse(input);
   if (!parsed.success) throw new ListQueryError("请选择有效的审计导出范围");
@@ -559,17 +578,20 @@ export function exportAuditEvents(database: ReadDatabase, input: unknown, now = 
     // One SELECT materializes a consistent SQLite read snapshot, including open minute counters.
     return { boundary, rows: selectRows(db, filters, boundary, null, MAX_AUDIT_EXPORT_ROWS + 1, true, now) };
   });
-  if (result.rows.length > MAX_AUDIT_EXPORT_ROWS) throw new ListQueryError("导出结果超过 10,000 条，请缩小筛选范围");
+  const count = safeInteger(result.rows[0]?.total ?? result.rows.length);
+  if (count > MAX_AUDIT_EXPORT_ROWS) throw new ListQueryError("导出结果超过 10,000 条，请缩小筛选范围");
+  if (count !== result.rows.length) throw unavailable();
   const header = ["来源", "记录编号", "首次发生时间", "最后发生时间", "类别", "动作", "结果", "操作者类型", "操作者", "关联类型", "关联编号", "业务网站ID", "业务网站名称", "来源IP", "设备User-Agent", "请求ID", "内部活动ID", "次数", "累计耗时ms", "HTTP方法", "路由", "HTTP状态", "安全详情", "字段变化", "上下文指纹"];
-  const rows = result.rows.map(row => {
-    const entry = item(row);
-    return [entry.source === "core" ? "核心审计" : "运行活动", entry.event_id, csvTimestamp(entry.first_occurred_at), csvTimestamp(entry.last_occurred_at), AUDIT_CATEGORY_LABELS[entry.category], entry.action,
+  const lines = [header.map(csvCell).join(",")];
+  for (const row of result.rows) {
+    const entry = item(row, csvTimestamp);
+    lines.push([entry.source === "core" ? "核心审计" : "运行活动", entry.event_id, entry.first_occurred_at, entry.last_occurred_at, AUDIT_CATEGORY_LABELS[entry.category], entry.action,
       entry.outcome === "SUCCESS" ? "成功" : "失败", entry.actor_type, entry.actor_id ?? "", entry.subject_type ?? "", entry.subject_id ?? "", entry.site_id ?? "", entry.site_name ?? "",
       entry.source_address ?? "", entry.user_agent ?? "", entry.request_id ?? "", entry.activity_id ?? "", String(entry.event_count), entry.duration_ms === null ? "" : String(entry.duration_ms),
       entry.http_method ?? "", entry.route ?? "", entry.http_status === null ? "" : String(entry.http_status), JSON.stringify(safeDetails(row.details_json)), JSON.stringify(changes(row.context_json)),
-      textOrNull(row.context_fingerprint) ?? ""];
-  });
+      textOrNull(row.context_fingerprint) ?? ""].map(csvCell).join(","));
+  }
   const { q, ...safeFilters } = filters;
-  return { csv: "\uFEFF" + [header, ...rows].map(row => row.map(csvCell).join(",")).join("\r\n") + "\r\n",
-    summary: { row_count: rows.length, snapshot: result.boundary, filters: { ...safeFilters, q_fingerprint: q ? createHash("sha256").update(q).digest("hex") : null } } };
+  return { csv: "\uFEFF" + lines.join("\r\n") + "\r\n",
+    summary: { row_count: result.rows.length, snapshot: result.boundary, filters: { ...safeFilters, q_fingerprint: q ? createHash("sha256").update(q).digest("hex") : null } } };
 }

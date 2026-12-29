@@ -330,6 +330,17 @@ describe("unified audit queries", () => {
       assert.throws(() => exportAuditEvents(test.database, { created_from: "2026-11-01", created_to: "2026-11-01" }, now), /10,000/);
       test.connection.prepare("DELETE FROM activity_events WHERE event_id = 'event-10000'").run();
       assert.equal(exportAuditEvents(test.database, { created_from: "2026-11-01", created_to: "2026-11-01" }, now).summary.row_count, 10_000);
+
+      const core = test.core();
+      test.connection.prepare("UPDATE activity_events SET core_event_ids_json = ? WHERE event_id = 'event-0'")
+        .run(JSON.stringify([core.eventId]));
+      const dates = { created_from: "2026-11-01", created_to: "2026-11-01" };
+      assert.throws(() => exportAuditEvents(test.database, dates, now), /10,000/);
+      const deduplicated = exportAuditEvents(test.database, { ...dates, deduplicate_http: true }, now);
+      assert.equal(deduplicated.summary.row_count, 10_000);
+      assert.ok(deduplicated.csv.split("\r\n")[1]?.includes(core.eventId));
+      assert.ok(!deduplicated.csv.includes('"event-0"'));
+      assert.equal(exportAuditEvents(test.database, { ...dates, q: "event-9999" }, now).summary.row_count, 1);
     } finally { test.close(); }
   });
 
