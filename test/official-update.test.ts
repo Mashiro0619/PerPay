@@ -94,6 +94,13 @@ describe("official update checks", () => {
     const late = await checked("说明".repeat(2300) + "\n- **破坏性更新**：请重新生成配置");
     assert.equal(late.breaking_changes, "请重新生成配置");
     assert.equal(late.release_notes?.length, 4000);
+
+    const exact = "文".repeat(3998) + "🌙";
+    assert.equal((await checked(exact)).release_notes, exact);
+    const multi = await checked(exact + "\r\n后续\r\n## 升级步骤\r\n" + "a\n".repeat(1200) + "## 破坏性变更\n- 核对旧字段");
+    assert.equal(multi.release_notes, "文".repeat(3998) + "…");
+    assert.equal(multi.upgrade_notes, "a\n".repeat(999) + "a…");
+    assert.equal(multi.breaking_changes, "• 核对旧字段");
   });
 
   it("distinguishes the current stable release from a newer local build", async () => {
