@@ -15,9 +15,8 @@ function rawVariables(selector: string) {
   );
 }
 const rootRaw = rawVariables(":root");
-function variables(selector: string) {
-  const raw = rawVariables(selector);
-  const merged = { ...rootRaw, ...raw };
+function resolveVariables(raw: Record<string, string>, inherited: Record<string, string> = {}) {
+  const merged = { ...inherited, ...raw };
   const resolveToken = (value: string, depth = 0): string => {
     if (depth > 4) return value;
     const ref = /^var\(--([\w-]+)\)$/.exec(value.trim());
@@ -27,6 +26,9 @@ function variables(selector: string) {
   return Object.fromEntries(
     Object.entries(raw).map(([key, value]) => [key, key === "sidebar-ring" ? value : resolveToken(value)]),
   );
+}
+function variables(selector: string) {
+  return resolveVariables(rawVariables(selector), rootRaw);
 }
 function luminance(color: string) {
   const match = color.match(/oklch\(([\d.]+) ([\d.]+) ([\d.]+)/);
@@ -226,10 +228,13 @@ describe("checkout brand accent presets", () => {
       ["dark", ".dark ", ".dark"],
       ["system-dark", ":root:not([data-theme]) ", ":root:not([data-theme])"],
     ] as const)(`${accent} (%s) keeps primary-foreground readable on idle and hover primary (>= 4.5:1)`, (_mode, prefix, themeMode) => {
-      const tokens = {
-        ...blockVars(prefix + preset),
-        ...blockVars(`${prefix}${surface}[data-checkout-accent="${accent}"]`),
-      };
+      const colors = blockVars(`${surface}[data-checkout-accent="${accent}"]`);
+      const mode = blockVars(prefix + preset);
+      const tokens = resolveVariables({ ...colors, ...mode });
+      if (prefix) expect(mode.primary).toBe("var(--checkout-preset-dark)");
+      for (const name of ["checkout-accent-text", "checkout-accent-border", "checkout-accent-soft", "checkout-gradient-end"]) {
+        expect(tokens[name]).toMatch(/^oklch\(/);
+      }
       const themeTokens = variables(themeMode);
       const fgLum = luminance(tokens["primary-foreground"]!);
       expect(contrast(fgLum, luminance(tokens.primary!))).toBeGreaterThanOrEqual(4.5);

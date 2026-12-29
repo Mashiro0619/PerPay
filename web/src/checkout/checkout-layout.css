@@ -61,7 +61,8 @@
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-/* Curated WCAG-AA brand accent presets (static selectors — zero inline style). */
+/* Keep colors literal so the CSS build also emits the sRGB fallbacks.
+   Explicit and system dark themes share the base, tint and border. */
 :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent]:where(:not([data-checkout-accent="custom"])) {
   --primary-foreground: oklch(0.985 0 0);
   --ring: var(--primary);
@@ -72,6 +73,13 @@
   --checkout-accent-soft: oklch(0.49 0.17 247 / 10%);
   --checkout-accent-border: oklch(0.49 0.17 247 / 28%);
   --checkout-gradient-end: oklch(0.45 0.19 266);
+  --checkout-preset-dark: oklch(0.72 0.15 247);
+  --checkout-preset-dark-text: oklch(0.75 0.14 247);
+  --checkout-preset-dark-soft: oklch(0.72 0.15 247 / 16%);
+  --checkout-preset-dark-border: oklch(0.72 0.15 247 / 36%);
+  --checkout-preset-dark-end: oklch(0.72 0.16 268);
+  --checkout-preset-system-text: oklch(0.76 0.14 247);
+  --checkout-preset-system-end: oklch(0.70 0.16 266);
 }
 :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="emerald"] {
   --primary: oklch(0.44 0.13 160);
@@ -79,6 +87,13 @@
   --checkout-accent-soft: oklch(0.44 0.13 160 / 10%);
   --checkout-accent-border: oklch(0.44 0.13 160 / 28%);
   --checkout-gradient-end: oklch(0.42 0.14 182);
+  --checkout-preset-dark: oklch(0.75 0.14 160);
+  --checkout-preset-dark-text: oklch(0.78 0.14 160);
+  --checkout-preset-dark-soft: oklch(0.75 0.14 160 / 16%);
+  --checkout-preset-dark-border: oklch(0.75 0.14 160 / 36%);
+  --checkout-preset-dark-end: oklch(0.74 0.14 184);
+  --checkout-preset-system-text: oklch(0.78 0.13 160);
+  --checkout-preset-system-end: oklch(0.74 0.14 182);
 }
 :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="indigo"] {
   --primary: oklch(0.45 0.18 265);
@@ -86,6 +101,13 @@
   --checkout-accent-soft: oklch(0.45 0.18 265 / 10%);
   --checkout-accent-border: oklch(0.45 0.18 265 / 28%);
   --checkout-gradient-end: oklch(0.46 0.19 292);
+  --checkout-preset-dark: oklch(0.74 0.145 265);
+  --checkout-preset-dark-text: oklch(0.77 0.14 265);
+  --checkout-preset-dark-soft: oklch(0.74 0.145 265 / 16%);
+  --checkout-preset-dark-border: oklch(0.74 0.145 265 / 36%);
+  --checkout-preset-dark-end: oklch(0.74 0.15 292);
+  --checkout-preset-system-text: oklch(0.78 0.14 265);
+  --checkout-preset-system-end: var(--checkout-preset-dark-end);
 }
 :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="violet"] {
   --primary: oklch(0.46 0.19 292);
@@ -93,6 +115,13 @@
   --checkout-accent-soft: oklch(0.46 0.19 292 / 10%);
   --checkout-accent-border: oklch(0.46 0.19 292 / 28%);
   --checkout-gradient-end: oklch(0.48 0.19 322);
+  --checkout-preset-dark: oklch(0.74 0.15 292);
+  --checkout-preset-dark-text: oklch(0.78 0.15 292);
+  --checkout-preset-dark-soft: oklch(0.74 0.15 292 / 16%);
+  --checkout-preset-dark-border: oklch(0.74 0.15 292 / 36%);
+  --checkout-preset-dark-end: oklch(0.74 0.16 322);
+  --checkout-preset-system-text: oklch(0.78 0.14 292);
+  --checkout-preset-system-end: oklch(0.74 0.15 322);
 }
 :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="rose"] {
   --primary: oklch(0.48 0.19 14);
@@ -100,6 +129,13 @@
   --checkout-accent-soft: oklch(0.48 0.19 14 / 10%);
   --checkout-accent-border: oklch(0.48 0.19 14 / 28%);
   --checkout-gradient-end: oklch(0.50 0.18 36);
+  --checkout-preset-dark: oklch(0.74 0.155 14);
+  --checkout-preset-dark-text: oklch(0.78 0.15 14);
+  --checkout-preset-dark-soft: oklch(0.74 0.155 14 / 16%);
+  --checkout-preset-dark-border: oklch(0.74 0.155 14 / 36%);
+  --checkout-preset-dark-end: oklch(0.76 0.15 38);
+  --checkout-preset-system-text: oklch(0.78 0.145 14);
+  --checkout-preset-system-end: oklch(0.75 0.15 40);
 }
 :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="amber"] {
   --primary: oklch(0.47 0.13 65);
@@ -107,97 +143,30 @@
   --checkout-accent-soft: oklch(0.47 0.13 65 / 11%);
   --checkout-accent-border: oklch(0.47 0.13 65 / 30%);
   --checkout-gradient-end: oklch(0.44 0.13 42);
+  --checkout-preset-dark: oklch(0.79 0.14 75);
+  --checkout-preset-dark-text: oklch(0.82 0.13 75);
+  --checkout-preset-dark-soft: oklch(0.79 0.14 75 / 16%);
+  --checkout-preset-dark-border: oklch(0.79 0.14 75 / 36%);
+  --checkout-preset-dark-end: oklch(0.76 0.15 52);
+  --checkout-preset-system-text: var(--checkout-preset-dark-text);
+  --checkout-preset-system-end: var(--checkout-preset-dark-end);
 }
 .dark :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent]:where(:not([data-checkout-accent="custom"])) {
   --primary-foreground: oklch(0.16 0 0);
-}
-.dark :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="alipay"] {
-  --primary: oklch(0.72 0.15 247);
-  --checkout-accent-text: oklch(0.75 0.14 247);
-  --checkout-accent-soft: oklch(0.72 0.15 247 / 16%);
-  --checkout-accent-border: oklch(0.72 0.15 247 / 36%);
-  --checkout-gradient-end: oklch(0.72 0.16 268);
-}
-.dark :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="emerald"] {
-  --primary: oklch(0.75 0.14 160);
-  --checkout-accent-text: oklch(0.78 0.14 160);
-  --checkout-accent-soft: oklch(0.75 0.14 160 / 16%);
-  --checkout-accent-border: oklch(0.75 0.14 160 / 36%);
-  --checkout-gradient-end: oklch(0.74 0.14 184);
-}
-.dark :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="indigo"] {
-  --primary: oklch(0.74 0.145 265);
-  --checkout-accent-text: oklch(0.77 0.14 265);
-  --checkout-accent-soft: oklch(0.74 0.145 265 / 16%);
-  --checkout-accent-border: oklch(0.74 0.145 265 / 36%);
-  --checkout-gradient-end: oklch(0.74 0.15 292);
-}
-.dark :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="violet"] {
-  --primary: oklch(0.74 0.15 292);
-  --checkout-accent-text: oklch(0.78 0.15 292);
-  --checkout-accent-soft: oklch(0.74 0.15 292 / 16%);
-  --checkout-accent-border: oklch(0.74 0.15 292 / 36%);
-  --checkout-gradient-end: oklch(0.74 0.16 322);
-}
-.dark :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="rose"] {
-  --primary: oklch(0.74 0.155 14);
-  --checkout-accent-text: oklch(0.78 0.15 14);
-  --checkout-accent-soft: oklch(0.74 0.155 14 / 16%);
-  --checkout-accent-border: oklch(0.74 0.155 14 / 36%);
-  --checkout-gradient-end: oklch(0.76 0.15 38);
-}
-.dark :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="amber"] {
-  --primary: oklch(0.79 0.14 75);
-  --checkout-accent-text: oklch(0.82 0.13 75);
-  --checkout-accent-soft: oklch(0.79 0.14 75 / 16%);
-  --checkout-accent-border: oklch(0.79 0.14 75 / 36%);
-  --checkout-gradient-end: oklch(0.76 0.15 52);
+  --primary: var(--checkout-preset-dark);
+  --checkout-accent-text: var(--checkout-preset-dark-text);
+  --checkout-accent-soft: var(--checkout-preset-dark-soft);
+  --checkout-accent-border: var(--checkout-preset-dark-border);
+  --checkout-gradient-end: var(--checkout-preset-dark-end);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent]:where(:not([data-checkout-accent="custom"])) {
     --primary-foreground: oklch(0.16 0 0);
-  }
-  :root:not([data-theme]) :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="alipay"] {
-    --primary: oklch(0.72 0.15 247);
-    --checkout-accent-text: oklch(0.76 0.14 247);
-    --checkout-accent-soft: oklch(0.72 0.15 247 / 16%);
-    --checkout-accent-border: oklch(0.72 0.15 247 / 36%);
-    --checkout-gradient-end: oklch(0.70 0.16 266);
-  }
-  :root:not([data-theme]) :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="emerald"] {
-    --primary: oklch(0.75 0.14 160);
-    --checkout-accent-text: oklch(0.78 0.13 160);
-    --checkout-accent-soft: oklch(0.75 0.14 160 / 16%);
-    --checkout-accent-border: oklch(0.75 0.14 160 / 36%);
-    --checkout-gradient-end: oklch(0.74 0.14 182);
-  }
-  :root:not([data-theme]) :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="indigo"] {
-    --primary: oklch(0.74 0.145 265);
-    --checkout-accent-text: oklch(0.78 0.14 265);
-    --checkout-accent-soft: oklch(0.74 0.145 265 / 16%);
-    --checkout-accent-border: oklch(0.74 0.145 265 / 36%);
-    --checkout-gradient-end: oklch(0.74 0.15 292);
-  }
-  :root:not([data-theme]) :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="violet"] {
-    --primary: oklch(0.74 0.15 292);
-    --checkout-accent-text: oklch(0.78 0.14 292);
-    --checkout-accent-soft: oklch(0.74 0.15 292 / 16%);
-    --checkout-accent-border: oklch(0.74 0.15 292 / 36%);
-    --checkout-gradient-end: oklch(0.74 0.15 322);
-  }
-  :root:not([data-theme]) :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="rose"] {
-    --primary: oklch(0.74 0.155 14);
-    --checkout-accent-text: oklch(0.78 0.145 14);
-    --checkout-accent-soft: oklch(0.74 0.155 14 / 16%);
-    --checkout-accent-border: oklch(0.74 0.155 14 / 36%);
-    --checkout-gradient-end: oklch(0.75 0.15 40);
-  }
-  :root:not([data-theme]) :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="amber"] {
-    --primary: oklch(0.79 0.14 75);
-    --checkout-accent-text: oklch(0.82 0.13 75);
-    --checkout-accent-soft: oklch(0.79 0.14 75 / 16%);
-    --checkout-accent-border: oklch(0.79 0.14 75 / 36%);
-    --checkout-gradient-end: oklch(0.76 0.15 52);
+    --primary: var(--checkout-preset-dark);
+    --checkout-accent-text: var(--checkout-preset-system-text);
+    --checkout-accent-soft: var(--checkout-preset-dark-soft);
+    --checkout-accent-border: var(--checkout-preset-dark-border);
+    --checkout-gradient-end: var(--checkout-preset-system-end);
   }
 }
 
