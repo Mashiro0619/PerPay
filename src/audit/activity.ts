@@ -95,7 +95,7 @@ export class ActivityRecorder {
   #httpBufferedEvents = 0;
   #httpBudgetMinute = -1;
   #httpWrites = 0;
-  #httpPrunePending = true;
+  #lastHttpPrune: number | null = null;
   #timer: NodeJS.Timeout | null = null;
   #stopped = false;
   #flushing = false;
@@ -185,27 +185,23 @@ export class ActivityRecorder {
     this.#flushing = true;
     try {
       const now = this.#now();
-      if (this.#buffer.size || this.#httpPrunePending || this.#lastErrorCode !== null || this.#lastFlushAt === null) {
+      const drain = this.#lastHttpPrune === null || this.#lastHttpPrune === PRUNE_BATCH_SIZE;
+      if (this.#buffer.size || drain || this.#lastErrorCode !== null || this.#lastFlushAt === null) {
         const recovered = this.#lastErrorCode === "activity_write_failed" || this.#lastErrorCode === "activity_state_unavailable";
         const state = this.#snapshot(0, now, recovered ? null : this.#lastErrorCode);
-        let httpPrunePending = this.#httpPrunePending;
-        this.#database.write(db => {
+        this.#lastHttpPrune = this.#database.write(db => {
           for (const event of this.#buffer.values()) persistActivityEvent(db, event);
-          if (this.#httpBufferedEvents > 0 || httpPrunePending) {
-            const pruned = db.prepare(`DELETE FROM activity_events WHERE sequence IN (
-              SELECT sequence FROM activity_events WHERE ${BUDGETED_HTTP_SQL}
-              ORDER BY occurred_at DESC, sequence DESC LIMIT ? OFFSET ?)`)
-              .run(PRUNE_BATCH_SIZE, ACTIVITY_HTTP_MAX_RECORDS);
-            httpPrunePending = Number(pruned.changes) === PRUNE_BATCH_SIZE;
-          }
+          const deleted = drain || this.#httpBufferedEvents > 0
+            ? pruneHttpActivity(db, this.#lastHttpPrune)
+            : this.#lastHttpPrune;
           persistCaptureState(db, state, now);
+          return deleted;
         });
         this.#buffer.clear();
         this.#bufferedEvents = 0;
         this.#bufferBytes = 0;
         this.#httpBufferBytes = 0;
         this.#httpBufferedEvents = 0;
-        this.#httpPrunePending = httpPrunePending;
         this.#lastFlushAt = now;
         this.#lastErrorCode = state.lastErrorCode;
       }
@@ -345,6 +341,21 @@ const saveEvent = statementFor(`INSERT INTO activity_events(event_id, activity_i
       last_occurred_at = MAX(activity_events.last_occurred_at, excluded.last_occurred_at),
       duration_ms = MIN(9007199254740991, activity_events.duration_ms + excluded.duration_ms),
       event_count = MIN(9007199254740991, activity_events.event_count + excluded.event_count)`);
+
+// The action index covers this upper bound. Only read individual rows to
+// distinguish protected events if all HTTP activity together exceeds the cap.
+const moreHttp = statementFor("SELECT 1 FROM activity_events WHERE action = 'http.request' LIMIT 1 OFFSET ?");
+const pruneHttp = statementFor(`
+  DELETE FROM activity_events WHERE sequence IN (
+    SELECT sequence FROM activity_events WHERE ${BUDGETED_HTTP_SQL}
+    ORDER BY occurred_at DESC, sequence DESC LIMIT ? OFFSET ?
+  )
+`);
+
+function pruneHttpActivity(db: DatabaseSync, lastDeleted: number | null) {
+  if (!lastDeleted && !moreHttp(db).get(ACTIVITY_HTTP_MAX_RECORDS)) return 0;
+  return Number(pruneHttp(db).run(PRUNE_BATCH_SIZE, ACTIVITY_HTTP_MAX_RECORDS).changes);
+}
 
 const pruneExpired = statementFor(`
   DELETE FROM activity_events WHERE sequence IN (

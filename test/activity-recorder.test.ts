@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
-import { ActivityRecorder, ACTIVITY_RETENTION_MILLISECONDS } from "../src/audit/activity.ts";
+import { ActivityRecorder, ACTIVITY_HTTP_MAX_RECORDS, ACTIVITY_RETENTION_MILLISECONDS } from "../src/audit/activity.ts";
 import { BASELINE_V53_SQL } from "../src/database/baseline-v53.ts";
 import { createAuditContext, currentAuditContext, runWithAuditContext } from "../src/audit/context.ts";
 import { WebhookScheduler } from "../src/notifications/scheduler.ts";
@@ -318,6 +318,29 @@ describe("bounded operational activity recorder", () => {
       assert.equal(recorder.status().writeFailures, 1);
       assert.deepEqual(connection.prepare("SELECT action FROM activity_events").all().map(row => row.action), ["new.event"]);
       assert.deepEqual(new ActivityRecorder(options).status(), recorder.status());
+    } finally { recorder.stop(); connection.close(); }
+  });
+
+  it("drains excess read activity in batches without deleting linked requests or administrator writes", () => {
+    const { connection, database, state } = fixture();
+    const recorder = new ActivityRecorder({ database, clock: () => state.now });
+    try {
+      connection.prepare(`
+        WITH RECURSIVE sample(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM sample WHERE i < ?)
+        INSERT INTO activity_events(event_id, activity_id, occurred_at, last_occurred_at,
+          source_type, actor_type, action, outcome, http_method, core_event_ids_json)
+        SELECT 'event-'||i, 'activity-'||i, i, i, 'HTTP', 'ADMIN', 'http.request', 'SUCCESS',
+               CASE WHEN i = 2 THEN 'POST' ELSE 'GET' END,
+               CASE WHEN i = 1 THEN '["core"]' ELSE '[]' END
+          FROM sample
+      `).run(ACTIVITY_HTTP_MAX_RECORDS + 1003);
+      const count = () => connection.prepare("SELECT count(*) AS n FROM activity_events").get()?.n;
+      recorder.flush();
+      assert.equal(count(), ACTIVITY_HTTP_MAX_RECORDS + 3);
+      recorder.flush();
+      assert.equal(count(), ACTIVITY_HTTP_MAX_RECORDS + 2);
+      const oldest = connection.prepare("SELECT sequence FROM activity_events ORDER BY sequence LIMIT 3").all();
+      assert.deepEqual(oldest.map(row => row.sequence), [1, 2, 1004]);
     } finally { recorder.stop(); connection.close(); }
   });
 
