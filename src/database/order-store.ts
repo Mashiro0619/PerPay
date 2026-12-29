@@ -449,9 +449,7 @@ export class OrderStore {
         return { kind: "merchant_order_conflict", orderId: merchantOrder.order.orderId };
       }
 
-      const profiles = input.collectionProfileIds === undefined
-        ? [readActiveProfile(connection)]
-        : input.collectionProfileIds.map(id => profileById(connection, id));
+      const profiles = readOrderProfiles(connection, input.collectionProfileIds);
       if (!profiles.length || !profiles.every(profile => profile !== null)) {
         throw new Error("collection profile is not initialized");
       }
@@ -1775,13 +1773,13 @@ function assertPositiveSafeInteger(value: number, label: string): void {
   }
 }
 
-const PROFILE_SELECT = `
-  SELECT profile.profile_id, profile.alipay_account_id, profile.version,
-         COALESCE(link.provider_account_key, profile.provider_account_key) AS provider_account_key,
-         profile.code_payload, profile.payload_fingerprint,
-         profile.profile_fingerprint, profile.evidence_policy, profile.created_at
-    FROM collection_profiles AS profile
-    LEFT JOIN collection_profile_provider_accounts AS link ON link.profile_id = profile.profile_id`;
+const PROFILE_FIELDS = `
+  profile.profile_id, profile.alipay_account_id, profile.version,
+  COALESCE(link.provider_account_key, profile.provider_account_key) AS provider_account_key,
+  profile.code_payload, profile.payload_fingerprint,
+  profile.profile_fingerprint, profile.evidence_policy, profile.created_at`;
+const PROFILE_PROVIDER = "LEFT JOIN collection_profile_provider_accounts AS link ON link.profile_id = profile.profile_id";
+const PROFILE_SELECT = `SELECT ${PROFILE_FIELDS} FROM collection_profiles AS profile ${PROFILE_PROVIDER}`;
 
 const profileById = readByKey(`${PROFILE_SELECT} WHERE profile.profile_id = ?`, mapCollectionProfile);
 const profileByFingerprint = readByKey(
@@ -1790,6 +1788,24 @@ const profileByFingerprint = readByKey(
 const activeProfile = statementFor(`${PROFILE_SELECT}
   JOIN active_collection_profile AS active ON active.profile_id = profile.profile_id
   WHERE active.singleton_key = 1`);
+
+// Preserve draw order and missing candidates. Every existing row must pass its
+// fingerprint checks before any amount slot is allocated, even on fallback.
+const profilesInOrder = statementFor(`
+  SELECT ${PROFILE_FIELDS}
+    FROM json_each(?) AS candidate
+    LEFT JOIN collection_profiles AS profile ON profile.profile_id = candidate.value
+    ${PROFILE_PROVIDER}
+   ORDER BY candidate.key
+`);
+
+function readOrderProfiles(connection: DatabaseSync, ids?: readonly string[]) {
+  if (ids === undefined) return [readActiveProfile(connection)];
+  if (ids.length < 2) return ids.map(id => profileById(connection, id));
+  const rows = profilesInOrder(connection).all(JSON.stringify(ids)) as (CollectionProfileRow | { profile_id: null })[];
+  if (rows.length !== ids.length) throw new Error("collection profile list is inconsistent");
+  return rows.map((row, index) => row.profile_id === ids[index] ? mapCollectionProfile(row) : null);
+}
 
 function readActiveProfile(connection: DatabaseSync) {
   const row = activeProfile(connection).get();

@@ -55,6 +55,20 @@ describe("OrderStore", () => {
     });
   });
 
+  it("requires all drawn profiles and preserves their order before allocating an amount", async () => {
+    await withStore(({ store }) => {
+      const first = syncProfile(store, "https://qr.example.test/first").profile.profileId;
+      const second = syncProfile(store, "https://qr.example.test/second").profile.profileId;
+      const input = createInput(requestFor("draw", "merchant-draw", 1_000), 1);
+      const place = (...collectionProfileIds: string[]) => store.createOrder({ ...input, collectionProfileIds });
+      assert.throws(() => place(first, "missing", second), /profile is not initialized/);
+      const order = createdAggregate(place(first, second, first));
+      assert.equal(order.collectionProfile.profileId, first);
+      assert.equal(order.order.payableAmountCents, 1_001);
+      assert.equal(place(second, "missing").kind, "existing");
+    });
+  });
+
   it("keeps pre-v14 idempotency under the original website through conflicts and expiry", async () => {
     await withStore(async ({ database, store, setNow }) => {
       syncProfile(store, "https://qr.example.test/legacy-key");
