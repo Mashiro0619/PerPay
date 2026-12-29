@@ -298,6 +298,29 @@ describe("bounded operational activity recorder", () => {
     } finally { recorder.stop(); connection.close(); }
   });
 
+  it("persists a successful retention retry before the recorder is reopened", t => {
+    t.mock.method(console, "error", () => {});
+    const { connection, database, state } = fixture(ACTIVITY_RETENTION_MILLISECONDS + 1_000_000);
+    const options = { database, clock: () => state.now };
+    const recorder = new ActivityRecorder(options);
+    try {
+      recorder.record({ action: "old.event", occurredAt: 1 });
+      recorder.record({ action: "new.event" });
+      connection.exec("CREATE TEMP TRIGGER fail_retention BEFORE DELETE ON activity_events BEGIN SELECT RAISE(ABORT, 'busy'); END");
+      recorder.flush();
+      assert.equal(recorder.status().lastErrorCode, "activity_retention_failed");
+      assert.equal(connection.prepare("SELECT count(*) AS n FROM activity_events").get()?.n, 2);
+
+      connection.exec("DROP TRIGGER fail_retention");
+      state.now += 1000;
+      recorder.flush();
+      assert.equal(recorder.status().state, "healthy");
+      assert.equal(recorder.status().writeFailures, 1);
+      assert.deepEqual(connection.prepare("SELECT action FROM activity_events").all().map(row => row.action), ["new.event"]);
+      assert.deepEqual(new ActivityRecorder(options).status(), recorder.status());
+    } finally { recorder.stop(); connection.close(); }
+  });
+
   it("prunes at most one bounded batch per invocation", () => {
     const { connection, database, state } = fixture(ACTIVITY_RETENTION_MILLISECONDS + 1_000_000);
     const recorder = new ActivityRecorder({ database, clock: () => state.now });

@@ -198,8 +198,7 @@ export class ActivityRecorder {
               .run(PRUNE_BATCH_SIZE, ACTIVITY_HTTP_MAX_RECORDS);
             httpPrunePending = Number(pruned.changes) === PRUNE_BATCH_SIZE;
           }
-          const saved = saveState(db).run(JSON.stringify(state), now);
-          assertChangedOnce(saved.changes, "activity capture state");
+          persistCaptureState(db, state, now);
         });
         this.#buffer.clear();
         this.#bufferedEvents = 0;
@@ -222,7 +221,10 @@ export class ActivityRecorder {
     try {
       const now = this.#now(), cutoff = Math.max(0, now - ACTIVITY_RETENTION_MILLISECONDS);
       const deleted = this.#database.write(db => {
-        const result = db.prepare("DELETE FROM activity_events WHERE sequence IN (SELECT sequence FROM activity_events WHERE occurred_at < ? ORDER BY occurred_at LIMIT 500)").run(cutoff);
+        const result = pruneExpired(db).run(cutoff);
+        if (this.#lastErrorCode === "activity_retention_failed") {
+          persistCaptureState(db, this.#snapshot(0, this.#lastFlushAt, null), now);
+        }
         return Number(result.changes);
       });
       this.#nextPruneAt = deleted === 500 ? 0 : now + HOUR;
@@ -344,10 +346,21 @@ const saveEvent = statementFor(`INSERT INTO activity_events(event_id, activity_i
       duration_ms = MIN(9007199254740991, activity_events.duration_ms + excluded.duration_ms),
       event_count = MIN(9007199254740991, activity_events.event_count + excluded.event_count)`);
 
+const pruneExpired = statementFor(`
+  DELETE FROM activity_events WHERE sequence IN (
+    SELECT sequence FROM activity_events WHERE occurred_at < ? ORDER BY occurred_at LIMIT 500
+  )
+`);
+
 const saveState = statementFor(`
   INSERT INTO activity_capture_state(key, value_json, updated_at) VALUES ('recorder', ?, ?)
   ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
 `);
+
+function persistCaptureState(db: DatabaseSync, state: ActivityCaptureStatus, now: number) {
+  const saved = saveState(db).run(JSON.stringify(state), now);
+  assertChangedOnce(saved.changes, "activity capture state");
+}
 
 /** Persists a single activity event inside the caller's transaction. */
 export function persistActivityEvent(db: DatabaseSync, event: ActivityEvent): void {
