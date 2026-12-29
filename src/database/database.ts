@@ -2778,7 +2778,7 @@ function countReconciliationCryptographicDomainViolations(connection: DatabaseSy
   ])) return 0;
 
   let violations = 0;
-  const candidates = connection.prepare(`
+  const candidates = inspectionRows(connection, `
     SELECT candidate.ledger_entry_id, candidate.order_id, candidate.slot_id, candidate.rule_version,
            candidate.evidence_json, candidate.candidate_fingerprint,
            entry.provider_account_key, entry.semantic_fingerprint,
@@ -2788,37 +2788,36 @@ function countReconciliationCryptographicDomainViolations(connection: DatabaseSy
       LEFT JOIN ledger_entries AS entry ON entry.ledger_entry_id = candidate.ledger_entry_id
       LEFT JOIN payment_orders AS orders ON orders.order_id = candidate.order_id
       LEFT JOIN amount_slots AS slot ON slot.slot_id = candidate.slot_id`);
-  for (const row of candidates.iterate()) {
+  for (const [
+    entryId, orderId, slotId, rule, json, fingerprint, account, semantic,
+    occurredAt, precisionMs, amount, profile, generation, occupiedFrom, releasedAt,
+  ] of candidates) {
     try {
-      const evidence = parseIntegrityJsonObject(row.evidence_json);
+      const evidence = parseIntegrityJsonObject(json);
       // A candidate may predate the release, but cannot name a different release.
       const released = nullableIntegritySafeInteger(evidence.slot_released_at, "candidate evidence release time");
-      const current = nullableIntegritySafeInteger(row.released_at, "candidate slot release time");
-      if (released !== null && released !== current) {
-        violations++;
-        continue;
-      }
-      const precision = integritySafeInteger(row.occurred_at_precision_ms, "candidate occurrence precision");
-      if (!isTimestampPrecision(precision)) {
+      const current = nullableIntegritySafeInteger(releasedAt, "candidate slot release time");
+      const precision = integritySafeInteger(precisionMs, "candidate occurrence precision");
+      if ((released !== null && released !== current) || !isTimestampPrecision(precision)) {
         violations++;
         continue;
       }
       const expected = encodeEvidence(candidateEvidence({
-        providerAccountKey: requireIntegrityString(row.provider_account_key),
-        ledgerEntryId: requireIntegrityString(row.ledger_entry_id),
-        ledgerSemanticFingerprint: requireIntegrityString(row.semantic_fingerprint),
-        occurredAt: integritySafeInteger(row.occurred_at, "candidate occurrence"),
+        providerAccountKey: requireIntegrityString(account),
+        ledgerEntryId: requireIntegrityString(entryId),
+        ledgerSemanticFingerprint: requireIntegrityString(semantic),
+        occurredAt: integritySafeInteger(occurredAt, "candidate occurrence"),
         occurredAtPrecisionMilliseconds: precision,
-        amountCents: integritySafeInteger(row.amount_cents, "candidate amount"),
-        orderId: requireIntegrityString(row.order_id),
-        collectionProfileId: requireIntegrityString(row.collection_profile_id),
-        slotId: requireIntegrityString(row.slot_id),
-        slotGeneration: integritySafeInteger(row.generation, "candidate slot generation"),
-        slotOccupiedFrom: integritySafeInteger(row.occupied_from, "candidate slot occupation"),
+        amountCents: integritySafeInteger(amount, "candidate amount"),
+        orderId: requireIntegrityString(orderId),
+        collectionProfileId: requireIntegrityString(profile),
+        slotId: requireIntegrityString(slotId),
+        slotGeneration: integritySafeInteger(generation, "candidate slot generation"),
+        slotOccupiedFrom: integritySafeInteger(occupiedFrom, "candidate slot occupation"),
         slotReleasedAt: released,
       }));
-      if (Number(row.rule_version) !== RECONCILIATION_RULE_VERSION ||
-          row.evidence_json !== expected.json || row.candidate_fingerprint !== expected.fingerprint) {
+      if (Number(rule) !== RECONCILIATION_RULE_VERSION ||
+          json !== expected.json || fingerprint !== expected.fingerprint) {
         violations++;
       }
     } catch {
@@ -2826,40 +2825,26 @@ function countReconciliationCryptographicDomainViolations(connection: DatabaseSy
     }
   }
 
-  const exceptions = connection.prepare(`
+  type Text = string | null;
+  const exceptions = inspectionRows<[
+    string, FinancialExceptionType, Text, Text, Text, string, string, string, Text, Text, Text,
+  ]>(connection, `
     SELECT provider_account_key, exception_type, ledger_entry_id, order_id, candidate_id,
            context_key, exception_fingerprint, details_json, details_fingerprint,
            resolution_json, resolution_fingerprint
       FROM financial_exceptions`);
-  for (const row of exceptions.iterate() as Iterable<{
-    provider_account_key: string;
-    exception_type: FinancialExceptionType;
-    ledger_entry_id: string | null;
-    order_id: string | null;
-    candidate_id: string | null;
-    context_key: string;
-    exception_fingerprint: string;
-    details_json: string;
-    details_fingerprint: string | null;
-    resolution_json: string | null;
-    resolution_fingerprint: string | null;
-  }>) {
-    if (row.details_fingerprint === null || row.details_fingerprint !== financialExceptionDetailsFingerprint(row.details_json)) {
-      violations++;
-    }
-    const resolution = row.resolution_json === null ? null : financialExceptionResolutionFingerprint(row.resolution_json);
-    if (row.resolution_fingerprint !== resolution) violations++;
-    if (row.exception_fingerprint !== financialExceptionFingerprint({
-      providerAccountKey: row.provider_account_key,
-      exceptionType: row.exception_type,
-      ledgerEntryId: row.ledger_entry_id,
-      orderId: row.order_id,
-      candidateId: row.candidate_id,
-      contextKey: row.context_key,
+  for (const [
+    providerAccountKey, exceptionType, ledgerEntryId, orderId, candidateId, contextKey,
+    fingerprint, details, detailsHash, resolution, resolutionHash,
+  ] of exceptions) {
+    if (detailsHash === null || detailsHash !== financialExceptionDetailsFingerprint(details)) violations++;
+    if (resolutionHash !== (resolution === null ? null : financialExceptionResolutionFingerprint(resolution))) violations++;
+    if (fingerprint !== financialExceptionFingerprint({
+      providerAccountKey, exceptionType, ledgerEntryId, orderId, candidateId, contextKey,
     })) violations++;
   }
 
-  const records = connection.prepare(`
+  const records = inspectionRows(connection, `
     SELECT record.kind, record.evidence_json, operation.financial_operation_id,
            operation.actor_id, operation.reason
       FROM (
@@ -2869,61 +2854,46 @@ function countReconciliationCryptographicDomainViolations(connection: DatabaseSy
         SELECT 'REFUND', evidence_json, financial_operation_id FROM refund_records
       ) AS record
       LEFT JOIN financial_operations AS operation ON operation.financial_operation_id = record.operation_id`);
-  for (const row of records.iterate()) {
+  for (const [kind, json, operationId, actorId, reason] of records) {
     try {
       const operation = {
-        financialOperationId: requireIntegrityString(row.financial_operation_id),
-        actorId: requireIntegrityString(row.actor_id),
+        financialOperationId: requireIntegrityString(operationId),
+        actorId: requireIntegrityString(actorId),
       };
-      const expected = row.kind === "MANUAL"
-        ? manualSettlementEvidence({ ...operation, reason: nullableIntegrityString(row.reason) })
-        : refundRecordEvidence({ ...operation, reason: requireIntegrityString(row.reason) });
-      if (row.evidence_json !== JSON.stringify(expected)) violations++;
+      const expected = kind === "MANUAL"
+        ? manualSettlementEvidence({ ...operation, reason: nullableIntegrityString(reason) })
+        : refundRecordEvidence({ ...operation, reason: requireIntegrityString(reason) });
+      if (json !== JSON.stringify(expected)) violations++;
     } catch {
       violations++;
     }
   }
 
-  const operations = connection.prepare(`
+  const operations = inspectionRows<[
+    string, string, FinancialOperationType, "SYSTEM" | "ADMIN", Text, Text, Text, Text, Text,
+  ]>(connection, `
     SELECT request_fingerprint, request_json, operation_type, actor_type, actor_id,
            order_id, ledger_entry_id, reverses_operation_id, reason
       FROM financial_operations`);
-  for (const row of operations.iterate() as Iterable<{
-    request_fingerprint: string;
-    request_json: string;
-    operation_type: FinancialOperationType;
-    actor_type: "SYSTEM" | "ADMIN";
-    actor_id: string | null;
-    order_id: string | null;
-    ledger_entry_id: string | null;
-    reverses_operation_id: string | null;
-    reason: string | null;
-  }>) {
+  for (const [
+    fingerprint, json, operationType, actorType, actorId, orderId, ledgerEntryId, reversesOperationId, reason,
+  ] of operations) {
     try {
-      const evidence = parseIntegrityJsonObject(row.request_json);
+      const evidence = parseIntegrityJsonObject(json);
       const expected = encodeEvidence(financialOperationEvidence({
-        operationType: row.operation_type,
-        actorType: row.actor_type,
-        actorId: row.actor_id,
-        orderId: row.order_id,
-        ledgerEntryId: row.ledger_entry_id,
+        operationType, actorType, actorId, orderId, ledgerEntryId, reversesOperationId, reason,
         candidateId: nullableIntegrityString(evidence.candidate_id),
         paymentMatchId: nullableIntegrityString(evidence.payment_match_id),
-        reversesOperationId: row.reverses_operation_id,
-        reason: row.reason,
       }));
-      if (row.request_json !== expected.json || row.request_fingerprint !== expected.fingerprint) {
-        violations++;
-      }
+      if (json !== expected.json || fingerprint !== expected.fingerprint) violations++;
     } catch {
       violations++;
     }
   }
 
-  for (const row of connection
-    .prepare("SELECT payload_json, payload_fingerprint FROM outbox_events")
-    .iterate() as Iterable<{ payload_json: string; payload_fingerprint: string }>) {
-    if (row.payload_fingerprint !== outboxPayloadFingerprint(row.payload_json)) violations += 1;
+  const events = inspectionRows<[string, string]>(connection, "SELECT payload_json, payload_fingerprint FROM outbox_events");
+  for (const [payload, fingerprint] of events) {
+    if (fingerprint !== outboxPayloadFingerprint(payload)) violations++;
   }
   return violations;
 }
