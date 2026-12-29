@@ -12,52 +12,38 @@ export function csvCell(value: string): string {
   const safe = /^[\s\u0000-\u001f]*[=+@-]|^[\t\r\n]/u.test(value)
     ? "'" + value
     : value;
-  return '"' + safe.replaceAll('"', '""') + '"';
+  return '"' + (safe.includes('"') ? safe.replaceAll('"', '""') : safe) + '"';
 }
+
 function cents(value: unknown): bigint | "" {
   return value === null ? "" : BigInt(value as bigint | number);
 }
+
 function orderCell(value: string | bigint): string {
   if (typeof value === "string") return csvCell(value);
   // Format only integer amounts here. Untrusted strings keep formula protection.
-  const absolute = value < 0n ? -value : value;
-  return `"${value < 0n ? "-" : ""}${absolute / 100n}.${String(absolute % 100n).padStart(2, "0")}"`;
-}
-function timestamp(value: unknown): string {
-  return value === null
-    ? ""
-    : new Date(Number(value) + 8 * 3_600_000)
-        .toISOString()
-        .replace("T", " ")
-        .replace(".000Z", " +08:00")
-        .replace(/Z$/, " +08:00");
+  const digits = String(value < 0n ? -value : value).padStart(3, "0");
+  return `"${value < 0n ? "-" : ""}${digits.slice(0, -2)}.${digits.slice(-2)}"`;
 }
 
+function timestamp(value: unknown): string {
+  if (value === null) return "";
+  const iso = new Date(Number(value) + 8 * 3_600_000).toISOString();
+  const local = iso.slice(0, iso.endsWith(".000Z") ? -5 : -1);
+  return local.replace("T", " ") + " +08:00";
+}
+
+type OrderRow = Record<string, unknown>;
+type Column = [title: string, read: (row: OrderRow) => string | bigint];
+
 export function renderOrderCsv(
-  rows: readonly Record<string, unknown>[],
+  rows: readonly OrderRow[],
   { includeWebsite, includeAccount, limit }: OrderCsvOptions,
 ): string | null {
   const count = Number(rows[0]?.export_count ?? rows.length);
   if (count > limit) return null;
   if (count !== rows.length) throw new Error("incomplete order export");
-  const header = [
-    "商户订单号（业务网站）",
-    "内部订单编号（PerPay）",
-    "商品",
-    "下单金额（元）",
-    "应付金额（元）",
-    "实收金额（元）",
-    "币种",
-    "付款状态",
-    "收银台状态",
-    "创建时间（北京时间）",
-    "PerPay 确认时间",
-    ...(includeWebsite ? ["业务网站 ID", "业务网站名称"] : []),
-    ...(includeAccount ? ["收款账号 ID", "收款账号名称"] : []),
-    "订单来源",
-    "调价金额（元）",
-    "实收差额（元）",
-  ];
+
   const payment: Record<string, string> = {
     UNPAID: "未付款",
     CONFIRMED: "收款已确认",
@@ -68,31 +54,36 @@ export function renderOrderCsv(
     CLOSED: "已关闭",
     EXPIRED: "已过期",
   };
-  return (
-    "\uFEFF" +
-    [
-      header,
-      ...rows.map((row) => [
-        String(row.merchant_order_no),
-        String(row.order_id),
-        String(row.product_name),
-        cents(row.requested_amount_cents),
-        cents(row.payable_amount_cents),
-        cents(row.received_amount_cents),
-        String(row.currency),
-        payment[String(row.payment_status)]!,
-        lifecycle[String(row.checkout_status)]!,
-        timestamp(row.created_at),
-        timestamp(row.confirmed_at),
-        ...(includeWebsite ? [String(row.api_client_id), String(row.site_name ?? "")] : []),
-        ...(includeAccount ? [String(row.alipay_account_id ?? ""), String(row.alipay_account_name ?? "")] : []),
-        ORDER_ORIGIN_LABEL[row.order_origin as OrderOrigin],
-        cents(row.adjustment_cents),
-        cents(row.difference_cents),
-      ]),
-    ]
-      .map((row) => row.map(orderCell).join(","))
-      .join("\r\n") +
-    "\r\n"
+  const columns: Column[] = [
+    ["商户订单号（业务网站）", row => String(row.merchant_order_no)],
+    ["内部订单编号（PerPay）", row => String(row.order_id)],
+    ["商品", row => String(row.product_name)],
+    ["下单金额（元）", row => cents(row.requested_amount_cents)],
+    ["应付金额（元）", row => cents(row.payable_amount_cents)],
+    ["实收金额（元）", row => cents(row.received_amount_cents)],
+    ["币种", row => String(row.currency)],
+    ["付款状态", row => payment[String(row.payment_status)]!],
+    ["收银台状态", row => lifecycle[String(row.checkout_status)]!],
+    ["创建时间（北京时间）", row => timestamp(row.created_at)],
+    ["PerPay 确认时间", row => timestamp(row.confirmed_at)],
+  ];
+  if (includeWebsite) columns.push(
+    ["业务网站 ID", row => String(row.api_client_id)],
+    ["业务网站名称", row => String(row.site_name ?? "")],
   );
+  if (includeAccount) columns.push(
+    ["收款账号 ID", row => String(row.alipay_account_id ?? "")],
+    ["收款账号名称", row => String(row.alipay_account_name ?? "")],
+  );
+  columns.push(
+    ["订单来源", row => ORDER_ORIGIN_LABEL[row.order_origin as OrderOrigin]],
+    ["调价金额（元）", row => cents(row.adjustment_cents)],
+    ["实收差额（元）", row => cents(row.difference_cents)],
+  );
+
+  const lines = [columns.map(([title]) => csvCell(title)).join(",")];
+  for (const row of rows) {
+    lines.push(columns.map(([, read]) => orderCell(read(row))).join(","));
+  }
+  return "\uFEFF" + lines.join("\r\n") + "\r\n";
 }
