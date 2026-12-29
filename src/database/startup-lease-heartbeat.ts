@@ -1,12 +1,10 @@
 import { Worker } from "node:worker_threads";
 
-const START_TIMEOUT_MILLISECONDS = 10_000;
-const STOP_TIMEOUT_MILLISECONDS = 10_000;
+const HANDOFF_TIMEOUT = 10_000;
 
-type HeartbeatMessage =
-  | { readonly kind: "ready" }
-  | { readonly kind: "lost"; readonly message: string }
-  | { readonly kind: "stopped" };
+export type HeartbeatMessage =
+  | { readonly kind: "ready" | "stopped" }
+  | { readonly kind: "lost"; readonly message: string };
 
 export interface StartupLeaseHeartbeatOptions {
   readonly databasePath: string;
@@ -21,74 +19,87 @@ export interface StartupLeaseHeartbeatOptions {
 export class StartupLeaseHeartbeat {
   readonly #worker: Worker;
   #failure: Error | null = null;
+  #stopping?: Promise<void>;
   #stopped = false;
+  #waiting: { kind: "ready" | "stopped"; resolve(): void; reject(error: Error): void } | undefined;
 
-  private constructor(worker: Worker) {
-    this.#worker = worker;
-    worker.on("message", (message: HeartbeatMessage) => {
-      if (message.kind === "lost" && this.#failure === null) {
-        this.#failure = new Error(message.message);
-      }
+  private constructor(options: StartupLeaseHeartbeatOptions) {
+    this.#worker = new Worker(new URL("./startup-lease-worker.js", import.meta.url), {
+      workerData: options,
+      execArgv: [],
     });
-    worker.on("error", (error) => {
-      if (this.#failure === null) this.#failure = error;
+    const fail = (error: Error) => {
+      this.#failure ??= error;
+      this.#waiting?.reject(error);
+    };
+    this.#worker.on("message", (message: HeartbeatMessage) => {
+      if (message.kind === "lost") fail(new Error(message.message));
+      else if (this.#waiting?.kind === message.kind) this.#waiting.resolve();
     });
-    worker.on("exit", (code) => {
-      if (!this.#stopped && code !== 0 && this.#failure === null) {
-        this.#failure = new Error(`startup lease heartbeat exited with code ${code}`);
+    this.#worker.on("error", fail);
+    this.#worker.once("exit", code => {
+      if (this.#waiting) {
+        fail(new Error(`startup lease heartbeat exited before ${this.#waiting.kind} with code ${code}`));
+      } else if (!this.#stopped) {
+        fail(new Error(`startup lease heartbeat exited with code ${code}`));
       }
     });
   }
 
   static async start(options: StartupLeaseHeartbeatOptions): Promise<StartupLeaseHeartbeat> {
     validateOptions(options);
-    const worker = new Worker(heartbeatWorkerSource, {
-      eval: true,
-      workerData: options,
-    });
-    const heartbeat = new StartupLeaseHeartbeat(worker);
+    const heartbeat = new StartupLeaseHeartbeat(options);
     try {
-      await waitForMessage(worker, "ready", START_TIMEOUT_MILLISECONDS);
+      await heartbeat.#wait("ready");
       heartbeat.assertHealthy();
       return heartbeat;
     } catch (error) {
-      heartbeat.#stopped = true;
-      await worker.terminate().catch(() => undefined);
+      await heartbeat.#terminate();
       throw error;
     }
   }
 
   assertHealthy(): void {
-    if (this.#failure !== null) {
-      throw new Error("database lease was lost during startup", { cause: this.#failure });
-    }
+    if (this.#failure) throw new Error("database lease was lost during startup", { cause: this.#failure });
     if (this.#stopped) throw new Error("startup lease heartbeat is already stopped");
+  }
+
+  async #wait(kind: "ready" | "stopped", renewBeforeStopping = true): Promise<void> {
+    const pending = Promise.withResolvers<void>();
+    this.#waiting = { kind, resolve: pending.resolve, reject: pending.reject };
+    const timeout = setTimeout(() => {
+      pending.reject(new Error(`startup lease heartbeat timed out waiting for ${kind}`));
+    }, renewBeforeStopping ? HANDOFF_TIMEOUT : 1_000);
+    timeout.unref();
+    try {
+      if (kind === "stopped") this.#worker.postMessage({ kind: "stop", renewBeforeStopping });
+      await pending.promise;
+    } finally {
+      clearTimeout(timeout);
+      this.#waiting = undefined;
+    }
   }
 
   async stop(renewBeforeStopping: boolean): Promise<void> {
     if (this.#stopped) return;
-    if (!renewBeforeStopping) {
-      this.#stopped = true;
-      try {
-        const stopped = waitForMessage(this.#worker, "stopped", 1_000);
-        this.#worker.postMessage({ kind: "stop", renewBeforeStopping: false });
-        await stopped;
-      } catch {
-        // Fall through to forced worker termination if the heartbeat thread is unresponsive.
-      }
-      await this.#worker.terminate().catch(() => undefined);
-      return;
-    }
-    this.assertHealthy();
-    const stopped = waitForMessage(this.#worker, "stopped", STOP_TIMEOUT_MILLISECONDS);
-    this.#worker.postMessage({ kind: "stop", renewBeforeStopping });
+    return this.#stopping ??= this.#shutdown(renewBeforeStopping);
+  }
+
+  async #shutdown(renew: boolean): Promise<void> {
     try {
-      await stopped;
-      this.assertHealthy();
+      if (renew) this.assertHealthy();
+      if (!this.#failure) await this.#wait("stopped", renew);
+      if (renew) this.assertHealthy();
+    } catch (error) {
+      if (renew) throw error;
     } finally {
-      this.#stopped = true;
-      await this.#worker.terminate().catch(() => undefined);
+      await this.#terminate();
     }
+  }
+
+  async #terminate(): Promise<void> {
+    this.#stopped = true;
+    await this.#worker.terminate().catch(() => undefined);
   }
 }
 
@@ -110,100 +121,3 @@ function validateOptions(options: StartupLeaseHeartbeatOptions): void {
     throw new RangeError("startup lease heartbeat interval must be less than half the lease TTL");
   }
 }
-
-function waitForMessage(
-  worker: Worker,
-  expectedKind: HeartbeatMessage["kind"],
-  timeoutMilliseconds: number,
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      cleanup();
-      reject(new Error(`startup lease heartbeat timed out waiting for ${expectedKind}`));
-    }, timeoutMilliseconds);
-    timeout.unref();
-
-    const onMessage = (message: HeartbeatMessage) => {
-      if (message.kind === "lost") {
-        cleanup();
-        reject(new Error(message.message));
-        return;
-      }
-      if (message.kind !== expectedKind) return;
-      cleanup();
-      resolve();
-    };
-    const onError = (error: Error) => {
-      cleanup();
-      reject(error);
-    };
-    const onExit = (code: number) => {
-      cleanup();
-      reject(new Error(`startup lease heartbeat exited before ${expectedKind} with code ${code}`));
-    };
-    const cleanup = () => {
-      clearTimeout(timeout);
-      worker.off("message", onMessage);
-      worker.off("error", onError);
-      worker.off("exit", onExit);
-    };
-
-    worker.on("message", onMessage);
-    worker.once("error", onError);
-    worker.once("exit", onExit);
-  });
-}
-
-const heartbeatWorkerSource = String.raw`
-  const { parentPort, workerData } = require("node:worker_threads");
-  const { DatabaseSync } = require("node:sqlite");
-
-  const connection = new DatabaseSync(workerData.databasePath, {
-    timeout: workerData.sqliteTimeoutMilliseconds,
-    readBigInts: true,
-    defensive: true,
-  });
-  let stopped = false;
-
-  function fail(message) {
-    if (stopped) return;
-    stopped = true;
-    clearInterval(timer);
-    try { connection.close(); } catch {}
-    parentPort.postMessage({ kind: "lost", message });
-  }
-
-  function renew(failOnError = false) {
-    if (stopped) return false;
-    const now = Date.now();
-    try {
-      const result = connection.prepare(
-        "UPDATE app_lease SET expires_at = ? WHERE lease_key = ? AND owner_token = ?",
-      ).run(
-        now + workerData.leaseTtlMilliseconds,
-        workerData.leaseKey,
-        workerData.leaseToken,
-      );
-      if (Number(result.changes) !== 1) {
-        fail("database lease ownership changed during startup");
-        return false;
-      }
-      return true;
-    } catch (error) {
-      if (failOnError) fail("database lease could not be renewed before heartbeat handoff");
-      return false;
-    }
-  }
-
-  const timer = setInterval(renew, workerData.intervalMilliseconds);
-  parentPort.on("message", (message) => {
-    if (message?.kind !== "stop" || stopped) return;
-    if (message.renewBeforeStopping && !renew(true)) return;
-    stopped = true;
-    clearInterval(timer);
-    connection.close();
-    parentPort.postMessage({ kind: "stopped" });
-  });
-
-  if (renew()) parentPort.postMessage({ kind: "ready" });
-`;

@@ -8,6 +8,6 @@
     "noEmit": false,
     "allowImportingTsExtensions": false
   },
-  "include": ["src/**/*.ts"],
+  "include": ["src/**/*.ts", "src/database/startup-lease-worker.js"],
   "exclude": ["test/**/*.ts"]
 }

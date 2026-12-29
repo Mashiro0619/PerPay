@@ -1,5 +1,7 @@
 {
   "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
     "target": "ES2024",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
@@ -29,6 +31,7 @@
   },
   "include": [
     "src/**/*.ts",
+    "src/database/startup-lease-worker.js",
     "test/**/*.ts"
   ]
 }
