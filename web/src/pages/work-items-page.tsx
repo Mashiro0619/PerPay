@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { shortcutBlocked, useWindowShortcut } from "@/hooks/use-window-shortcut";
 import { beijingDate } from "../../../src/shared/created-dates";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
 import {
   ArrowUpRightIcon,
@@ -65,7 +64,7 @@ import {
   ConflictDetailView,
   ExceptionDetailView,
 } from "@/features/reconciliation/reconciliation-views";
-import { usePagedList } from "@/hooks/use-cursor-pagination";
+import { useSitePage } from "@/components/record-list";
 import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { useWideLayout } from "@/hooks/use-mobile";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
@@ -204,7 +203,7 @@ export function WorkItemsPage() {
   const effectiveTypeFilter: AdminWorkItemTypeFilter =
     isSiteScoped && typeFilter === "LEDGER_CONFLICT" ? "ALL" : typeFilter;
 
-  const paging = usePagedList(["work-items", siteId], {
+  const { paging, query } = useSitePage("work-items", siteId, {
     visibility,
     type: effectiveTypeFilter,
     ...(q.trim() ? { q: q.trim() } : {}),
@@ -212,7 +211,7 @@ export function WorkItemsPage() {
     sort_by: visibility === "IGNORED" && sortBy === "priority" ? "ignored_at" : sortBy,
     sort_order: "desc",
     limit: 50,
-  });
+  }, fetchWorkItems);
   const cursorOwner = paging.owner;
   const tabScrollRef = useScrollFade<HTMLDivElement>(effectiveTypeFilter);
 
@@ -281,12 +280,6 @@ export function WorkItemsPage() {
       ),
     [visibility],
   );
-
-  const query = useQuery({
-    queryKey: paging.queryKey,
-    placeholderData: keepPreviousData,
-    queryFn: ({ signal }) => fetchWorkItems(siteId, paging.params, signal),
-  });
 
   const rows = query.data?.data ?? [];
   const nextCursor = query.data?.page.next_cursor ?? null;

@@ -182,13 +182,16 @@ test("encoded route names keep the order request in the selected site", async ({
   expect(requests).toEqual(["/api/admin/v1/sites/" + site + "/orders"]);
 });
 
-test("switching sites clears previous orders and treats unavailable counts as unknown", async ({ page, manifest }) => {
-  await login(page, manifest);
-  const response = await page.request.get(manifest.origin + "/api/admin/v1/sites");
+async function demoWorkspaces(page: Page, origin: string) {
+  const response = await page.request.get(origin + "/api/admin/v1/sites");
   const sites = (await response.json()).data as { client_id: string; configuration: { name: string } }[];
   const id = (name: string) => sites.find(s => s.configuration.name === name)!.client_id;
-  const first = id("示例网站 A");
-  const second = id("示例网站 B");
+  return { first: id("示例网站 A"), second: id("示例网站 B") };
+}
+
+test("switching sites clears previous orders and treats unavailable counts as unknown", async ({ page, manifest }) => {
+  await login(page, manifest);
+  const { first, second } = await demoWorkspaces(page, manifest.origin);
   await page.goto(manifest.origin + "/admin/sites/" + first);
   const metrics = page.getByLabel("核心收款指标");
   const row = page.locator("main tbody tr").first();
@@ -215,6 +218,30 @@ test("switching sites clears previous orders and treats unavailable counts as un
   await recovered;
   await expect(metrics).not.toContainText("暂时无法获取");
 });
+
+for (const [list, resource] of [
+  ["notifications", "webhooks/deliveries"],
+  ["work-items", "work-items"],
+] as const) {
+  test(`switching workspaces removes old ${list} rows before the next response`, async ({ page, manifest }) => {
+    await login(page, manifest);
+    const { first, second } = await demoWorkspaces(page, manifest.origin);
+    await page.goto(`${manifest.origin}/admin/sites/${first}/${list}`);
+    const main = page.locator("main");
+    await expect(main).toContainText("DEMO_ORDER_");
+    const next = `/sites/${second}/${resource}`;
+    const hold = await holdRequest(page, url => url.pathname.endsWith(next));
+    try {
+      await page.locator('[aria-description="切换工作区"]').first().click();
+      await page.getByRole("option").filter({ hasText: "示例网站 B" }).click();
+      await hold.started;
+      await expect(main).not.toContainText("DEMO_ORDER_");
+    } finally {
+      hold.release();
+    }
+    await expect(main).toContainText("DEMO_ORDER_");
+  });
+}
 
 test("the first site status change keeps the tab counts and positions while clearing old cards", async ({ page, manifest }) => {
   await login(page, manifest);

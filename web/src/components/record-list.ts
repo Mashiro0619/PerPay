@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { usePagedList, type useCursorPagination } from "@/hooks/use-cursor-pagination";
 import { serializeMultiSiteParam } from "@/lib/site-filter";
@@ -93,6 +93,28 @@ export const variableHeightRows = {
   cellClassName: "h-auto py-2.5",
 };
 
+const pendingOrders: Page<never> = { data: [], page: {} };
+
+export function useSitePage<const Filters extends object, Row>(
+  name: "orders" | "notifications" | "work-items",
+  siteId: string | null,
+  filters: Filters,
+  load: (site: string | null, query: Filters, signal: AbortSignal) => Promise<Page<Row>>,
+) {
+  const paging = usePagedList([name, siteId], filters);
+  const query = useQuery({
+    queryKey: paging.queryKey,
+    queryFn: ({ signal }) => load(siteId, paging.params, signal),
+    placeholderData: (previous, source) => {
+      if (!previous || source?.queryKey[1] === siteId) return previous;
+      // A workspace change must never relabel another site's rows. Keep order
+      // exports disabled until the new scope has finished loading.
+      return name === "orders" ? pendingOrders : undefined;
+    },
+  });
+  return { query, paging };
+}
+
 export function useSiteRecords<Sort extends string, Where extends object, Row>(
   route: ReturnType<typeof useRecordRoute<Sort>>,
   siteId: string | null,
@@ -106,18 +128,13 @@ export function useSiteRecords<Sort extends string, Where extends object, Row>(
 ) {
   const sites = useSiteFilter(route.searchParams);
   const { q, keyword, from, to, sort } = route;
-  const paging = usePagedList([options.name, siteId], {
+  const { paging, query } = useSitePage(options.name, siteId, {
     ...keyword,
     ...options.filters(!siteId && sites.queryParam ? { api_client_id: sites.queryParam } : {}),
     ...(from && to ? { created_from: from, created_to: to } : {}),
     ...sort,
     limit: 50,
-  });
-  const query = useQuery({
-    queryKey: paging.queryKey,
-    placeholderData: keepPreviousData,
-    queryFn: ({ signal }) => options.load(siteId, paging.params, signal),
-  });
+  }, options.load);
   const detail = useListDetailSheet({
     rows: query.data?.data ?? [],
     getKey: options.getId,
