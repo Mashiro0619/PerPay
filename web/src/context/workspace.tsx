@@ -55,15 +55,24 @@ interface WorkspaceContextValue {
   readonly refetchWorkItems: () => void;
   readonly workItemsSummary: SystemStatus["work_items"] | null;
   readonly workItemsLoading: boolean;
-  readonly commandOpen: boolean;
   readonly setCommandOpen: (open: boolean) => void;
-  readonly testPayment: TestPaymentDialogState;
   readonly openTestPayment: (defaultSiteId?: string | null) => void;
   readonly closeTestPayment: () => void;
   readonly siteName: (clientId: string | null | undefined) => string;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
+const DialogContext = createContext<{
+  readonly commandOpen: boolean;
+  readonly testPayment: TestPaymentDialogState;
+} | null>(null);
+
+/** Only the dialogs and views that must hide covered content observe visibility. */
+export function useWorkspaceDialogs() {
+  const value = useContext(DialogContext);
+  if (!value) throw new Error("useWorkspaceDialogs must be used inside WorkspaceProvider");
+  return value;
+}
 
 export function useSiteQuery(clientId: string | null, options: { enabled?: boolean; staleTime?: number } = {}) {
   const query = useQuery({
@@ -223,9 +232,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       refetchWorkItems: workQuery.refetch,
       workItemsSummary: workSummary,
       workItemsLoading: workQuery.isPending,
-      commandOpen,
       setCommandOpen,
-      testPayment,
       openTestPayment,
       closeTestPayment,
       siteName,
@@ -248,15 +255,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       workItemCount,
       workQuery.refetch,
       workQuery.isPending,
-      commandOpen,
-      testPayment,
       openTestPayment,
       closeTestPayment,
       siteName,
     ],
   );
 
-  return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
+  const dialogs = useMemo(() => ({ commandOpen, testPayment }), [commandOpen, testPayment]);
+  return (
+    <WorkspaceContext.Provider value={value}>
+      <DialogContext.Provider value={dialogs}>{children}</DialogContext.Provider>
+    </WorkspaceContext.Provider>
+  );
 }
 
 export function useWorkspace(): WorkspaceContextValue {

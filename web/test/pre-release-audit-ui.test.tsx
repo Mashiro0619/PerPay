@@ -91,6 +91,7 @@ vi.mock("../src/context/workspace", async (importOriginal) => {
   return {
     ...actual,
     useWorkspace: () => mockWorkspaceState,
+    useWorkspaceDialogs: () => mockWorkspaceState,
   };
 });
 

@@ -5,7 +5,7 @@ import { MemoryRouter, useNavigate } from "react-router";
 import { expect, it, vi } from "vitest";
 import { ApiError, queryClient, sessionKey } from "../src/api/client";
 import { AuthProvider } from "../src/context/auth";
-import { sitesKey, statusKey, settingsKey, WorkspaceProvider, useWorkspace } from "../src/context/workspace";
+import { sitesKey, statusKey, settingsKey, WorkspaceProvider, useWorkspace, useWorkspaceDialogs } from "../src/context/workspace";
 import { alipayAccount, apiError, settings } from "./fixtures";
 
 function workspace(clientId = "site_101") {
@@ -16,7 +16,10 @@ function workspace(clientId = "site_101") {
   queryClient.setQueryData(settingsKey, { data: settings });
   queryClient.setQueryData(statusKey, { data: { alipay_accounts: [alipayAccount], work_items: { total: 8 } } });
   queryClient.setQueryData(["work-items-summary", site.client_id], { data: { total: 2 } });
-  return renderHook(() => ({ ...useWorkspace(), navigate: useNavigate() }), {
+  return renderHook(() => {
+    const data = useWorkspace();
+    return { data, ...data, ...useWorkspaceDialogs(), navigate: useNavigate() };
+  }, {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={[`/sites/${clientId}/orders`]}>
@@ -26,6 +29,23 @@ function workspace(clientId = "site_101") {
     ),
   }).result;
 }
+
+it("keeps the workspace snapshot stable when opening and closing dialogs", () => {
+  const result = workspace();
+  const { data } = result.current;
+  act(() => data.setCommandOpen(true));
+  expect(result.current.commandOpen).toBe(true);
+  expect(result.current.data).toBe(data);
+  act(() => {
+    data.setCommandOpen(false);
+    data.openTestPayment();
+  });
+  expect(result.current.testPayment).toMatchObject({ open: true, siteId: "site_101" });
+  expect(result.current.data).toBe(data);
+  act(() => data.closeTestPayment());
+  expect(result.current.testPayment.open).toBe(false);
+  expect(result.current.data).toBe(data);
+});
 
 it.each([
   "/sites/site_101/settings/checkout",

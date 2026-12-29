@@ -30,6 +30,7 @@ vi.mock("../src/context/workspace", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/context/workspace")>();
   return {
     ...actual,
+    useWorkspaceDialogs: () => ({ commandOpen: false, testPayment: { open: false, siteId: null, key: 0 } }),
     useWorkspace: () => ({
       siteId: null,
       sites: mockWorkspaceSites,

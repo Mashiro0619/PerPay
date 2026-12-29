@@ -32,7 +32,7 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { useAuth } from "@/context/auth";
-import { useSiteQuery, useWorkspace } from "@/context/workspace";
+import { useSiteQuery, useWorkspace, useWorkspaceDialogs } from "@/context/workspace";
 import { money, parseAmount, preciseDateTime, signedMoneyDelta } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
 import { scopedPath } from "@/lib/scope";
@@ -482,7 +482,8 @@ export function TestPaymentForm({
 }
 
 export function TestPaymentDialog() {
-  const { testPayment, closeTestPayment } = useWorkspace();
+  const { closeTestPayment } = useWorkspace();
+  const { testPayment } = useWorkspaceDialogs();
   const submitting = useRef(false);
 
   return (

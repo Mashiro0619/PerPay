@@ -48,7 +48,7 @@ import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
-import { useWorkspace } from "@/context/workspace";
+import { useWorkspace, useWorkspaceDialogs } from "@/context/workspace";
 import { boundAccounts, canCollect, siteCollectionStatus } from "@/lib/site-collection";
 import { triggerBlobDownload } from "@/lib/download";
 import { GraceChoice, PreviousKey, WebhookTest } from "./native-integration-tools";
@@ -443,7 +443,8 @@ export function SiteIntegrationPanel({
     protocol, setProtocol, download, demoReadOnly, epayQuery, epay,
     hasNotifyOrigin, missingNativeWebhookSecret, activeProtocolEnabled, missingNativeKeys, needsCallbackSetup,
   } = integration;
-  const { commandOpen, testPayment, openTestPayment, accounts } = useWorkspace();
+  const { openTestPayment, accounts } = useWorkspace();
+  const { commandOpen, testPayment } = useWorkspaceDialogs();
   const getOpKey = useOperationKey();
 
   const { value: secretModal, begin, hide: clearDisplay, clear: clearCredentials } = useSecretDisplay<SecretModalState>(download);
@@ -462,7 +463,7 @@ export function SiteIntegrationPanel({
 
   // Starting another task retires a pending reveal, even if its dialog closes
   // before the reply arrives. An independently requested download can finish.
-  const covered = commandOpen || testPayment?.open || rename !== null;
+  const covered = commandOpen || testPayment.open || rename !== null;
   useLayoutEffect(() => {
     if (covered) clearDisplay();
   }, [covered, clearDisplay]);

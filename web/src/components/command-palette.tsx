@@ -27,7 +27,7 @@ import {
 import { toast } from "@/components/ui/toast";
 import { scanAccounts } from "@/lib/admin-batch";
 import { useAuth } from "@/context/auth";
-import { useSiteOptions, useWorkspace } from "@/context/workspace";
+import { useSiteOptions, useWorkspace, useWorkspaceDialogs } from "@/context/workspace";
 import { resourceIdPattern, shortId } from "@/lib/format";
 import { MANUAL_SCAN_UNAVAILABLE_LABEL } from "@/lib/labels";
 import { scopedPath, switchScopePath } from "@/lib/scope";
@@ -39,7 +39,8 @@ import {
 } from "./navigation";
 
 export function CommandPalette() {
-  const { commandOpen, setCommandOpen } = useWorkspace();
+  const { setCommandOpen } = useWorkspace();
+  const { commandOpen } = useWorkspaceDialogs();
   // A scan can outlive the dialog, even if the user immediately opens it again.
   const scanningRef = useRef(false);
   const [query, setQuery] = useState("");
@@ -70,10 +71,10 @@ function PaletteCommands({ scanningRef, query, setQuery }: {
     status,
     accounts,
     workItemCount,
-    commandOpen,
     setCommandOpen,
     openTestPayment,
   } = useWorkspace();
+  const { commandOpen } = useWorkspaceDialogs();
   const manualScan = status?.ledger.manual_scan;
   const globalHardReason =
     manualScan &&
