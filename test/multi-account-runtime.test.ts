@@ -97,6 +97,15 @@ describe("multi-account collection", () => {
       const uniform = { ...rule, mode: "RANDOM" as const };
       assert.equal(collectionCandidates(uniform, [a!, b!], () => true, () => 0.49)[0]!.id, a!.id);
       assert.equal(collectionCandidates(uniform, [a!, b!], () => true, () => 0.5)[0]!.id, b!.id);
+
+      const c = { ...a!, id: "third" };
+      const values = [0.2, 0.5, 0];
+      let draws = 0;
+      const ordered = collectionCandidates({
+        ...rule, accounts: [...rule.accounts, { account_id: c.id, weight: 1 }],
+      }, [a!, b!, c], () => true, () => values[draws++]!);
+      assert.deepEqual(ordered.map(account => account.id), [b!.id, c.id, a!.id]);
+      assert.equal(draws, values.length);
     } finally { f.close(); }
   });
 
