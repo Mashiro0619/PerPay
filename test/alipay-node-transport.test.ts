@@ -265,6 +265,27 @@ describe("Node V3 transport network behavior", () => {
     assert.equal(response.destroyCount, 0);
   });
 
+  it("captures chunks at delivery even if the stream reuses its input buffer", async () => {
+    const harness = createHarness();
+    const pending = harness.transport.request(request, { timeoutMilliseconds: 1_000 });
+    await harness.created;
+    const response = new FakeIncomingResponse();
+    harness.respond(response);
+
+    const chunk = Buffer.alloc(17_000);
+    for (const value of [1, 2, 3, 4, 5]) {
+      response.emit("data", chunk.fill(value));
+      response.emit("data", Buffer.alloc(0));
+    }
+    chunk.fill(0);
+    response.emit("end");
+    const { body } = await pending;
+    assert.equal(body.byteLength, 5 * chunk.length);
+    for (let i = 0; i < 5; i++) {
+      assert.ok(body.subarray(i * chunk.length, (i + 1) * chunk.length).every(byte => byte === i + 1));
+    }
+  });
+
   it("preserves partial response evidence when cancellation arrives after response headers", async () => {
     const harness = createHarness();
     const controller = new AbortController();

@@ -3,6 +3,7 @@ import type { ClientRequest, IncomingMessage } from "node:http";
 import { AlipayProviderError } from "./errors.ts";
 import { normalizeV3Headers } from "./headers.ts";
 import type { HostnameResolution, StartHostnameResolution } from "../network/cancellable-dns.ts";
+import { ResponseBody } from "../network/limited-body.ts";
 import {
   pinnedHttpsOptions,
   transportDependencies,
@@ -151,8 +152,7 @@ function requestAddresses(
 ): Promise<RawV3Response> {
   return new Promise<RawV3Response>((resolveResponse, reject) => {
     let settled = false;
-    let responseBytes = 0;
-    const chunks: Buffer[] = [];
+    const received = new ResponseBody(MAX_PROVIDER_RESPONSE_BYTES);
     let deadlineTimer: NodeJS.Timeout | null = null;
     let requestHandle: ClientRequest | null = null;
     let responseHandle: IncomingMessage | null = null;
@@ -170,8 +170,6 @@ function requestAddresses(
     const settleError = (error: unknown): boolean => {
       if (settled) return false;
       settled = true;
-      chunks.length = 0;
-      responseBytes = 0;
       cleanup();
       reject(error);
       return true;
@@ -213,7 +211,7 @@ function requestAddresses(
       message,
       ...(responseStatus === null ? {} : { status: responseStatus }),
       ...(responseHeaders === null ? {} : { responseHeaders }),
-      ...(responseHandle === null ? {} : { rawBody: Buffer.concat(chunks, responseBytes) }),
+      ...(responseHandle === null ? {} : { rawBody: received.take() }),
       signatureVerified: null,
       ...(cause === undefined ? {} : { cause }),
     });
@@ -298,26 +296,17 @@ function requestAddresses(
           }
           response.on("data", (chunk: Buffer | string) => {
             if (settled) return;
-            const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            const remaining = MAX_PROVIDER_RESPONSE_BYTES - responseBytes;
-            if (bytes.byteLength > remaining) {
-              if (remaining > 0) {
-                chunks.push(Buffer.from(bytes.subarray(0, remaining)));
-                responseBytes += remaining;
-              }
+            if (!received.append(chunk)) {
               failResponse(
                 "invalid_response",
                 "response_body_too_large",
                 "provider response body exceeds the configured limit",
               );
-              return;
             }
-            responseBytes += bytes.byteLength;
-            chunks.push(bytes);
           });
           response.once("end", () => {
             if (settled) return;
-            const body = Buffer.concat(chunks, responseBytes);
+            const body = received.take();
             if (responseHeadersInvalid || responseHeaders === null) {
               settleError(new AlipayProviderError({
                 kind: "invalid_response",

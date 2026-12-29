@@ -8,6 +8,7 @@ import {
 } from "node:http";
 import { BlockList, isIP } from "node:net";
 
+import { ResponseBody } from "../infrastructure/network/limited-body.ts";
 import { isMerchantHttpsUrl } from "../infrastructure/network/merchant-url.ts";
 import { isPublicWebhookAddress, runWithDeadline } from "../infrastructure/network/public-address.ts";
 import type {
@@ -379,12 +380,11 @@ function requestPinnedAddresses(input: {
         return failResponse("response_headers_invalid", "通知响应头无效");
       }
 
-      const chunks: Buffer[] = [];
-      let size = 0;
+      const received = new ResponseBody(MAX_WEBHOOK_RESPONSE_BYTES);
       const complete = () => {
         if (settled) return;
         settle();
-        const body = Buffer.concat(chunks, size);
+        const body = received.take();
         resolve({
           status,
           contentType: headers.contentType,
@@ -398,19 +398,11 @@ function requestPinnedAddresses(input: {
       };
       incoming.on("data", (chunk: Buffer | string) => {
         if (settled) return;
-        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        const available = MAX_WEBHOOK_RESPONSE_BYTES - size;
-        if (bytes.length <= available) {
-          chunks.push(Buffer.from(bytes));
-          size += bytes.length;
-          return;
-        }
+        if (received.append(chunk)) return;
         if (canAcknowledge) {
           return failResponse("response_body_too_large", "通知响应体超过上限");
         }
         // Preserve HTTP status and a bounded prefix for large error pages, so e.g. 502 can retry.
-        if (available > 0) chunks.push(Buffer.from(bytes.subarray(0, available)));
-        size = MAX_WEBHOOK_RESPONSE_BYTES;
         complete();
         incoming.destroy();
       });
