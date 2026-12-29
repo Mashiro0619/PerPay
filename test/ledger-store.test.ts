@@ -2014,6 +2014,23 @@ describe("LedgerStore segment ingestion", () => {
     });
   });
 
+  it("preserves input order and declared precision when a leaf repeats one external ID", async () => {
+    await withLedgerStore(async ({ store }) => {
+      const run = store.startIngestRun({ ...WINDOW, pageSize: 3, now: STARTED_AT });
+      const rows = [".1", ".100", ".1"].map(fraction =>
+        detail("same-leaf", "10.00", "CREDIT", "2026-08-14 00:01:00" + fraction),
+      );
+      const result = store.recordPage({
+        ingestRunId: run.ingestRunId,
+        page: page(1, rows.length, false, rows, 3),
+        evidence: evidence(JSON.stringify(rows.map(row => row.raw))),
+        now: STARTED_AT + 1_000,
+      });
+      assert.deepEqual(result.normalized.map(row => row.kind), ["created", "conflict", "duplicate"]);
+      assert.equal(store.getLedgerEntry("primary", "same-leaf")?.occurredAtPrecisionMilliseconds, 100);
+    });
+  });
+
   it("treats a same-millisecond external event with different declared precision as a conflict", async () => {
     await withLedgerStore(async ({ store }) => {
       const firstRun = store.startIngestRun({ ...WINDOW, pageSize: 1, now: STARTED_AT });

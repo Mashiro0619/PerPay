@@ -61,6 +61,7 @@ import {
   type LedgerListFilter,
   type LedgerWindow,
   type PageNormalizationResult,
+  type ParsedOccurredAt,
   type ProviderIdentityBinding,
   type ProviderIdentityActivation,
   type ProviderIdentityInput,
@@ -268,20 +269,6 @@ interface ConflictSummaryRow {
   readonly conflict_type: LedgerConflictType;
   readonly status: LedgerConflictStatus;
   readonly conflict_count: bigint | number;
-}
-
-interface PreparedRawEvent {
-  readonly rawEventId: string;
-  readonly payloadFingerprint: string;
-  readonly externalEventId: string | null;
-  readonly occurredAtText: string | null;
-  readonly amountText: string | null;
-  readonly directionText: string | null;
-  readonly alipayOrderNo: string | null;
-  readonly merchantOrderNo: string | null;
-  readonly transMemo: string | null;
-  readonly otherAccount: string | null;
-  readonly shapeInvalid: boolean;
 }
 
 interface PreparedErrorEvidence {
@@ -533,7 +520,7 @@ export class LedgerStore {
       ) {
         throw new Error("ingest run no longer owns the active ledger window");
       }
-      validateDetailsWithinSegment(input.page.details, segment);
+      const timestamps = segmentTimestamps(input.page.details, segment);
       const prepared: PreparedSegmentPage = {
         ...requestedPage,
         now: clampIngestWriteTime(connection, run, cursor, requestedPage.now),
@@ -586,28 +573,7 @@ export class LedgerStore {
       // Only a stable, accepted provider view proves the previous failure recovered.
       clearIngestScheduleState(connection, run.providerAccountKey);
 
-      const normalized: PageNormalizationResult[] = [];
-      if (!retained.shouldNormalize) {
-        const storedDetailCount = rawEventCountForPage(connection, retained.page.rawPageId);
-        if (storedDetailCount !== input.page.details.length) {
-          throw new Error("duplicate accepted leaf does not contain its stored raw events");
-        }
-      } else {
-        const sources = siblingProviderAccountKeys(connection, run.providerAccountKey);
-        const findArchived = prepareArchivedLedgerLookup(connection, sources);
-        const findSibling = prepareSiblingLookup(connection, sources.filter(key => key !== run.providerAccountKey));
-        for (const [ordinal, detail] of input.page.details.entries()) {
-          const rawEvent = insertRawEvent(
-            connection,
-            run.providerAccountKey,
-            retained.page.rawPageId,
-            ordinal,
-            detail,
-            prepared.now,
-          );
-          normalized.push(normalizeAndInsert(connection, rawEvent, prepared.now, findSibling, findArchived));
-        }
-      }
+      const normalized = acceptPageEvents(connection, retained, input.page.details, timestamps, prepared.now);
       updateRunProgress(connection, run.ingestRunId, input.page.details.length);
       const completed = finishPendingSegment(connection).run(
         retained.page.rawPageId,
@@ -1409,42 +1375,38 @@ function mapRawPage(row: RawPageRow): RawPageRecord {
   };
 }
 
+function acceptPageEvents(
+  connection: DatabaseSync,
+  retained: RetainedSegmentPage,
+  details: readonly AccountLogDetail[],
+  timestamps: ReadonlyMap<string, ParsedOccurredAt>,
+  now: number,
+): PageNormalizationResult[] {
+  const { providerAccountKey, rawPageId } = retained.page;
+  if (!retained.shouldNormalize) {
+    if (rawEventCountForPage(connection, rawPageId) !== details.length) {
+      throw new Error("duplicate accepted leaf does not contain its stored raw events");
+    }
+    return [];
+  }
+
+  const sources = siblingProviderAccountKeys(connection, providerAccountKey);
+  const findArchived = prepareArchivedLedgerLookup(connection, sources);
+  const findSibling = prepareSiblingLookup(connection, sources.filter(key => key !== providerAccountKey));
+  // Each row must see any earlier copy of the same external ID on this page.
+  return details.map((detail, ordinal) => {
+    const event = insertRawEvent(connection, retained.page, ordinal, detail, now);
+    return normalizeAndInsert(connection, event, timestamps, findSibling, findArchived);
+  });
+}
+
 function insertRawEvent(
   connection: DatabaseSync,
-  providerAccountKey: string,
-  rawPageId: string,
+  page: RawPageRecord,
   ordinal: number,
   detail: AccountLogDetail,
   now: number,
-): RawEventRecord & PreparedRawEvent {
-  const prepared = prepareRawEvent(detail);
-  const inserted = addRawEvent(connection).run(
-    prepared.rawEventId,
-    rawPageId,
-    providerAccountKey,
-    ordinal,
-    prepared.externalEventId,
-    prepared.occurredAtText,
-    prepared.amountText,
-    prepared.directionText,
-    prepared.alipayOrderNo,
-    prepared.merchantOrderNo,
-    prepared.transMemo,
-    prepared.otherAccount,
-    prepared.payloadFingerprint,
-    now,
-  );
-  assertChangedOnce(inserted.changes, "provider raw event insert");
-  return {
-    ...prepared,
-    rawPageId,
-    providerAccountKey,
-    ordinal,
-    observedAt: now,
-  };
-}
-
-function prepareRawEvent(detail: AccountLogDetail): PreparedRawEvent {
+) {
   let shapeInvalid = false;
   function field(value: unknown, maximum: number, optional = false): string | null {
     if (value === null || value === undefined) return null;
@@ -1485,12 +1447,34 @@ function prepareRawEvent(detail: AccountLogDetail): PreparedRawEvent {
     });
     shapeInvalid = true;
   }
-  return {
-    rawEventId: randomUUID(),
-    payloadFingerprint: payloadFingerprint(payload),
+  const event = {
     ...fields,
     shapeInvalid,
-  };
+    rawEventId: randomUUID(),
+    providerAccountKey: page.providerAccountKey,
+    rawPageId: page.rawPageId,
+    ordinal,
+    payloadFingerprint: payloadFingerprint(payload),
+    observedAt: now,
+  } satisfies RawEventRecord & { shapeInvalid: boolean };
+  const inserted = addRawEvent(connection).run(
+    event.rawEventId,
+    event.rawPageId,
+    event.providerAccountKey,
+    event.ordinal,
+    event.externalEventId,
+    event.occurredAtText,
+    event.amountText,
+    event.directionText,
+    event.alipayOrderNo,
+    event.merchantOrderNo,
+    event.transMemo,
+    event.otherAccount,
+    event.payloadFingerprint,
+    event.observedAt,
+  );
+  assertChangedOnce(inserted.changes, "provider raw event insert");
+  return event;
 }
 
 function prepareSiblingLookup(connection: DatabaseSync, keys: readonly string[]) {
@@ -1513,12 +1497,12 @@ function prepareSiblingLookup(connection: DatabaseSync, keys: readonly string[])
 
 function normalizeAndInsert(
   connection: DatabaseSync,
-  rawEvent: RawEventRecord & PreparedRawEvent,
-  now: number,
+  rawEvent: ReturnType<typeof insertRawEvent>,
+  timestamps: ReadonlyMap<string, ParsedOccurredAt>,
   findSibling: ReturnType<typeof prepareSiblingLookup>,
   findArchived: ReturnType<typeof prepareArchivedLedgerLookup>,
 ): PageNormalizationResult {
-  const { providerAccountKey, rawPageId, rawEventId, externalEventId } = rawEvent;
+  const { providerAccountKey, rawPageId, rawEventId, externalEventId, observedAt: now } = rawEvent;
   const isolate = (
     conflictType: LedgerNormalizationError["code"],
     reason: string,
@@ -1551,7 +1535,8 @@ function normalizeAndInsert(
   let amountCents: number;
   let direction: LedgerEntry["direction"];
   try {
-    const occurrence = parseOccurredAtWithPrecision(rawEvent.occurredAtText);
+    const occurrence = timestamps.get(rawEvent.occurredAtText ?? "")
+      ?? parseOccurredAtWithPrecision(rawEvent.occurredAtText);
     occurredAt = occurrence.milliseconds;
     occurredAtPrecisionMilliseconds = occurrence.precisionMilliseconds;
     amountCents = parseAmountCents(rawEvent.amountText);
@@ -2181,25 +2166,30 @@ function prepareSegmentPage(input: RecordSegmentPageInput): PreparedSegmentPage 
   };
 }
 
-function validateDetailsWithinSegment(
-  details: readonly AccountLogDetail[],
-  segment: IngestSegment,
-): void {
-  const segmentStart = parseOccurredAt(segment.windowStart);
-  const segmentEnd = parseOccurredAt(segment.windowEnd);
+// Validate the whole window before retaining evidence, including probes and repeats.
+// Valid times are also the normalized facts for this page, with their original precision.
+function segmentTimestamps(details: readonly AccountLogDetail[], segment: IngestSegment) {
+  const start = parseOccurredAt(segment.windowStart);
+  const end = parseOccurredAt(segment.windowEnd);
+  const timestamps = new Map<string, ParsedOccurredAt>();
   for (const detail of details) {
-    if (detail.occurredAt === null) continue;
-    let occurredAt: number;
+    const value = detail.occurredAt;
+    if (typeof value !== "string") continue;
+    const text = value.trim();
+    if (timestamps.has(text)) continue;
+    let parsed: ParsedOccurredAt;
     try {
-      occurredAt = parseOccurredAt(detail.occurredAt);
+      parsed = parseOccurredAtWithPrecision(text);
     } catch {
-      // Malformed provider facts are retained and isolated during normalization.
+      // Keep the raw evidence. Normalization reports malformed fields in contract order.
       continue;
     }
-    if (occurredAt < segmentStart || occurredAt > segmentEnd) {
+    if (parsed.milliseconds < start || parsed.milliseconds > end) {
       throw new RangeError("provider event is outside the ingest segment");
     }
+    timestamps.set(text, parsed);
   }
+  return timestamps;
 }
 
 const lastSegmentTimes = statementFor(`
