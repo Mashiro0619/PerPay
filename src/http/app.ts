@@ -223,12 +223,19 @@ type AdminHandlers<Path extends string = string> = [
   ...MiddlewareHandler<AppEnvironment>[],
   (context: Context<AppEnvironment, Path>) => Response | Promise<Response>,
 ];
+type JsonIssues = "firstField" | "collectionPolicy" | "cidrs" | "order";
+type JsonOptions<Input> = {
+  maximumBytes?: number;
+  issues?: JsonIssues;
+  bindSite?: "api_client_id" extends keyof Input ? true : never;
+};
+
 export type AdminWrite<Key = void> = <Input>(
   method: "POST" | "PUT" | "DELETE",
   path: string,
   schema: z.ZodType<Input>,
   handle: (context: AdminContext, input: Input, key: Key) => Response | Promise<Response>,
-  maximumBytes?: number,
+  options?: JsonOptions<Input>,
 ) => void;
 
 const passwordValueSchema = z.string().min(1).refine(...byteLimit(MAX_PASSWORD_BYTES));
@@ -1199,7 +1206,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   admin("POST", "/orders/export", async (context) => {
     requireSessionWrite(context);
-    const input = await readJson(context, orderExportSchema);
+    const input = await readJson(context, orderExportSchema, { bindSite: true });
     requireCurrentSession(context, dependencies.identity);
     const csv = await exportOrders(dependencies.database, input, dependencies.clock?.() ?? Date.now(), context.req.raw.signal);
     requireCurrentSession(context, dependencies.identity);
@@ -1289,10 +1296,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   // Resolve path-scoped resources before consuming the body. Session and token
   // checks for the write itself must still run in the handler, after the await.
   function writes<Key>(prefix: string, resolve: (context: AdminContext) => Key): AdminWrite<Key> {
-    return (method, path, schema, handle, maximumBytes) => {
+    return (method, path, schema, handle, options) => {
       admin(method, prefix + path, financialWrite, async context => {
         const key = resolve(context);
-        const input = await readJson(context, schema, maximumBytes);
+        const input = await readJson(context, schema, options);
         return handle(context, input, key);
       });
     };
@@ -1331,7 +1338,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const issued = adminTokens.create(body, adminAudit(context));
     if (!issued) throw new HttpApiError(422, "validation_failed", "过期时间必须晚于当前时间。");
     return context.json({ data: issued }, 201);
-  }, 2048);
+  }, { maximumBytes: 2048 });
   const changeToken = writes("/tokens/:tokenId", context =>
     requireResourceId(context.req.param("tokenId") ?? "", "admin_token_not_found", "管理令牌不存在。"));
   changeToken("POST", "/actions/revoke", emptyObjectSchema, (context, _, id) => {
@@ -1339,7 +1346,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       throw new HttpApiError(404, "admin_token_not_found", "管理令牌不存在。");
     }
     return context.body(null, 204);
-  }, 1024);
+  }, { maximumBytes: 1024 });
 
   function siteWrite(context: Context<AppEnvironment>) {
     requireWritable();
@@ -1393,7 +1400,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       const result = sites.create(body, siteWrite(context), Date.now());
       context.header("location", "/api/admin/v1/sites/" + encodeURIComponent(result.clientId));
       return context.json({ data: serializeSite(result) }, 201);
-    }, MAX_SITE_JSON_BODY_BYTES);
+    }, { maximumBytes: MAX_SITE_JSON_BODY_BYTES, issues: "firstField" });
     admin("GET", "/sites/:clientId", context => {
       const site = sites.get(siteId(context));
       if (!site) throw new HttpApiError(404, "site_not_found", "业务网站不存在。");
@@ -1402,18 +1409,18 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const changeSite = writes("/sites/:clientId", siteId);
     changeSite("PUT", "", updateSiteInputSchema, (context, body, clientId) => {
       return context.json({ data: serializeSite(sites.update(clientId, body, siteWrite(context))) });
-    }, MAX_SITE_JSON_BODY_BYTES);
+    }, { maximumBytes: MAX_SITE_JSON_BODY_BYTES, issues: "firstField" });
     changeSite("POST", "/actions/change-client-id", changeSiteClientIdInputSchema, (context, body, clientId) => {
       return context.json({ data: serializeSite(sites.changeClientId(clientId, body, siteWrite(context))) });
-    });
+    }, { issues: "firstField" });
     changeSite("DELETE", "", settingsRevisionSchema, (context, body, clientId) => {
       sites.delete(clientId, body.revision, siteWrite(context));
       return context.body(null, 204);
-    }, 1024);
+    }, { maximumBytes: 1024 });
     admin("GET", "/settings/site-defaults", context => context.json({ data: sites.defaults() }));
     write("PUT", "/settings/site-defaults", updateSiteDefaultsInputSchema, (context, body) => {
       return context.json({ data: sites.saveDefaults(body, siteWrite(context)) });
-    }, MAX_SITE_JSON_BODY_BYTES);
+    }, { maximumBytes: MAX_SITE_JSON_BODY_BYTES, issues: "firstField" });
     changeSite("POST", "/webhooks/actions/test", z.object({
       revision: z.number().int().nonnegative(), notify_url: z.string().min(1).max(4096),
     }).strict(), async (context, body, clientId) => {
@@ -1436,16 +1443,16 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
           clientId, purpose, body.revision, siteWrite(context), dependencies.clock?.() ?? Date.now(), body.grace_seconds,
         );
         return context.json({ data: { site: serializeSite(site), secret, key_id: keyId } });
-      }, 1024);
+      }, { maximumBytes: 1024 });
       changeSite("POST", actions + "/revoke-previous", secretRevisionSchema, (context, body, clientId) => {
         const site = sites.revokePrevious(clientId, purpose, body.revision, siteWrite(context), dependencies.clock?.() ?? Date.now());
         return context.json({ data: serializeSite(site) });
-      }, 1024);
+      }, { maximumBytes: 1024 });
       changeSite("POST", actions + "/view", emptyObjectSchema, (context, _, clientId) => {
         const secret = sites.revealSecret(clientId, purpose, siteWrite(context));
         const site = sites.get(clientId);
         return context.json({ data: { secret, key_id: purpose === "webhook_secret" ? site?.webhookKeyId : site?.apiKeyId } });
-      }, 1024);
+      }, { maximumBytes: 1024 });
     }
   }
   function requireThemeId(context: Context<AppEnvironment>) {
@@ -1461,7 +1468,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   createTheme("POST", "", createCheckoutThemeInputSchema, (context, body) => {
     const created = checkoutThemes.create(body, adminAudit(context), dependencies.clock?.() ?? Date.now());
     return context.json({ data: created }, 201);
-  }, MAX_SITE_JSON_BODY_BYTES);
+  }, { maximumBytes: MAX_SITE_JSON_BODY_BYTES });
   admin("GET", "/checkout-themes/:themeId", (context) => {
     const theme = checkoutThemes.get(requireThemeId(context));
     if (!theme) throw new HttpApiError(404, "checkout_theme_not_found", "收银台主题不存在。");
@@ -1474,18 +1481,18 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   changeTheme("PUT", "", updateCheckoutThemeInputSchema, (context, body, themeId) => {
     const result = checkoutThemes.update(themeId, body, adminAudit(context), dependencies.clock?.() ?? Date.now());
     return context.json({ data: result });
-  }, MAX_SITE_JSON_BODY_BYTES);
+  }, { maximumBytes: MAX_SITE_JSON_BODY_BYTES });
   admin("GET", "/checkout-themes/:themeId/sync-preview", (context) => {
     return context.json({ data: checkoutThemes.previewSync(requireThemeId(context)) });
   });
   changeTheme("POST", "/sync", syncCheckoutThemeInputSchema, (context, body, themeId) => {
     const result = checkoutThemes.syncBoundSites(themeId, body, adminAudit(context), dependencies.clock?.() ?? Date.now());
     return context.json({ data: result });
-  }, 1024);
+  }, { maximumBytes: 1024 });
   changeTheme("DELETE", "", deleteCheckoutThemeInputSchema, (context, body, themeId) => {
     const result = checkoutThemes.delete(themeId, body, adminAudit(context), dependencies.clock?.() ?? Date.now());
     return context.json({ data: result });
-  }, 1024);
+  }, { maximumBytes: 1024 });
 
   function assetOwner(context: Context<AppEnvironment>) {
     const type = checkoutAssetOwnerTypeSchema.safeParse(context.req.param("ownerType"));
@@ -1572,11 +1579,11 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   write("POST", "/work-items/actions/ignore-all", ignoreAllWorkItemsSchema, (context, body) => {
     return context.json({ data: ignoreAllAdminWorkItems(dependencies.database, body, adminAudit(context)) });
-  });
+  }, { bindSite: true });
 
   write("POST", "/work-items/actions/ignore-selected", ignoreSelectedWorkItemsSchema, (context, body) => {
     return context.json({ data: ignoreSelectedAdminWorkItems(dependencies.database, body, adminAudit(context)) });
-  });
+  }, { bindSite: true });
 
   const changeWorkItem = writes("/work-items/:type/:resourceId", context => {
     const type = context.req.param("type");
@@ -1624,7 +1631,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const audit = adminAudit(context);
     const data = await settingsOperation(() => runtimeSettings().saveCollectionPolicy(body, audit));
     return context.json({ data });
-  });
+  }, { issues: "collectionPolicy" });
 
   admin("GET", "/settings/admin-access", context => {
     const settings = runtimeSettings().instanceView();
@@ -1640,7 +1647,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const source = remoteAddress(context);
     const data = await settingsOperation(() => runtimeSettings().saveAdminAccess(body, source, adminAudit(context)));
     return context.json({ data });
-  });
+  }, { issues: "cidrs" });
 
   write("PUT", "/settings/advanced", advancedSettingsInputSchema, async (context, body) => {
     const data = await settingsOperation(() => runtimeSettings().saveAdvanced(body, adminAudit(context)));
@@ -1678,10 +1685,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       const data = await alipayAccounts.create(body, adminAudit(context));
       context.header("location", `/api/admin/v1/alipay-accounts/${encodeURIComponent(data.id)}`);
       return context.json({ data: accountView(data) }, 201);
-    });
+    }, { issues: "firstField" });
     write("PUT", "/alipay-accounts/:accountId", updateAlipayAccountInputSchema, async (context, body) => {
       return context.json({ data: accountView(await alipayAccounts.update(accountId(context), body, adminAudit(context))) });
-    });
+    }, { issues: "firstField" });
     write("DELETE", "/alipay-accounts/:accountId", settingsRevisionSchema, async (context, body) => {
       await alipayAccounts.remove(accountId(context), body, adminAudit(context));
       return context.body(null, 204);
@@ -1720,7 +1727,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const data = { ...serializeOrder(result.order, dependencies.config.publicOrigin), alipay_account_id: identity?.alipay_account_id ?? null, alipay_account_name: identity?.alipay_account_name ?? null };
     context.header("location", administratorEndpoint(context, `/orders/${encodeURIComponent(result.order.orderId)}`));
     return context.json({ data }, result.created ? 201 : 200);
-  });
+  }, { bindSite: true });
 
   admin("GET", "/ledger/entries", (context) => {
     const query = readAdminLedgerPageQuery(new URL(context.req.url).searchParams, null);
@@ -2077,7 +2084,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   app.post("/api/v2/orders", signedApi(64 * 1024, { requireDatabaseReady: true }), (context) => {
     requireJsonContentType(context);
-    const request = parseJsonBytes(context.get("apiRawBody"), createOrderRequestSchema);
+    const request = parseJsonBytes(context.get("apiRawBody"), createOrderRequestSchema, "order");
     const result = scopedOrders(dependencies, context).create(request, () => requirePaymentBackgroundReady(dependencies));
     if (result.created) {
       notifyOrderAvailable(context, result.order.orderId);
@@ -2137,7 +2144,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     if (!await admitManualCheck(remoteAddress(context))) {
       throw new HttpApiError(429, "public_checkout_rate_limited", "手动核实过于频繁，请稍后重试", 5);
     }
-    await readJson(context, emptyObjectSchema, 1024);
+    await readJson(context, emptyObjectSchema, { maximumBytes: 1024 });
     const token = context.req.param("token");
     const { orderId, alipayAccountId, checkout: beforeCheck } = publicCheckout(dependencies, token);
     let checkout = beforeCheck;
@@ -2594,21 +2601,19 @@ function requireJsonContentType(context: Context<AppEnvironment>): void {
 async function readJson<T>(
   context: Context<AppEnvironment>,
   schema: z.ZodType<T>,
-  maximumBytes = MAX_JSON_BODY_BYTES,
+  { maximumBytes = MAX_JSON_BODY_BYTES, issues, bindSite }: JsonOptions<T> = {},
 ): Promise<T> {
   const bytes = await readBodyLimited(context, maximumBytes);
-  const parsed = parseJsonBytes(bytes, schema);
+  const parsed = parseJsonBytes(bytes, schema, issues);
   const clientId = context.get("adminSiteId");
   if (clientId && parsed && typeof parsed === "object") {
     if ("api_client_id" in parsed || "api_client_ids" in parsed) throw new HttpApiError(422, "validation_failed", "网站身份只能由路径指定");
-    if ([orderExportSchema, testPaymentRequestSchema, ignoreAllWorkItemsSchema, ignoreSelectedWorkItemsSchema].some(candidate => candidate as z.ZodType === schema)) {
-      return { ...parsed, api_client_id: clientId };
-    }
+    if (bindSite) return { ...parsed, api_client_id: clientId };
   }
   return parsed;
 }
 
-function parseJsonBytes<T>(bytes: Uint8Array, schema: z.ZodType<T>): T {
+function parseJsonBytes<T>(bytes: Uint8Array, schema: z.ZodType<T>, issues?: JsonIssues): T {
   let value: unknown;
   try {
     value = parseStrictJson(bytes);
@@ -2619,38 +2624,37 @@ function parseJsonBytes<T>(bytes: Uint8Array, schema: z.ZodType<T>): T {
     throw new HttpApiError(400, "invalid_json", "请求体不是有效 JSON");
   }
   const parsed = schema.safeParse(value);
-  if (!parsed.success) {
-    if ((schema as z.ZodType) === collectionPolicyInputSchema) {
-      const timingHints = {
-        scan_interval_seconds: "常规查账间隔须为 5～3600 秒的整数。",
-        active_scan_interval_seconds: "活跃查账间隔须为 5～3600 秒的整数，且不能大于常规查账间隔。",
-        minimum_scan_interval_seconds: "最小查账间隔须为 5～3600 秒且不能大于活跃查账间隔。",
-        safety_lag_seconds: "查账延迟须为 5～300 秒的整数，且不能超过查账有效时限。",
-        maximum_success_age_seconds: "查账有效时限须为 10～86400 秒的整数，且至少要是常规查账间隔的两倍。",
-      };
-      for (const [field, hint] of Object.entries(timingHints)) {
-        if (parsed.error.issues.some((issue) => issue.path[0] === field)) throw new SettingsFieldError(field, hint);
-      }
-    }
-    if ((schema as z.ZodType) === adminAccessInputSchema) {
-      throw new SettingsFieldError("cidrs", parsed.error.issues[0]?.message ?? "白名单格式错误");
-    }
-    if ([createSiteInputSchema, changeSiteClientIdInputSchema, updateSiteInputSchema, updateSiteDefaultsInputSchema, createAlipayAccountInputSchema, updateAlipayAccountInputSchema].some(candidate => (candidate as z.ZodType) === schema)) {
-      const issue = parsed.error.issues[0];
-      if (issue?.path.length) throw new SettingsFieldError(issue.path.join("."), issue.message);
-    }
-    if ((schema as z.ZodType) === createOrderRequestSchema) {
-      const fields: Record<string, string> = {};
-      for (const issue of parsed.error.issues) {
-        const key = issue.path.length > 0 ? issue.path.join(".") : "_root";
-        if (!(key in fields)) fields[key] = issue.message;
-        if (Object.keys(fields).length >= 20) break;
-      }
-      throw new HttpApiError(422, "validation_failed", "请求字段校验失败", undefined, fields);
-    }
-    throw new HttpApiError(422, "validation_failed", "请求字段校验失败");
+  if (parsed.success) return parsed.data;
+  const errors = parsed.error.issues;
+  const first = errors[0];
+  if (issues === "firstField" && first?.path.length) {
+    throw new SettingsFieldError(first.path.join("."), first.message);
   }
-  return parsed.data;
+  if (issues === "cidrs") {
+    throw new SettingsFieldError("cidrs", first?.message ?? "白名单格式错误");
+  }
+  if (issues === "collectionPolicy") {
+    const timingHints = {
+      scan_interval_seconds: "常规查账间隔须为 5～3600 秒的整数。",
+      active_scan_interval_seconds: "活跃查账间隔须为 5～3600 秒的整数，且不能大于常规查账间隔。",
+      minimum_scan_interval_seconds: "最小查账间隔须为 5～3600 秒且不能大于活跃查账间隔。",
+      safety_lag_seconds: "查账延迟须为 5～300 秒的整数，且不能超过查账有效时限。",
+      maximum_success_age_seconds: "查账有效时限须为 10～86400 秒的整数，且至少要是常规查账间隔的两倍。",
+    };
+    for (const [field, hint] of Object.entries(timingHints)) {
+      if (errors.some((issue) => issue.path[0] === field)) throw new SettingsFieldError(field, hint);
+    }
+  }
+  let fields: Record<string, string> | undefined;
+  if (issues === "order") {
+    fields = {};
+    for (const issue of errors) {
+      const key = issue.path.length ? issue.path.join(".") : "_root";
+      if (!(key in fields)) fields[key] = issue.message;
+      if (Object.keys(fields).length >= 20) break;
+    }
+  }
+  throw new HttpApiError(422, "validation_failed", "请求字段校验失败", undefined, fields);
 }
 
 async function readBodyLimited(
