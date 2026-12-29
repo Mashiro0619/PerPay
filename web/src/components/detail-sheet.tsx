@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { ArrowUpRightIcon, ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, CornerUpLeftIcon, XIcon } from "lucide-react";
 import { cn } from "cn";
@@ -76,53 +76,43 @@ export function DetailSheet({
     });
   }
 
-  // Preserve the last view until the outer sheet finishes sliding out.
   const visible = panes.length > 0;
-  const snapshot = useRef<typeof panes>([]);
-  if (visible) snapshot.current = panes;
-  const current = panes.at(-1);
-  const { onPrev, onNext, hasPrev, hasNext, fullPageTo, fullPageState } = current ?? {};
+  const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    const key = event.key.toLowerCase();
+    if (key !== "j" && key !== "k" && key !== "o") return;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) return;
+    const target = event.target;
+    if (target instanceof HTMLElement &&
+        (target.matches("input, textarea, select") || target.isContentEditable)) return;
+    const current = panes.at(-1);
+    if (!current) return;
+    const { onPrev, onNext, hasPrev, hasNext, fullPageTo, fullPageState } = current;
+    const panels = document.querySelectorAll('[data-slot="sheet-content"]');
+    if (
+      document.querySelector(
+        '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="dropdown-menu-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="context-menu-content"]',
+      ) ||
+      panels[panels.length - 1] !== popupRef.current
+    ) {
+      return;
+    }
+    if (key === "k" && hasPrev && onPrev) {
+      event.preventDefault();
+      onPrev();
+    } else if (key === "j" && hasNext && onNext) {
+      event.preventDefault();
+      onNext();
+    } else if (key === "o" && fullPageTo) {
+      event.preventDefault();
+      void navigate(fullPageTo, fullPageState !== undefined ? { state: fullPageState } : undefined);
+    }
+  });
 
   useEffect(() => {
-    if (!visible || (!onPrev && !onNext && !fullPageTo)) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) {
-        return;
-      }
-      const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      const panels = document.querySelectorAll('[data-slot="sheet-content"]');
-      if (
-        document.querySelector(
-          '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="dropdown-menu-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="context-menu-content"]',
-        ) ||
-        panels[panels.length - 1] !== popupRef.current
-      ) {
-        return;
-      }
-      const key = event.key.toLowerCase();
-      if (key === "k" && hasPrev && onPrev) {
-        event.preventDefault();
-        onPrev();
-      } else if (key === "j" && hasNext && onNext) {
-        event.preventDefault();
-        onNext();
-      } else if (key === "o" && fullPageTo) {
-        event.preventDefault();
-        void navigate(fullPageTo, fullPageState !== undefined ? { state: fullPageState } : undefined);
-      }
-    };
+    if (!visible) return;
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [visible, hasPrev, hasNext, onPrev, onNext, fullPageTo, fullPageState, navigate]);
+  }, [visible]);
 
   return (
     <Sheet
@@ -135,10 +125,7 @@ export function DetailSheet({
         }
         onOpenChange(next);
       }}
-      onOpenChangeComplete={(next) => {
-        if (!next) snapshot.current = [];
-        onOpenChangeComplete?.(next);
-      }}
+      onOpenChangeComplete={onOpenChangeComplete}
     >
       <SheetContent
         ref={popupRef}
@@ -153,23 +140,35 @@ export function DetailSheet({
           wide && "detail-stack-wide",
         )}
       >
-        {snapshot.current.map((view, index, stack) => (
-          <DetailLinks.Provider
-            key={view.key}
-            value={{ root: root.fullPageTo, depth: open ? index : index + 1 }}
-          >
-            <DetailPane
-              view={view}
-              onReturn={index < stack.length - 1 ? () => void navigate(index + 1 - stack.length) : undefined}
-              onBack={index === stack.length - 1 && index > 0 ? () => void navigate(-1) : undefined}
-              titleId={titleId}
-              descriptionId={descriptionId}
-            />
-          </DetailLinks.Provider>
-        ))}
+        <SheetStack>
+          {panes.map((view, index, stack) => (
+            <DetailLinks.Provider
+              key={view.key}
+              value={{ root: root.fullPageTo, depth: open ? index : index + 1 }}
+            >
+              <DetailPane
+                view={view}
+                onReturn={index < stack.length - 1 ? () => void navigate(index + 1 - stack.length) : undefined}
+                onBack={index === stack.length - 1 && index > 0 ? () => void navigate(-1) : undefined}
+                titleId={titleId}
+                descriptionId={descriptionId}
+              />
+            </DetailLinks.Provider>
+          ))}
+        </SheetStack>
       </SheetContent>
     </Sheet>
   );
+}
+
+// The portal keeps this stack mounted for the exit animation. A suspended
+// replacement must not overwrite the last record the user actually saw.
+function SheetStack({ children }: { children: ReactNode[] }) {
+  const committed = useRef<ReactNode[]>([]);
+  useLayoutEffect(() => {
+    if (children.length) committed.current = children;
+  }, [children]);
+  return children.length ? children : committed.current;
 }
 
 function DetailPane({ view, onReturn, onBack, titleId, descriptionId }: {
