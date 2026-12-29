@@ -5,11 +5,11 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
-import { prepareArchivedLedgerLookup } from "../database/archived-keys.ts";
+import { archivedLedgerMatch } from "../database/archived-keys.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import { readByKey, statementFor } from "../database/statement.ts";
 import type { AccountLogDetail } from "../infrastructure/alipay/types.ts";
-import { siblingProviderAccountKeys } from "../reconciliation/payment-identity.ts";
+import { ledgerPageSources } from "../reconciliation/payment-identity.ts";
 import {
   LEDGER_CURSOR_DEFAULT_OVERLAP_MILLISECONDS,
   LEDGER_MAX_RAW_EVENT_BYTES,
@@ -1390,13 +1390,11 @@ function acceptPageEvents(
     return [];
   }
 
-  const sources = siblingProviderAccountKeys(connection, providerAccountKey);
-  const findArchived = prepareArchivedLedgerLookup(connection, sources);
-  const findSibling = prepareSiblingLookup(connection, sources.filter(key => key !== providerAccountKey));
+  const sources = ledgerPageSources(connection, providerAccountKey);
   // Each row must see any earlier copy of the same external ID on this page.
   return details.map((detail, ordinal) => {
     const event = insertRawEvent(connection, retained.page, ordinal, detail, now);
-    return normalizeAndInsert(connection, event, timestamps, findSibling, findArchived);
+    return normalizeAndInsert(connection, event, timestamps, sources);
   });
 }
 
@@ -1477,30 +1475,20 @@ function insertRawEvent(
   return event;
 }
 
-function prepareSiblingLookup(connection: DatabaseSync, keys: readonly string[]) {
-  if (!keys.length) return null;
-  // Only the later copy reports the difference on a rescan. Comparing both
-  // directions would open a second reminder for the same pair of records.
-  const statement = connection.prepare(
-    `SELECT ${LEDGER_ENTRY_COLUMNS} FROM ledger_entries
-      WHERE external_event_id = ? AND provider_account_key IN (SELECT value FROM json_each(?))
-        AND semantic_fingerprint != ?
-        AND (? IS NULL OR rowid < (SELECT rowid FROM ledger_entries WHERE ledger_entry_id = ?))
-      ORDER BY rowid LIMIT 1`,
-  );
-  const sources = JSON.stringify(keys);
-  return (externalId: string, fingerprint: string, currentId: string | null) => {
-    const row = statement.get(externalId, sources, fingerprint, currentId, currentId) as LedgerEntryRow | undefined;
-    return row ? mapLedgerEntry(row) : null;
-  };
-}
+// Compare against earlier copies only so a rescan cannot open a second reminder.
+const siblingMismatch = statementFor(`
+  SELECT ${LEDGER_ENTRY_COLUMNS} FROM json_each(?) AS source CROSS JOIN ledger_entries AS entry
+   WHERE provider_account_key = source.value AND external_event_id = ?
+     AND semantic_fingerprint != ?
+     AND (? IS NULL OR entry.rowid < (SELECT rowid FROM ledger_entries WHERE ledger_entry_id = ?))
+   ORDER BY entry.rowid LIMIT 1
+`);
 
 function normalizeAndInsert(
   connection: DatabaseSync,
   rawEvent: ReturnType<typeof insertRawEvent>,
   timestamps: ReadonlyMap<string, ParsedOccurredAt>,
-  findSibling: ReturnType<typeof prepareSiblingLookup>,
-  findArchived: ReturnType<typeof prepareArchivedLedgerLookup>,
+  sources: ReturnType<typeof ledgerPageSources>,
 ): PageNormalizationResult {
   const { providerAccountKey, rawPageId, rawEventId, externalEventId, observedAt: now } = rawEvent;
   const isolate = (
@@ -1573,7 +1561,7 @@ function normalizeAndInsert(
     entry.merchantOrderNo === merchantOrderNo;
 
   const mismatch = (
-    previous: LedgerEntry | NonNullable<ReturnType<typeof findArchived>>,
+    previous: LedgerEntry | NonNullable<ReturnType<typeof archivedLedgerMatch>>,
     details: Record<string, unknown>,
   ): LedgerConflict => {
     const prior = "archiveId" in previous ? null : previous;
@@ -1604,7 +1592,9 @@ function normalizeAndInsert(
   };
 
   const existing = readLedgerEntryByExternalId(connection, providerAccountKey, externalEventId);
-  const archived = existing ? undefined : findArchived(externalEventId);
+  const archived = !existing && sources.archives
+    ? archivedLedgerMatch(connection, sources.archives, externalEventId)
+    : undefined;
   if (archived) {
     if (archived.semanticFingerprint === semantics) {
       return { kind: "archived_duplicate", ledgerEntryId: archived.ledgerEntryId, archiveId: archived.archiveId, rawEventId };
@@ -1617,11 +1607,15 @@ function normalizeAndInsert(
     return { kind: "conflict", conflict, rawEventId };
   }
 
-  const sibling = findSibling && (!existing || existing.semanticFingerprint === semantics)
-    ? findSibling(externalEventId, semantics, existing?.ledgerEntryId ?? null)
-    : null;
+  const currentId = existing?.ledgerEntryId ?? null;
+  const mismatchRow = sources.siblings && (!existing || existing.semanticFingerprint === semantics)
+    ? siblingMismatch(connection).get(
+        sources.siblings, externalEventId, semantics, currentId, currentId,
+      ) as LedgerEntryRow | undefined
+    : undefined;
   let recordedConflict: LedgerConflict | undefined;
-  if (sibling) {
+  if (mismatchRow) {
+    const sibling = mapLedgerEntry(mismatchRow);
     // A new copy differing only in masking or memo can be reviewed against the original.
     const bothRecorded = existing !== null || !samePayment(sibling) ||
       sibling.occurredAtPrecisionMilliseconds !== occurredAtPrecisionMilliseconds;

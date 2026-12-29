@@ -51,23 +51,19 @@ export function findArchivedOrderForRequest(
 // Ingestion runs after migration. Missing archive evidence must stop the page.
 const archivedLedgerEntry = statementFor(`
   SELECT ledger_entry_id, archive_id, semantic_fingerprint
-    FROM archived_ledger_keys
-   WHERE provider_account_key IN (SELECT value FROM json_each(?))
+    FROM json_each(?) AS source CROSS JOIN archived_ledger_keys
+   WHERE provider_account_key = source.value
      AND external_event_digest = ?
    ORDER BY payment_settled DESC, ledger_entry_id ASC
    LIMIT 1
 `);
 
-export function prepareArchivedLedgerLookup(connection: DatabaseSync, providerAccountKeys: readonly string[]) {
-  const keys = JSON.stringify(providerAccountKeys);
-  const statement = archivedLedgerEntry(connection);
-  return (externalEventId: string) => {
-    const row = statement.get(keys, archiveIdentityDigest(externalEventId)) as
-      { ledger_entry_id: string; archive_id: string; semantic_fingerprint: string } | undefined;
-    return row && {
-      ledgerEntryId: row.ledger_entry_id,
-      archiveId: row.archive_id,
-      semanticFingerprint: row.semantic_fingerprint,
-    };
+export function archivedLedgerMatch(connection: DatabaseSync, keys: string, externalEventId: string) {
+  const row = archivedLedgerEntry(connection).get(keys, archiveIdentityDigest(externalEventId)) as
+    { ledger_entry_id: string; archive_id: string; semantic_fingerprint: string } | undefined;
+  return row && {
+    ledgerEntryId: row.ledger_entry_id,
+    archiveId: row.archive_id,
+    semanticFingerprint: row.semantic_fingerprint,
   };
 }

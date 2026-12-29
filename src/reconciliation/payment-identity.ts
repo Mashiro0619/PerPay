@@ -150,9 +150,26 @@ export function paymentGroupSql(db: DatabaseSync): string {
   return `json_array(${group}, identity.provider_endpoint, scoped_ledger.external_event_id)`;
 }
 
-export function siblingProviderAccountKeys(db: DatabaseSync, key: string): readonly string[] {
-  const source = paymentSources(db)?.members.get(key);
-  return source ? JSON.parse(source.keys) as string[] : [key];
+// During a page write only the current source gains live entries. Check it per
+// detail, but resolve all other live and archived sources once in the transaction.
+const ingestSources = statementFor(`
+  SELECT NULLIF(json_group_array(source.value) FILTER (
+           WHERE source.value <> ? AND EXISTS (
+             SELECT 1 FROM ledger_entries WHERE provider_account_key = source.value
+           )
+         ), '[]') AS siblings,
+         NULLIF(json_group_array(source.value) FILTER (
+           WHERE EXISTS (
+             SELECT ledger_entry_id, archive_id, external_event_digest, semantic_fingerprint, payment_settled
+               FROM archived_ledger_keys WHERE provider_account_key = source.value
+           )
+         ), '[]') AS archives
+    FROM json_each(?) AS source
+`);
+
+export function ledgerPageSources(db: DatabaseSync, key: string) {
+  const keys = paymentSources(db)?.members.get(key)?.keys ?? JSON.stringify([key]);
+  return ingestSources(db).get(key, keys) as { siblings: string | null; archives: string | null };
 }
 
 export function siblingProviderAccountKeysSql(

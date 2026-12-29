@@ -11,7 +11,7 @@ import { AlipayAccountStore, AlipayAccountService } from "../src/alipay-accounts
 import { OrderService } from "../src/orders/service.ts";
 import { LedgerStore } from "../src/ledger/store.ts";
 import { ReconciliationStore } from "../src/reconciliation/store.ts";
-import { hasSettledPaymentIdentity } from "../src/reconciliation/payment-identity.ts";
+import { hasSettledPaymentIdentity, ledgerPageSources } from "../src/reconciliation/payment-identity.ts";
 import { keyMaster, privatePem, platformPem, keyAudit } from "./application-key-fixture.ts";
 
 async function withCopies(test: (fixture: Awaited<ReturnType<typeof createCopies>>) => void, rebuild = false) {
@@ -201,5 +201,20 @@ it("keeps distinct accounts, environments and unmapped historical sources isolat
 
     db.exec("UPDATE payment_matches SET status='REVERSED'");
     assert.equal(hasSettledPaymentIdentity(db, "new"), false);
+
+    db.exec(`CREATE TABLE archived_ledger_keys(
+      provider_account_key TEXT, ledger_entry_id TEXT, archive_id TEXT, external_event_digest BLOB,
+      semantic_fingerprint TEXT, payment_settled INTEGER
+    );
+    INSERT INTO archived_ledger_keys(provider_account_key) VALUES ('other-provider'), ('sandbox-provider')`);
+    const page = () => ledgerPageSources(db, "new-provider");
+    assert.equal(page().archives, null);
+    assert.deepEqual(JSON.parse(page().siblings!), ["old-provider"]);
+    db.exec("SAVEPOINT history; INSERT INTO collection_profile_provider_accounts VALUES ('second','other-provider')");
+    assert.deepEqual(JSON.parse(page().archives!), ["other-provider"]);
+    assert.deepEqual(JSON.parse(page().siblings!).sort(), ["old-provider", "other-provider"]);
+    db.exec("ROLLBACK TO history; RELEASE history");
+    assert.equal(page().archives, null);
+    assert.deepEqual(JSON.parse(page().siblings!), ["old-provider"]);
   } finally { db.close(); }
 });
