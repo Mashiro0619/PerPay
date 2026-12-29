@@ -107,12 +107,20 @@ interface WorkbenchProps {
   children: ReactNode;
   dock: ReactNode;
   mobilePane: "editor" | "preview";
-  session: Pick<Editor["session"], "display" | "previewOverride" | "previewLocale" | "activeTarget">;
+  session: Pick<Editor["session"], "display" | "previewTheme" | "previewLocale" | "activeTarget">;
   edit: Editor["edit"];
   stepHistory: Editor["step"];
   shortcuts: boolean;
   preview: Pick<Frame, "fallbackBrandName" | "sample" | "assetUrls">;
   interaction: Pick<Frame, "interactiveHotspots" | "onSelectTarget" | "onEditTarget" | "onShortcut">;
+}
+
+// Each saved setting keeps its identity until the editor explicitly resets it.
+// An override belongs only to the setting it was chosen against.
+function usePreviewChoice<T extends string>(setting: { value: T }) {
+  const [choice, select] = useState<{ setting: typeof setting; value: T }>();
+  const value = choice?.setting === setting ? choice.value : setting.value;
+  return [value, (next: T) => select({ setting, value: next })] as const;
 }
 
 // The controls and both frames share one viewport. Updating its measured scale
@@ -121,7 +129,9 @@ export function StudioWorkbench({
   navigation, actions, children, dock, mobilePane,
   session, edit, stepHistory, shortcuts, preview, interaction,
 }: WorkbenchProps) {
-  const { display, previewOverride, previewLocale, activeTarget } = session;
+  const { display, activeTarget } = session;
+  const [themeMode, setThemeMode] = usePreviewChoice(session.previewTheme);
+  const [previewLocale, setPreviewLocale] = usePreviewChoice(session.previewLocale);
   const [previewState, setPreviewState] = useState<CheckoutStudioPreviewState>("UNPAID");
   const [viewport, setViewport] = useState<StudioViewportMode>(() =>
     typeof window !== "undefined" &&
@@ -133,8 +143,7 @@ export function StudioWorkbench({
   const [zoomMode, setZoomMode] = useState<StudioZoomMode>("fit");
   const [scalePercent, setScalePercent] = useState<number>(72);
   const systemTheme = useSystemTheme();
-  const previewTheme = previewOverride ??
-    (display.checkout_theme_mode === "system" ? systemTheme : display.checkout_theme_mode);
+  const previewTheme = themeMode === "system" ? systemTheme : themeMode;
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [fullscreenZoom, setFullscreenZoom] = useState<StudioZoomMode>("fit");
   const switchPreviewState = (next: CheckoutStudioPreviewState) => {
@@ -223,7 +232,7 @@ export function StudioWorkbench({
                     aria-label={label}
                     aria-pressed={previewTheme === mode}
                     title={label}
-                    onClick={() => edit({ previewOverride: mode })}
+                    onClick={() => setThemeMode(mode)}
                     className={cn(
                       "size-6 rounded-md transition-colors",
                       segmentedButtonCls(previewTheme === mode),
@@ -244,7 +253,7 @@ export function StudioWorkbench({
                     size="xs"
                     aria-pressed={previewLocale === code}
                     title={`预览语言：${RESOLVED_CHECKOUT_LOCALE_LABELS[code]}`}
-                    onClick={() => edit({ previewLocale: code })}
+                    onClick={() => setPreviewLocale(code)}
                     className={cn(
                       "h-6 rounded-md px-1.5 text-[10.5px] font-medium transition-colors @max-[15rem]/studio-header:px-[6px]",
                       segmentedButtonCls(previewLocale === code),
@@ -331,7 +340,7 @@ export function StudioWorkbench({
                 size="icon-xs"
                 aria-label="切换全屏预览明暗"
                 aria-pressed={previewTheme === "dark"}
-                onClick={() => edit({ previewOverride: previewTheme === "light" ? "dark" : "light" })}
+                onClick={() => setThemeMode(previewTheme === "light" ? "dark" : "light")}
               >
                 {previewTheme === "dark" ? (
                   <SunIcon className="size-3.5" aria-hidden="true" />

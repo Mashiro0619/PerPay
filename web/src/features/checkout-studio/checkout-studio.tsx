@@ -512,7 +512,8 @@ export function CheckoutStudio({
     [assetOwner, siteId],
   );
   const ownerKey = `${effectiveAssetOwner.ownerType}:${effectiveAssetOwner.ownerId}`;
-  const { session, edit, stage, patch, applySnapshot, step, discard } = useStudioSession(ownerKey, value, onChange);
+  const { session, edit, resetPreviewTheme, stage, patch, applySnapshot, step, discard } =
+    useStudioSession(ownerKey, value, onChange);
   const {
     display, drafts, logoFile, lastPreset, discardOpen, activeTarget,
     past, future,
@@ -1102,10 +1103,9 @@ export function CheckoutStudio({
                           aria-pressed={active}
                           onClick={() => {
                             patch(preset.patch, { coalesce: false });
-                            edit({
+                            resetPreviewTheme({
                               lastPreset: preset.id,
                               drafts: { checkout_custom_css: cssDraft },
-                              previewOverride: null,
                               activeTarget: null,
                             });
                           }}
@@ -1149,7 +1149,7 @@ export function CheckoutStudio({
                     <h3 className="text-xs font-semibold text-foreground">默认明暗模式</h3>
                     <ChoiceButtons
                       highlightOnHover
-                      {...controls.choice("checkout_theme_mode", CHECKOUT_THEME_MODE_LABELS, () => edit({ previewOverride: null }))}
+                      {...controls.choice("checkout_theme_mode", CHECKOUT_THEME_MODE_LABELS, resetPreviewTheme)}
                       gridClassName="flex flex-wrap gap-1.5 @min-[15rem]/theme-mode:grid @min-[15rem]/theme-mode:grid-cols-[1.3fr_1fr_1fr]"
                       buttonClassName="min-w-0 max-w-full flex-auto px-2 py-1.5 text-xs whitespace-normal transition-colors"
                     />

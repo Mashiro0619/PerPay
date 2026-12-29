@@ -251,6 +251,42 @@ describe("CheckoutStudio 1:1 workbench", () => {
     expect(preview).toHaveTextContent("旧版尾数说明");
   });
 
+  it("resets preview choices only on relevant site, locale or appearance changes", () => {
+    const onChange = vi.fn();
+    const editor = (siteId: string, locale: SiteCheckoutDisplay["checkout_locale"]) => (
+      <QueryClientProvider client={queryClient}>
+        <CheckoutStudio
+          siteId={siteId}
+          value={normalizeSiteDisplay({
+            checkout_name: siteId,
+            checkout_help_url: null,
+            checkout_show_product_name: true,
+            checkout_theme_mode: "light",
+            checkout_locale: locale,
+          })}
+          onChange={onChange}
+        />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(editor("a", "en"));
+    const button = (name: string) => screen.getByRole("button", { name });
+    const selected = (name: string) => expect(button(name)).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(button("繁"));
+    fireEvent.click(button("深色预览"));
+    rerender(editor("a", "en"));
+    selected("繁");
+    selected("深色预览");
+    rerender(editor("b", "en"));
+    selected("繁");
+    selected("浅色预览");
+    rerender(editor("b", "auto"));
+    selected("繁");
+    rerender(editor("b", "en"));
+    selected("EN");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("applies curated presets with distinct valid layouts, restores the preview theme and preserves custom CSS", async () => {
     const user = userEvent.setup();
     const css = ".checkout-card { border-width: 2px; }";
@@ -262,6 +298,9 @@ describe("CheckoutStudio 1:1 workbench", () => {
       expect(CHECKOUT_DESKTOP_LAYOUTS).toContain(layout);
     }
     expect(screen.getByRole("button", { name: /极简分屏/ })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "深色预览" }));
+    await user.click(screen.getByRole("button", { name: /极简分屏/ }));
+    expect(container.querySelector("[data-preview-theme]")).toHaveAttribute("data-preview-theme", "light");
     await user.click(screen.getByRole("button", { name: "深色预览" }));
     await user.click(screen.getByRole("button", { name: /纸质小票/ }));
     expect(container.querySelector("[data-preview-theme]")).toHaveAttribute("data-preview-theme", "light");

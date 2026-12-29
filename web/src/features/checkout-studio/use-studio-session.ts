@@ -16,8 +16,8 @@ interface LocalEdits {
   lastPreset: string | null;
   discardOpen: boolean;
   activeTarget: CheckoutStudioTarget | null;
-  previewOverride: "light" | "dark" | null;
-  previewLocale: ResolvedCheckoutLocale;
+  previewTheme: { value: Display["checkout_theme_mode"] };
+  previewLocale: { value: ResolvedCheckoutLocale };
 }
 
 interface Session extends LocalEdits, History {
@@ -43,16 +43,17 @@ function receive(owner: string, source: StudioInput, previous?: Session): Sessio
   const display = normalizeSiteDisplay(source);
   const { checkout_locale: locale, checkout_theme_mode: theme } = display;
   const previewLocale = isResolvedCheckoutLocale(locale) && locale !== previous?.display.checkout_locale
-    ? locale : previous?.previewLocale ?? "zh-CN";
+    ? { value: locale } : previous?.previewLocale ?? { value: "zh-CN" as const };
+  const previewTheme = owner === previous?.owner && theme === previous.display.checkout_theme_mode
+    ? previous.previewTheme : { value: theme };
   if (!previous || previous.owner !== owner) {
-    return { ...RESET_EDITS, owner, source, display, activeTarget: null, previewOverride: null, previewLocale };
+    return { ...RESET_EDITS, owner, source, display, activeTarget: null, previewTheme, previewLocale };
   }
   const drafts = { ...previous.drafts };
   for (const key of Object.keys(drafts) as StudioDraftField[]) {
     if (display[key] !== previous.display[key]) delete drafts[key];
   }
-  const previewOverride = theme === previous.display.checkout_theme_mode ? previous.previewOverride : null;
-  return { ...previous, source, display, drafts, previewOverride, previewLocale };
+  return { ...previous, source, display, drafts, previewTheme, previewLocale };
 }
 
 function changedKeys(display: Display, updates: Partial<Display>) {
@@ -86,6 +87,11 @@ export function useStudioSession(owner: string, value: StudioInput, onChange: (n
     const keys = Object.keys(changes) as (keyof LocalEdits)[];
     if (keys.some((key) => current[key] !== changes[key])) replace({ ...current, ...changes });
   }, [replace]);
+
+  // Choosing the same mode or preset again also clears a manual preview override.
+  function resetPreviewTheme(changes: Partial<LocalEdits> = {}) {
+    edit({ ...changes, previewTheme: { value: cursor.current.display.checkout_theme_mode } });
+  }
 
   function stage(field: StudioDraftField, text: string) {
     edit({ drafts: { ...cursor.current.drafts, [field]: text } });
@@ -136,5 +142,5 @@ export function useStudioSession(owner: string, value: StudioInput, onChange: (n
     replace({ ...cursor.current, ...RESET_EDITS });
   }
 
-  return { session, edit, stage, patch, applySnapshot, step, discard };
+  return { session, edit, resetPreviewTheme, stage, patch, applySnapshot, step, discard };
 }
