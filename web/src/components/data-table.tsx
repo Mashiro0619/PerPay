@@ -38,6 +38,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { useCursorPagination } from "@/hooks/use-cursor-pagination";
+import { useMediaQuery } from "@/hooks/use-mobile";
 import { ErrorState } from "./error-state";
 import { TOOLBAR_CONTROL_CLS } from "./page-toolbar";
 
@@ -312,6 +313,14 @@ function TableRows<T>({
   const tableContainerRef = useRef<HTMLDivElement | null>(null);
   const lastSelectedIdRef = useRef<string | null>(null);
 
+  // Match lg. Mount a view on first use and keep it across resizes so scrolling,
+  // expanded file details and focus targets survive a round trip.
+  const layout = useMediaQuery("(width < 64rem)") && renderMobileCard ? "cards" : "table";
+  const [mounted, setMounted] = useState<"table" | "cards" | "both">(layout);
+  if (mounted !== "both" && mounted !== layout) setMounted("both");
+  const withTable = mounted !== "cards";
+  const renderCard = mounted !== "table" ? renderMobileCard : undefined;
+
   // Keep active row in view when stepping via DetailSheet J/K shortcuts.
   useEffect(() => {
     if (!activeRowId || !tableContainerRef.current) return;
@@ -326,6 +335,7 @@ function TableRows<T>({
 
   const selectable = Boolean(selectedIds && onSelectionChange);
   const visibleColumns = useMemo(() => {
+    if (!withTable) return [];
     const visible = hiddenColumnIds ? columns.filter(col => !hiddenColumnIds.has(col.id)) : columns;
     return visible.map((col, index) => {
       const padding = [index === 0 && !selectable && "pl-4", index === visible.length - 1 && "pr-4"];
@@ -345,12 +355,12 @@ function TableRows<T>({
             ),
       };
     });
-  }, [columns, hiddenColumnIds, selectable, loading, cellClassName]);
+  }, [columns, hiddenColumnIds, selectable, loading, cellClassName, withTable]);
 
   // Row selection reuses cell contents. Relative dates must still change at Beijing midnight.
   const today = beijingDate();
   const cells = useMemo(() => {
-    if (loading) return [];
+    if (loading || !visibleColumns.length) return [];
     return rows.map(row => visibleColumns.map(({ col, cell }) => (
       <TableCell key={col.id} className={cell}>
         {col.cell(row)}
@@ -359,8 +369,8 @@ function TableRows<T>({
   }, [loading, rows, visibleColumns, today]);
 
   const cards = useMemo(
-    () => !loading && renderMobileCard ? rows.map((row, i) => renderMobileCard(row, i)) : [],
-    [loading, renderMobileCard, rows, today],
+    () => !loading && renderCard ? rows.map((row, i) => renderCard(row, i)) : [],
+    [loading, renderCard, rows, today],
   );
 
   const selectableRowIds: string[] = [];
@@ -383,7 +393,7 @@ function TableRows<T>({
     setSelected(ids, !selectedIds?.has(id));
   }
 
-  // Both layouts stay mounted. Derive a row's identity, eligibility and actions once.
+  // Share row identity, eligibility and range selection across layouts.
   const items = rows.map((row, index) => {
     const id = getRowId(row);
     const active = id === activeRowId;
@@ -487,116 +497,118 @@ function TableRows<T>({
 
   return (
     <div className={cn("flex flex-col gap-3", className)}>
-      <div
-        ref={tableContainerRef}
-        className={cn(
-          "relative overflow-hidden rounded-lg border bg-card",
-          renderMobileCard && "hidden lg:block",
-        )}
-      >
-        {progress}
-        <Table containerLabel={tableLabel}>
-          <TableHeader className="bg-muted">
-            <TableRow className="hover:bg-transparent">
-              {selectable && (
-                <TableHead className="w-10 pl-4 pr-2!">
-                  <Checkbox
-                    checked={allSelected}
-                    indeterminate={someSelected}
-                    disabled={loading || selectableRowIds.length === 0}
-                    onCheckedChange={toggleAll}
-                    aria-label={selectAllLabel}
-                    title={selectAllLabel}
-                  />
-                </TableHead>
-              )}
-              {visibleColumns.map(({ col, header }) => {
-                const sorted = col.sortKey && col.sortKey === sortBy
-                  ? sortOrder === "asc" ? "ascending" : "descending"
-                  : undefined;
-                const Icon = !sorted ? ArrowUpDownIcon : sorted === "ascending" ? ArrowUpIcon : ArrowDownIcon;
-                return (
-                  <TableHead
-                    key={col.id}
-                    aria-sort={sorted}
-                    className={header}
-                  >
-                    {col.sortKey && onSortChange ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => onSortChange(col.sortKey!)}
-                        className={cn(
-                          "-mx-1.5 h-7 gap-1 px-1.5 text-xs font-medium text-muted-foreground hover:text-foreground",
-                          col.align === "right" && "ml-auto flex-row-reverse",
-                        )}
-                      >
-                        {col.header}
-                        <Icon
-                          data-icon="inline-end"
-                          className={sorted ? "size-3 text-foreground" : "size-3 text-muted-foreground/60"}
-                          aria-hidden="true"
-                        />
-                      </Button>
-                    ) : (
-                      col.header
-                    )}
+      {withTable && (
+        <div
+          ref={tableContainerRef}
+          className={cn(
+            "relative overflow-hidden rounded-lg border bg-card",
+            renderMobileCard && "hidden lg:block",
+          )}
+        >
+          {progress}
+          <Table containerLabel={tableLabel}>
+            <TableHeader className="bg-muted">
+              <TableRow className="hover:bg-transparent">
+                {selectable && (
+                  <TableHead className="w-10 pl-4 pr-2!">
+                    <Checkbox
+                      checked={allSelected}
+                      indeterminate={someSelected}
+                      disabled={loading || selectableRowIds.length === 0}
+                      onCheckedChange={toggleAll}
+                      aria-label={selectAllLabel}
+                      title={selectAllLabel}
+                    />
                   </TableHead>
-                );
-              })}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {loading
-              ? Array.from({ length: skeletonRows }).map((_, rIdx) => (
-                  <TableRow key={`sk-${rIdx}`} className="h-12 hover:bg-transparent">
-                    {selectable && (
-                      <TableCell className="w-10 pl-4 pr-2">
-                        <Skeleton className="size-4 rounded" />
-                      </TableCell>
-                    )}
-                    {visibleColumns.map(({ col, cell }, cIdx) => (
-                      <TableCell key={col.id} className={cell}>
-                        <Skeleton
+                )}
+                {visibleColumns.map(({ col, header }) => {
+                  const sorted = col.sortKey && col.sortKey === sortBy
+                    ? sortOrder === "asc" ? "ascending" : "descending"
+                    : undefined;
+                  const Icon = !sorted ? ArrowUpDownIcon : sorted === "ascending" ? ArrowUpIcon : ArrowDownIcon;
+                  return (
+                    <TableHead
+                      key={col.id}
+                      aria-sort={sorted}
+                      className={header}
+                    >
+                      {col.sortKey && onSortChange ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => onSortChange(col.sortKey!)}
                           className={cn(
-                            "h-4",
-                            col.align === "right" ? "ml-auto w-20" : cIdx === 0 ? "w-36" : "w-24",
+                            "-mx-1.5 h-7 gap-1 px-1.5 text-xs font-medium text-muted-foreground hover:text-foreground",
+                            col.align === "right" && "ml-auto flex-row-reverse",
                           )}
-                        />
-                      </TableCell>
-                    ))}
-                  </TableRow>
-                ))
-              : items.map(({ index, id, active, selected, checkbox, open, click }) => (
-                  <TableRow
-                    key={id}
-                    data-row-id={id}
-                    data-state={selected ? "selected" : undefined}
-                    tabIndex={open ? 0 : undefined}
-                    onClick={click && (event => {
-                      if (!(event.target as Element).closest(ROW_CONTROLS)) click();
-                    })}
-                    onKeyDown={open && (event => handleRowKey(event, open))}
-                    className={cn(
-                      "h-12 transition-colors",
-                      open &&
-                        "cursor-pointer focus-visible:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                      active && "bg-muted/60",
-                      rowClassName,
-                    )}
-                  >
-                    {selectable && (
-                      <TableCell className="w-10 py-0 pl-4 pr-2">{checkbox(true)}</TableCell>
-                    )}
-                    {cells[index]}
-                  </TableRow>
-                ))}
-          </TableBody>
-        </Table>
-      </div>
+                        >
+                          {col.header}
+                          <Icon
+                            data-icon="inline-end"
+                            className={sorted ? "size-3 text-foreground" : "size-3 text-muted-foreground/60"}
+                            aria-hidden="true"
+                          />
+                        </Button>
+                      ) : (
+                        col.header
+                      )}
+                    </TableHead>
+                  );
+                })}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {loading
+                ? Array.from({ length: skeletonRows }).map((_, rIdx) => (
+                    <TableRow key={`sk-${rIdx}`} className="h-12 hover:bg-transparent">
+                      {selectable && (
+                        <TableCell className="w-10 pl-4 pr-2">
+                          <Skeleton className="size-4 rounded" />
+                        </TableCell>
+                      )}
+                      {visibleColumns.map(({ col, cell }, cIdx) => (
+                        <TableCell key={col.id} className={cell}>
+                          <Skeleton
+                            className={cn(
+                              "h-4",
+                              col.align === "right" ? "ml-auto w-20" : cIdx === 0 ? "w-36" : "w-24",
+                            )}
+                          />
+                        </TableCell>
+                      ))}
+                    </TableRow>
+                  ))
+                : items.map(({ index, id, active, selected, checkbox, open, click }) => (
+                    <TableRow
+                      key={id}
+                      data-row-id={id}
+                      data-state={selected ? "selected" : undefined}
+                      tabIndex={open ? 0 : undefined}
+                      onClick={click && (event => {
+                        if (!(event.target as Element).closest(ROW_CONTROLS)) click();
+                      })}
+                      onKeyDown={open && (event => handleRowKey(event, open))}
+                      className={cn(
+                        "h-12 transition-colors",
+                        open &&
+                          "cursor-pointer focus-visible:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        active && "bg-muted/60",
+                        rowClassName,
+                      )}
+                    >
+                      {selectable && (
+                        <TableCell className="w-10 py-0 pl-4 pr-2">{checkbox(true)}</TableCell>
+                      )}
+                      {cells[index]}
+                    </TableRow>
+                  ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
 
-      {renderMobileCard && (
+      {renderCard && (
         <div className="relative flex flex-col divide-y overflow-hidden rounded-lg border bg-card lg:hidden">
           {progress}
           {!loading && selectable && selectableRowIds.length > 0 && (

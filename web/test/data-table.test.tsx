@@ -3,8 +3,10 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { DataTable } from "@/components/data-table";
 import { compactDateTime } from "@/lib/format";
+import { mobileMedia } from "./mobile-media";
 
 it("keeps relative dates in sync across both list layouts when unchanged rows cross Beijing midnight", () => {
+  const viewport = mobileMedia(1024);
   const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-31T15:59:59Z"));
   const rows = [{ id: "one", time: "2026-12-31T15:30:00Z" }];
   const cell = (row: typeof rows[number]) => compactDateTime(row.time);
@@ -21,14 +23,42 @@ it("keeps relative dates in sync across both list layouts when unchanged rows cr
   );
   try {
     const { rerender } = render(list(false));
+    const table = screen.getByRole("table");
+    expect(screen.getByText("今天 23:30")).toBeInTheDocument();
+    viewport.resize(1023);
     expect(screen.getAllByText("今天 23:30")).toHaveLength(2);
     clock.mockReturnValue(Date.parse("2026-12-31T16:00:00Z"));
     rerender(list(true));
     expect(screen.getAllByText("昨天 23:30")).toHaveLength(2);
     expect(screen.queryByText("今天 23:30")).toBeNull();
+    viewport.resize(1024);
+    expect(screen.getByRole("table")).toBe(table);
   } finally {
     clock.mockRestore();
   }
+});
+
+it("does not build desktop cells before the table is shown or discard an expanded card on resize", () => {
+  const viewport = mobileMedia(390);
+  const cell = vi.fn((name: string) => name);
+  render(
+    <DataTable
+      tableLabel="文件"
+      rows={["备份"]}
+      getRowId={(name) => name}
+      columns={[{ id: "name", header: "文件名", cell }]}
+      renderMobileCard={(name) => <details><summary>文件信息</summary>{name}</details>}
+    />,
+  );
+  expect(cell).not.toHaveBeenCalled();
+  const summary = screen.getByText("文件信息");
+  fireEvent.click(summary);
+  expect(summary.parentElement).toHaveAttribute("open");
+  viewport.resize(1024);
+  expect(screen.getByRole("cell", { name: "备份" })).toBeInTheDocument();
+  viewport.resize(390);
+  expect(screen.getByText("文件信息")).toBe(summary);
+  expect(summary.parentElement).toHaveAttribute("open");
 });
 
 it("uses Shift from the checkbox activation even after a cancelled pointer gesture", () => {

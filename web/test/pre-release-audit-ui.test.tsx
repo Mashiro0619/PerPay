@@ -34,6 +34,7 @@ import * as epayApi from "../src/api/integration";
 import * as siteApi from "../src/lib/site-api";
 import type { CheckoutInitial, CheckoutViewOrder } from "../../src/shared/checkout-view";
 import { renderInRouter } from "./admin-render";
+import { mobileMedia } from "./mobile-media";
 import { checkoutFixture } from "./checkout-fixture";
 import { alipayAccount, apiOk, json, order as baseOrder, settings as baseSettings, siteFields } from "./fixtures";
 
@@ -1600,6 +1601,7 @@ describe("pre-release audit UI regressions", () => {
 
   it("hides stale amounts and blocks export and detail actions while a new order filter loads", async () => {
     const user = userEvent.setup();
+    const viewport = mobileMedia(1280);
     const pendingSiteB = Promise.withResolvers<{ data: typeof baseOrder[]; page: { next_cursor: string | null } }>();
 
     const fetchOrdersSpy = vi.spyOn(siteApi, "fetchOrders").mockImplementation((_siteId, query) => {
@@ -1629,6 +1631,8 @@ describe("pre-release audit UI regressions", () => {
     });
 
     const [siteARow] = await screen.findAllByText("站点一专属商品");
+    viewport.resize(390);
+    viewport.resize(1280);
     expect(screen.getAllByText((_, element) => element?.textContent === "实收 ¥52.76")).toHaveLength(2);
     expect(screen.getAllByText("少收 ¥1.25 · 人工确认")).toHaveLength(2);
     expect(screen.getByText(/本页应付 ¥54.01 · 已确认实收 ¥52.76/)).toBeInTheDocument();
@@ -1647,6 +1651,8 @@ describe("pre-release audit UI regressions", () => {
 
     expect(screen.getByText("正在筛选订单…")).toBeInTheDocument();
     expect(siteARow).not.toBeInTheDocument();
+    expect(screen.queryByText("站点一专属商品")).toBeNull();
+    expect(screen.queryByText("少收 ¥1.25 · 人工确认")).toBeNull();
     expect(screen.queryByText(/本页应付/)).not.toBeInTheDocument();
     for (const button of screen.getAllByRole("button", { name: "导出 CSV" })) {
       expect(button).toBeDisabled();
