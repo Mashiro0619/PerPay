@@ -10,7 +10,7 @@ import {
   siteClientIdSchema,
 } from "../sites/model.ts";
 import { normalizeListQuery, DELIVERY_SORT_FIELDS, type DeliverySort, type ListQuery, type ListPosition } from "../shared/list-query.ts";
-import { statementFor } from "../database/statement.ts";
+import { lastStatement, statementFor } from "../database/statement.ts";
 import { deliverySearch, listKeyset, listCreatedDates, listSearch } from "../database/list-query.ts";
 import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
@@ -78,6 +78,22 @@ const DELIVERY_STATE = `(SELECT newer.delivery_id FROM webhook_deliveries AS new
   ORDER BY newer.generation DESC LIMIT 1) AS latest_delivery_id, ${REDELIVERY_BLOCKED_REASON_SQL}`;
 
 const DELIVERY_DETAIL = `SELECT ${DELIVERY_COLUMNS}, ${DELIVERY_STATE} FROM ${DELIVERY_TABLES}`;
+const deliveryById = statementFor(`${DELIVERY_DETAIL} WHERE delivery.delivery_id = ?`);
+
+const orderHistory = `${DELIVERY_DETAIL} WHERE outbox.aggregate_id = ? AND target.order_id = ?`;
+const newestFirst = "ORDER BY delivery.created_at DESC, delivery.delivery_id DESC LIMIT ?";
+const firstOrderPage = statementFor(`${orderHistory} ${newestFirst}`);
+const nextOrderPage = statementFor(`${orderHistory}
+  AND (delivery.created_at, delivery.delivery_id) < (?, ?) ${newestFirst}`);
+const deliveryList = lastStatement();
+const confirmationState = statementFor(`SELECT ${REDELIVERY_BLOCKED_REASON_SQL}
+  FROM outbox_events AS outbox WHERE outbox.outbox_event_id = ?`);
+const clientEvent = statementFor(`SELECT outbox_event_id, event_type, aggregate_id, aggregate_version,
+       payload_json, payload_fingerprint, outbox.created_at AS event_created_at
+  FROM outbox_events AS outbox
+  JOIN payment_orders AS orders ON orders.order_id = outbox.aggregate_id
+ WHERE orders.api_client_id = ? AND outbox.outbox_event_id = ?`);
+
 const LAST_HTTP_STATUS = `(SELECT attempt.http_status FROM webhook_attempts AS attempt
   WHERE attempt.delivery_id = delivery.delivery_id AND attempt.outcome != 'STARTED'
   ORDER BY attempt.attempt_number DESC LIMIT 1)`;
@@ -252,8 +268,7 @@ export class WebhookStore {
 
   isPaymentConfirmationActive(eventId: string): boolean {
     return this.#database.read(db => {
-      const row = db.prepare(`SELECT ${REDELIVERY_BLOCKED_REASON_SQL} FROM outbox_events AS outbox
-        WHERE outbox.outbox_event_id = ?`).get(eventId);
+      const row = confirmationState(db).get(eventId);
       return !!row && row.redelivery_blocked_reason !== "payment_confirmation_revoked";
     });
   }
@@ -611,16 +626,7 @@ export class WebhookStore {
     assertIdentifier(apiClientId, "webhook API client ID");
     assertUuid(eventId, "webhook event ID");
     return this.#database.read((connection) => {
-      const row = connection
-        .prepare(
-          `SELECT outbox_event_id, event_type, aggregate_id, aggregate_version,
-                  payload_json, payload_fingerprint,
-                  outbox.created_at AS event_created_at
-             FROM outbox_events AS outbox
-             JOIN payment_orders AS orders ON orders.order_id = outbox.aggregate_id
-            WHERE orders.api_client_id = ? AND outbox.outbox_event_id = ?`,
-        )
-        .get(apiClientId, eventId) as EventRow | undefined;
+      const row = clientEvent(connection).get(apiClientId, eventId) as EventRow | undefined;
       return row ? mapEvent(row) : null;
     });
   }
@@ -628,8 +634,7 @@ export class WebhookStore {
   delivery(deliveryId: string): WebhookDeliveryDetail | null {
     assertUuid(deliveryId, "webhook delivery ID");
     return this.#database.read((connection) => {
-      const row = connection.prepare(`${DELIVERY_DETAIL} WHERE delivery.delivery_id = ?`)
-        .get(deliveryId) as DetailRow | undefined;
+      const row = deliveryById(connection).get(deliveryId) as DetailRow | undefined;
       return row ? deliveryDetails(connection, [row])[0]! : null;
     });
   }
@@ -650,12 +655,9 @@ export class WebhookStore {
     }
     return this.#database.read((connection) => {
       const { cursor, limit, orderId } = input;
-      const rows = connection.prepare(`
-        ${DELIVERY_DETAIL}
-        WHERE outbox.aggregate_id = ? AND target.order_id = ?
-          ${cursor ? "AND (delivery.created_at, delivery.delivery_id) < (?, ?)" : ""}
-        ORDER BY delivery.created_at DESC, delivery.delivery_id DESC LIMIT ?`
-      ).all(orderId, orderId, ...(cursor ? [cursor.createdAt, cursor.deliveryId] : []), limit + 1) as unknown as DetailRow[];
+      const rows = (cursor
+        ? nextOrderPage(connection).all(orderId, orderId, cursor.createdAt, cursor.deliveryId, limit + 1)
+        : firstOrderPage(connection).all(orderId, orderId, limit + 1)) as unknown as DetailRow[];
       const page = rows.slice(0, limit);
       const last = page.at(-1);
       return {
@@ -786,7 +788,7 @@ export class WebhookStore {
       const args = [...seek.parameters, ...search.parameters, ...parameters];
       return signal
         ? searchRows<DeliverySummaryRow>(connection, sql, args, signal, prefixQuery).then(toPage)
-        : toPage(connection.prepare(sql).all(...args) as unknown as DeliverySummaryRow[]);
+        : toPage(deliveryList(connection, sql).all(...args) as unknown as DeliverySummaryRow[]);
     });
   }
 }
@@ -885,10 +887,8 @@ interface SigningKeyRow {
   readonly retired_at: bigint | number | null;
 }
 
-function deliveryDetails(connection: DatabaseSync, rows: DetailRow[]): WebhookDeliveryDetail[] {
-  if (!rows.length) return [];
-  const ids = rows.map(row => row.delivery_id);
-  const attempts = connection.prepare(`
+function attemptQuery(single: boolean) {
+  return statementFor(`
     SELECT attempt_id, delivery_id, attempt_number,
            COALESCE(key_version, (SELECT key_version FROM epay_credentials WHERE credential_id = attempt.epay_key_id)) AS key_version,
            COALESCE((SELECT key_id FROM webhook_signing_keys WHERE key_version = attempt.key_version), epay_key_id) AS key_id,
@@ -897,9 +897,19 @@ function deliveryDetails(connection: DatabaseSync, rows: DetailRow[]): WebhookDe
            resolved_addresses_fingerprint, connected_address, http_status,
            response_bytes, response_fingerprint, ack_code, error_code, started_at, finished_at
       FROM webhook_attempts AS attempt
-     WHERE delivery_id ${ids.length === 1 ? "= ?" : "IN (SELECT value FROM json_each(?))"}
-     ORDER BY delivery_id, attempt_number`
-  ).all(ids.length === 1 ? ids[0]! : JSON.stringify(ids)) as unknown as AttemptRow[];
+     WHERE delivery_id ${single ? "= ?" : "IN (SELECT value FROM json_each(?))"}
+     ORDER BY delivery_id, attempt_number`);
+}
+
+const attemptsById = attemptQuery(true);
+const attemptsByPage = attemptQuery(false);
+
+function deliveryDetails(connection: DatabaseSync, rows: DetailRow[]): WebhookDeliveryDetail[] {
+  if (!rows.length) return [];
+  const ids = rows.map(row => row.delivery_id);
+  const attempts = (ids.length === 1
+    ? attemptsById(connection).all(ids[0]!)
+    : attemptsByPage(connection).all(JSON.stringify(ids))) as unknown as AttemptRow[];
   const grouped = new Map(ids.map(id => [id, [] as WebhookAttempt[]]));
   for (const attempt of attempts) grouped.get(attempt.delivery_id)!.push(mapAttempt(attempt));
   return rows.map(row => ({
@@ -1090,16 +1100,7 @@ function beginAttempt(
   return { delivery, event: wireEvent, target, attempt, key, ...(epay?.preparationError ? { preparationError: epay.preparationError } : {}) };
 }
 
-function mapTarget(row: {
-  readonly target_id: string;
-  readonly order_id: string;
-  readonly api_client_id: string;
-  readonly target_format: WebhookTargetFormat;
-  readonly target_url: string;
-  readonly allowed_origin: string;
-  readonly url_fingerprint: string;
-  readonly target_created_at: bigint | number;
-}): WebhookTargetProjection {
+function mapTarget(row: ClaimRow): WebhookTargetProjection {
   return {
     targetId: row.target_id,
     orderId: row.order_id,
