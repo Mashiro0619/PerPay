@@ -9,7 +9,9 @@ import type { EpayStore } from "../epay/store.ts";
 import { collectionCodeError } from "../shared/collection-code.ts";
 import { SiteStore } from "../sites/store.ts";
 import { parseStoredAdminAccess, readAdminAccess, type AdminAccess, type AdminAccessInput } from "./admin-access.ts";
-import { collectionPolicyInputSchema, type CollectionPolicyInput } from "./collection-policy.ts";
+import {
+  collectionColumns, collectionDurations, collectionPolicyInputSchema, type CollectionPolicyInput,
+} from "./collection-policy.ts";
 import { RuntimeSecretCipher } from "./crypto.ts";
 import { ensureRuntimeMasterKeyGuard } from "./master-key-guard.ts";
 import {
@@ -23,18 +25,9 @@ import {
   type RuntimeSettingsStatus,
 } from "./model.ts";
 
-const COLLECTION_FIELDS = [
-  "provider_timeout_milliseconds",
-  "provider_scan_interval_milliseconds",
-  "provider_minimum_scan_interval_milliseconds",
-  "provider_active_scan_interval_milliseconds",
-  "provider_safety_lag_milliseconds",
-  "provider_maximum_success_age_milliseconds",
-] as const;
-
 const SETTINGS_AUDIT_FIELDS = [
   "admin_access",
-  ...COLLECTION_FIELDS,
+  ...collectionColumns,
   "checkout_key_rotation_days",
   "checkout_terminal_observation_seconds",
   "backup_interval_seconds",
@@ -44,7 +37,7 @@ const SETTINGS_AUDIT_FIELDS = [
   "dashboard_chart_type",
 ] as const;
 
-type PolicyRow = Record<"revision" | typeof COLLECTION_FIELDS[number], number | bigint>;
+type PolicyRow = Record<"revision" | typeof collectionColumns[number], number | bigint>;
 
 interface ConfigurationRow extends PolicyRow {
   readonly admin_access: string;
@@ -72,7 +65,7 @@ function singleton<Row>(columns: string) {
 }
 
 const readDisplay = singleton<DisplayRow>("system_name, checkout_not_found_detail, dashboard_chart_type");
-const readPolicy = singleton<PolicyRow>(`revision, ${COLLECTION_FIELDS.join(", ")}`);
+const readPolicy = singleton<PolicyRow>(`revision, ${collectionColumns.join(", ")}`);
 type AuditRow = Pick<ConfigurationRow, "revision" | typeof SETTINGS_AUDIT_FIELDS[number]>;
 const readAudit = singleton<AuditRow>(
   `revision, ${SETTINGS_AUDIT_FIELDS.join(", ")}`,
@@ -91,15 +84,9 @@ function settingsAuditView(row: AuditRow) {
 }
 
 function collectionPolicy(row: PolicyRow) {
-  return collectionPolicyInputSchema.parse({
-    revision: Number(row.revision),
-    timeout_milliseconds: Number(row.provider_timeout_milliseconds),
-    scan_interval_seconds: Number(row.provider_scan_interval_milliseconds) / 1000,
-    active_scan_interval_seconds: Number(row.provider_active_scan_interval_milliseconds) / 1000,
-    minimum_scan_interval_seconds: Number(row.provider_minimum_scan_interval_milliseconds) / 1000,
-    safety_lag_seconds: Number(row.provider_safety_lag_milliseconds) / 1000,
-    maximum_success_age_seconds: Number(row.provider_maximum_success_age_milliseconds) / 1000,
-  });
+  const policy: Partial<CollectionPolicyInput> = { revision: Number(row.revision) };
+  for (const [column, field, scale] of collectionDurations) policy[field] = Number(row[column]) / scale;
+  return collectionPolicyInputSchema.parse(policy);
 }
 
 export interface SettingsAuditContext {
@@ -222,18 +209,13 @@ export class RuntimeSettingsStore {
     now = Date.now(),
   ): InstanceRuntimeSettingsSnapshot {
     const parsed = collectionPolicyInputSchema.parse(input);
+    const values: SettingsUpdate["values"] = {};
+    for (const [column, field, scale] of collectionDurations) values[column] = parsed[field] * scale;
     return this.#saveRuntime(audit, {
       revision: parsed.revision,
       now,
       action: "settings.collection_policy_updated",
-      values: {
-        provider_timeout_milliseconds: parsed.timeout_milliseconds,
-        provider_scan_interval_milliseconds: parsed.scan_interval_seconds * 1000,
-        provider_active_scan_interval_milliseconds: parsed.active_scan_interval_seconds * 1000,
-        provider_minimum_scan_interval_milliseconds: parsed.minimum_scan_interval_seconds * 1000,
-        provider_safety_lag_milliseconds: parsed.safety_lag_seconds * 1000,
-        provider_maximum_success_age_milliseconds: parsed.maximum_success_age_seconds * 1000,
-      },
+      values,
       paymentRevisionChanged: true,
     });
   }

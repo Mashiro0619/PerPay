@@ -7,6 +7,7 @@ import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import { statementFor } from "../database/statement.ts";
 import { normalizeProviderIdentity } from "../ledger/model.ts";
+import { collectionColumns } from "../settings/collection-policy.ts";
 import { RuntimeSecretCipher, type AlipayCipherSecretName, type EncryptedSecret } from "../settings/crypto.ts";
 import {
   parseProviderApplicationPrivateKey, providerFromKeys, parsePlatformPublicKey, type ProviderTiming,
@@ -88,10 +89,7 @@ const pendingChanges = "SELECT * FROM alipay_application_key_changes WHERE state
 const allPending = statementFor(pendingChanges);
 const pendingChange = statementFor(pendingChanges + " AND account_id=?");
 const accountTiming = statementFor(`
-  SELECT provider_timeout_milliseconds, provider_scan_interval_milliseconds,
-         provider_active_scan_interval_milliseconds, provider_minimum_scan_interval_milliseconds,
-         provider_safety_lag_milliseconds, provider_maximum_success_age_milliseconds
-    FROM runtime_configuration WHERE singleton_key=1
+  SELECT ${collectionColumns.join(", ")} FROM runtime_configuration WHERE singleton_key=1
 `);
 
 interface UsageRow {
@@ -407,11 +405,16 @@ export class AlipayAccountStore {
   timing(): ProviderTiming {
     return this.#database.read(db=>this.#timing(db));
   }
-  #timing(db:DatabaseSync) {
-    const row = accountTiming(db).get()!;
-    return {timeoutMilliseconds:Number(row.provider_timeout_milliseconds),scanIntervalMilliseconds:Number(row.provider_scan_interval_milliseconds),
-      activeScanIntervalMilliseconds:Number(row.provider_active_scan_interval_milliseconds),minimumScanIntervalMilliseconds:Number(row.provider_minimum_scan_interval_milliseconds),
-      safetyLagMilliseconds:Number(row.provider_safety_lag_milliseconds),maximumSuccessAgeMilliseconds:Number(row.provider_maximum_success_age_milliseconds)};
+  #timing(db: DatabaseSync): ProviderTiming {
+    const row = accountTiming(db).get() as Record<typeof collectionColumns[number], Int>;
+    return {
+      timeoutMilliseconds: Number(row.provider_timeout_milliseconds),
+      scanIntervalMilliseconds: Number(row.provider_scan_interval_milliseconds),
+      activeScanIntervalMilliseconds: Number(row.provider_active_scan_interval_milliseconds),
+      minimumScanIntervalMilliseconds: Number(row.provider_minimum_scan_interval_milliseconds),
+      safetyLagMilliseconds: Number(row.provider_safety_lag_milliseconds),
+      maximumSuccessAgeMilliseconds: Number(row.provider_maximum_success_age_milliseconds),
+    };
   }
   #row(db:DatabaseSync,id:string):AccountRow {
     alipayAccountIdSchema.parse(id);

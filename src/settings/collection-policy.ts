@@ -29,3 +29,15 @@ export const collectionPolicyInputSchema = z.object({
   ...collectionPolicyFields,
 }).strict().superRefine(validateCollectionPolicy);
 export type CollectionPolicyInput = z.infer<typeof collectionPolicyInputSchema>;
+
+// The database and scheduler use milliseconds. Preserve the audit field order here.
+export const collectionDurations = [
+  ["provider_timeout_milliseconds", "timeout_milliseconds", 1],
+  ["provider_scan_interval_milliseconds", "scan_interval_seconds", 1000],
+  ["provider_minimum_scan_interval_milliseconds", "minimum_scan_interval_seconds", 1000],
+  ["provider_active_scan_interval_milliseconds", "active_scan_interval_seconds", 1000],
+  ["provider_safety_lag_milliseconds", "safety_lag_seconds", 1000],
+  ["provider_maximum_success_age_milliseconds", "maximum_success_age_seconds", 1000],
+] as const satisfies readonly [string, keyof typeof collectionPolicyFields, 1 | 1000][];
+
+export const collectionColumns = collectionDurations.map(([column]) => column);
