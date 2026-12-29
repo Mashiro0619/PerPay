@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -13,7 +13,7 @@ import { AuthProvider } from "../src/context/auth";
 import { WorkspaceProvider } from "../src/context/workspace";
 import { SystemPage } from "../src/pages/system-page";
 import { renderInRouter } from "./admin-render";
-import { apiError, withIdleMaintenance } from "./fixtures";
+import { apiError, json, withIdleMaintenance } from "./fixtures";
 
 const restore: MaintenanceJob = {
   id: "restore-a",
@@ -106,4 +106,36 @@ it("retires an unsubmitted confirmation when another tab starts restoring", asyn
   await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   expect(await screen.findByText(restore.message)).toBeVisible();
   expect(requests.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
+});
+
+it("keeps every pending backup download disabled until that file settles", async () => {
+  const user = userEvent.setup();
+  const files = ["first.db", "second.db"].map((name) => ({
+    name, size_bytes: 1234, sha256: "a".repeat(64), schema_version: 55,
+    restore_status: "candidate", created_at: "2026-08-17T08:00:00Z", safety_backup: false,
+  }));
+  const downloads: ((response: Response) => void)[] = [];
+  queryClient.setQueryData(sessionKey, { username: "admin" });
+  vi.stubGlobal("fetch", withIdleMaintenance((request) => {
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/system/backups")) return json({ data: { items: files } });
+    if (path.endsWith("/download")) return new Promise<Response>(resolve => downloads.push(resolve));
+    return apiError("service_unavailable", "维护中", 503);
+  }));
+  renderInRouter(
+    <AuthProvider><WorkspaceProvider><SystemPage /></WorkspaceProvider></AuthProvider>,
+    { initialEntries: ["/system"] },
+  );
+  const table = await screen.findByRole("region", { name: "备份文件列表" });
+  const [first, second] = await within(table).findAllByRole("button", { name: "下载" });
+  await user.click(first!);
+  await user.click(second!);
+  await waitFor(() => expect(downloads).toHaveLength(2));
+  expect(first).toBeDisabled();
+  expect(second).toBeDisabled();
+  await act(async () => downloads[0]!(apiError("backup_changed", "文件已变化")));
+  await waitFor(() => expect(first).toBeEnabled());
+  expect(second).toBeDisabled();
+  await act(async () => downloads[1]!(apiError("backup_changed", "文件已变化")));
+  await waitFor(() => expect(second).toBeEnabled());
 });

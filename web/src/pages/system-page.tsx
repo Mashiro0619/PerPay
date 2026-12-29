@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getSystemHealthBadges } from "@/lib/system-health";
 import { Link, useNavigate } from "react-router";
@@ -160,14 +160,12 @@ export function SystemPage() {
   const { demoReadOnly, restoreHold, forceSignedOut } = useAuth();
   const { status, statusError, refetchStatus } = useWorkspace();
   const getOpKey = useOperationKey();
-  const { copy: copyChecksum } = useClipboardCopy("menu");
 
   const [trackedJobId, setTrackedJobId] = useState<string | null>(restoreHold);
   const [unknownJob, setUnknownJob] = useState<string | null>(null);
   const [trackedJob, setTrackedJob] = useState<MaintenanceJob | null>(null);
   const prevServerActiveRef = useRef<string | undefined>(undefined);
   const [jobBusy, setJobBusy] = useState(false);
-  const [downloadingBackup, setDownloadingBackup] = useState<string | null>(null);
   const [action, setAction] = useState<MaintenanceAction | null>(null);
 
   const [updateChannel, setUpdateChannel] = useState<"stable" | "prerelease">("stable");
@@ -349,24 +347,6 @@ export function SystemPage() {
   const restoreTarget = action?.kind === "RESTORE" ? action.file : null;
   const deleteBackupTarget = action?.kind === "DELETE_BACKUP" ? action.file : null;
 
-  const handleDownloadBackup = async (file: BackupFile) => {
-    if (!file.sha256) {
-      toast.add({ title: "备份缺少校验信息，无法下载", type: "warning" });
-      return;
-    }
-    setDownloadingBackup(file.name);
-    try {
-      const controller = new AbortController();
-      const blob = await downloadManagedBackupFile(file.name, file.sha256, controller.signal);
-      triggerBlobDownload(blob, file.name);
-      toast.add({ title: "备份下载已开始", type: "success" });
-    } catch (err) {
-      toastError("下载失败", err);
-    } finally {
-      setDownloadingBackup(null);
-    }
-  };
-
   const handleRefreshAll = async () => {
     setRefreshingStatus(true);
     try {
@@ -520,132 +500,7 @@ export function SystemPage() {
   const healthyCount = serviceRows.filter((s) => s.ok).length;
   const hasAttention = failedAccountsCount > 0 || openWorkItemsTotal > 0;
 
-  const renderDownloadButton = (file: BackupFile, variant: "ghost" | "outline") => (
-    <Button
-      type="button"
-      variant={variant}
-      size="xs"
-      disabled={!file.sha256 || downloadingBackup === file.name}
-      onClick={() => void handleDownloadBackup(file)}
-    >
-      {downloadingBackup === file.name ? (
-        <Spinner data-icon="inline-start" aria-hidden="true" />
-      ) : (
-        <DownloadIcon data-icon="inline-start" aria-hidden="true" />
-      )}
-      下载
-    </Button>
-  );
-
-  const backupCols = useMemo<ColumnDef<BackupFile>[]>(
-    () => [
-      {
-        id: "created_at",
-        header: "备份时间（北京时间）",
-        className: "w-[182px]",
-        cell: (f) => (
-          <span className="text-sm font-medium tabular-nums">{preciseDateTime(f.created_at)}</span>
-        ),
-      },
-      {
-        id: "name",
-        header: "备份文件",
-        cell: (f) => {
-          const unavailableReason = restoreUnavailable(f);
-          return (
-            <div className="flex w-0 min-w-full flex-col gap-1">
-              <span className="flex min-w-0 items-center gap-2">
-                {f.safety_backup && <Badge variant="secondary" className="h-5 shrink-0 text-xs">安全快照</Badge>}
-                <CopyText subtle value={f.name} label="备份文件名" className="text-xs text-muted-foreground" />
-              </span>
-              {unavailableReason && (
-                <span className="text-xs whitespace-normal text-warning-foreground">{unavailableReason}</span>
-              )}
-            </div>
-          );
-        },
-      },
-      {
-        id: "size",
-        header: "大小",
-        align: "right",
-        className: "w-[96px]",
-        cell: (f) => (
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {formatBytes(f.size_bytes)}
-          </span>
-        ),
-      },
-      {
-        id: "actions",
-        header: "",
-        align: "right",
-        className: "w-[120px]",
-        cell: (f) => (
-          <div className="flex items-center justify-end gap-1">
-            {renderDownloadButton(f, "ghost")}
-            {Boolean(f.sha256) && (
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={`更多操作：${f.name}`}
-                    />
-                  }
-                >
-                  <MoreHorizontalIcon aria-hidden="true" />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-44">
-                  <DropdownMenuGroup>
-                    <DropdownMenuItem
-                      onClick={() => void copyChecksum("已复制 SHA-256 校验值", f.sha256)}
-                    >
-                      <CopyIcon aria-hidden="true" />
-                      复制 SHA-256
-                    </DropdownMenuItem>
-                    {showBackupActions && (
-                      <DropdownMenuItem
-                        disabled={maintenanceActionBusy || Boolean(restoreUnavailable(f))}
-                        onClick={() => setAction({ kind: "RESTORE", file: f })}
-                      >
-                        <RotateCcwIcon aria-hidden="true" />
-                        恢复此备份
-                      </DropdownMenuItem>
-                    )}
-                  </DropdownMenuGroup>
-                  {showBackupActions && (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuGroup>
-                        <DropdownMenuItem
-                          variant="destructive"
-                          disabled={maintenanceActionBusy}
-                          onClick={() => setAction({ kind: "DELETE_BACKUP", file: f })}
-                        >
-                          <Trash2Icon aria-hidden="true" />
-                          删除备份
-                        </DropdownMenuItem>
-                      </DropdownMenuGroup>
-                    </>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-          </div>
-        ),
-      },
-    ],
-    [downloadingBackup, showBackupActions, maintenanceActionBusy, copyChecksum],
-  );
-
   const backupItems = backupsQuery.data?.data.items ?? [];
-  const backupTotalBytes = useMemo(
-    () => backupItems.reduce((sum, f) => sum + (f.size_bytes ?? 0), 0),
-    [backupItems],
-  );
   const criticalBackupMessages = status
     ? [
         status.backup.recovery_required && "请检查数据库恢复结果。",
@@ -968,77 +823,12 @@ export function SystemPage() {
             <ErrorState error={backupsQuery.error} onRetry={() => void backupsQuery.refetch()} />
           )}
           {(!backupsQuery.error || backupItems.length > 0) && (
-            <DataTable
-              tableLabel="备份文件列表"
-              rows={backupItems}
-              columns={backupCols}
-              getRowId={(f) => f.name}
-              loading={backupsQuery.isPending && !restoreHold}
-              footerSummary={
-                backupItems.length > 0 ? (
-                  <span className="tabular-nums">共占用 {formatBytes(backupTotalBytes)}</span>
-                ) : undefined
-              }
-              emptyTitle={demoReadOnly ? "演示环境暂无备份" : "暂无备份文件"}
-              emptyDescription={showBackupActions ? "点击「立即备份」创建第一份备份。" :
-                restoreHold ? "恢复完成后可查看和创建备份。" : undefined}
-              renderMobileCard={(f) => {
-                const unavailableReason = restoreUnavailable(f);
-                return (
-                  <div className="flex flex-col gap-1.5 text-xs text-muted-foreground tabular-nums">
-                    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
-                      <span className="font-medium text-foreground" title="北京时间">{preciseDateTime(f.created_at)}</span>
-                      <span>{formatBytes(f.size_bytes)}</span>
-                    </div>
-                    <Disclosure
-                      label="文件信息"
-                      hint={f.safety_backup && <Badge variant="secondary" className="h-5 text-xs">安全快照</Badge>}
-                    >
-                      <div className="flex flex-col items-start gap-2">
-                        <span>文件名</span>
-                        <CopyText value={f.name} label="复制备份文件名" wrap />
-                        {f.sha256 && (
-                          <>
-                            <span>SHA-256</span>
-                            <CopyText value={f.sha256} label="复制 SHA-256" wrap />
-                          </>
-                        )}
-                      </div>
-                    </Disclosure>
-                    {unavailableReason && <span className="text-warning-foreground">{unavailableReason}</span>}
-                  </div>
-                );
-              }}
-              renderMobileActions={(f) => (
-                <div className="flex flex-wrap items-center gap-1.5 px-3 pb-3">
-                  {renderDownloadButton(f, "outline")}
-                  {showBackupActions && (
-                    <>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        disabled={Boolean(restoreUnavailable(f)) || maintenanceActionBusy}
-                        onClick={() => setAction({ kind: "RESTORE", file: f })}
-                      >
-                        <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
-                        恢复
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        className="ml-auto text-danger-foreground hover:bg-danger/50 hover:text-danger-foreground"
-                        disabled={!f.sha256 || maintenanceActionBusy}
-                        onClick={() => setAction({ kind: "DELETE_BACKUP", file: f })}
-                      >
-                        <Trash2Icon data-icon="inline-start" aria-hidden="true" />
-                        删除
-                      </Button>
-                    </>
-                  )}
-                </div>
-              )}
+            <BackupTable
+              files={backupItems}
+              loading={backupsQuery.isPending}
+              showActions={showBackupActions}
+              busy={maintenanceActionBusy}
+              onAction={setAction}
             />
           )}
         </SectionBlock>
@@ -1077,3 +867,234 @@ export function SystemPage() {
     </PageShell>
   );
 }
+
+const BackupTable = memo(function BackupTable({
+  files, loading, showActions, busy, onAction,
+}: {
+  files: readonly BackupFile[];
+  loading: boolean;
+  showActions: boolean;
+  busy: boolean;
+  onAction: (action: MaintenanceAction) => void;
+}) {
+  const { demoReadOnly, restoreHold } = useAuth();
+  const { copy: copyChecksum } = useClipboardCopy("menu");
+  const [downloads, setDownloads] = useState<string[]>([]);
+  const totalBytes = useMemo(
+    () => files.reduce((sum, file) => sum + (file.size_bytes ?? 0), 0),
+    [files],
+  );
+
+  const handleDownloadBackup = async (file: BackupFile) => {
+    if (!file.sha256) {
+      toast.add({ title: "备份缺少校验信息，无法下载", type: "warning" });
+      return;
+    }
+    setDownloads(pending => [...pending, file.name]);
+    try {
+      const blob = await downloadManagedBackupFile(file.name, file.sha256, new AbortController().signal);
+      triggerBlobDownload(blob, file.name);
+      toast.add({ title: "备份下载已开始", type: "success" });
+    } catch (err) {
+      toastError("下载失败", err);
+    } finally {
+      setDownloads(pending => pending.filter(name => name !== file.name));
+    }
+  };
+
+  function downloadButton(file: BackupFile, variant: "ghost" | "outline") {
+    const pending = downloads.includes(file.name);
+    const Icon = pending ? Spinner : DownloadIcon;
+    return (
+      <Button
+        type="button"
+        variant={variant}
+        size="xs"
+        disabled={!file.sha256 || pending}
+        onClick={() => void handleDownloadBackup(file)}
+      >
+        <Icon data-icon="inline-start" aria-hidden="true" />
+        下载
+      </Button>
+    );
+  }
+
+  const backupCols = useMemo<ColumnDef<BackupFile>[]>(
+    () => [
+      {
+        id: "created_at",
+        header: "备份时间（北京时间）",
+        className: "w-[182px]",
+        cell: (f) => (
+          <span className="text-sm font-medium tabular-nums">{preciseDateTime(f.created_at)}</span>
+        ),
+      },
+      {
+        id: "name",
+        header: "备份文件",
+        cell: (f) => {
+          const unavailableReason = restoreUnavailable(f);
+          return (
+            <div className="flex w-0 min-w-full flex-col gap-1">
+              <span className="flex min-w-0 items-center gap-2">
+                {f.safety_backup && <Badge variant="secondary" className="h-5 shrink-0 text-xs">安全快照</Badge>}
+                <CopyText subtle value={f.name} label="备份文件名" className="text-xs text-muted-foreground" />
+              </span>
+              {unavailableReason && (
+                <span className="text-xs whitespace-normal text-warning-foreground">{unavailableReason}</span>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        id: "size",
+        header: "大小",
+        align: "right",
+        className: "w-[96px]",
+        cell: (f) => (
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {formatBytes(f.size_bytes)}
+          </span>
+        ),
+      },
+      {
+        id: "actions",
+        header: "",
+        align: "right",
+        className: "w-[120px]",
+        cell: (f) => (
+          <div className="flex items-center justify-end gap-1">
+            {downloadButton(f, "ghost")}
+            {Boolean(f.sha256) && (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={`更多操作：${f.name}`}
+                    />
+                  }
+                >
+                  <MoreHorizontalIcon aria-hidden="true" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem
+                      onClick={() => void copyChecksum("已复制 SHA-256 校验值", f.sha256)}
+                    >
+                      <CopyIcon aria-hidden="true" />
+                      复制 SHA-256
+                    </DropdownMenuItem>
+                    {showActions && (
+                      <DropdownMenuItem
+                        disabled={busy || Boolean(restoreUnavailable(f))}
+                        onClick={() => onAction({ kind: "RESTORE", file: f })}
+                      >
+                        <RotateCcwIcon aria-hidden="true" />
+                        恢复此备份
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuGroup>
+                  {showActions && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuGroup>
+                        <DropdownMenuItem
+                          variant="destructive"
+                          disabled={busy}
+                          onClick={() => onAction({ kind: "DELETE_BACKUP", file: f })}
+                        >
+                          <Trash2Icon aria-hidden="true" />
+                          删除备份
+                        </DropdownMenuItem>
+                      </DropdownMenuGroup>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </div>
+        ),
+      },
+    ],
+    [downloads, onAction, showActions, busy, copyChecksum],
+  );
+
+  return (
+    <DataTable
+      tableLabel="备份文件列表"
+      rows={files}
+      columns={backupCols}
+      getRowId={(f) => f.name}
+      loading={loading && !restoreHold}
+      footerSummary={
+        files.length > 0 ? (
+          <span className="tabular-nums">共占用 {formatBytes(totalBytes)}</span>
+        ) : undefined
+      }
+      emptyTitle={demoReadOnly ? "演示环境暂无备份" : "暂无备份文件"}
+      emptyDescription={showActions ? "点击「立即备份」创建第一份备份。" :
+        restoreHold ? "恢复完成后可查看和创建备份。" : undefined}
+      renderMobileCard={(f) => {
+        const unavailableReason = restoreUnavailable(f);
+        return (
+          <div className="flex flex-col gap-1.5 text-xs text-muted-foreground tabular-nums">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+              <span className="font-medium text-foreground" title="北京时间">{preciseDateTime(f.created_at)}</span>
+              <span>{formatBytes(f.size_bytes)}</span>
+            </div>
+            <Disclosure
+              label="文件信息"
+              hint={f.safety_backup && <Badge variant="secondary" className="h-5 text-xs">安全快照</Badge>}
+            >
+              <div className="flex flex-col items-start gap-2">
+                <span>文件名</span>
+                <CopyText value={f.name} label="复制备份文件名" wrap />
+                {f.sha256 && (
+                  <>
+                    <span>SHA-256</span>
+                    <CopyText value={f.sha256} label="复制 SHA-256" wrap />
+                  </>
+                )}
+              </div>
+            </Disclosure>
+            {unavailableReason && <span className="text-warning-foreground">{unavailableReason}</span>}
+          </div>
+        );
+      }}
+      renderMobileActions={(f) => (
+        <div className="flex flex-wrap items-center gap-1.5 px-3 pb-3">
+          {downloadButton(f, "outline")}
+          {showActions && (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={Boolean(restoreUnavailable(f)) || busy}
+                onClick={() => onAction({ kind: "RESTORE", file: f })}
+              >
+                <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
+                恢复
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="ml-auto text-danger-foreground hover:bg-danger/50 hover:text-danger-foreground"
+                disabled={!f.sha256 || busy}
+                onClick={() => onAction({ kind: "DELETE_BACKUP", file: f })}
+              >
+                <Trash2Icon data-icon="inline-start" aria-hidden="true" />
+                删除
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+    />
+  );
+});
