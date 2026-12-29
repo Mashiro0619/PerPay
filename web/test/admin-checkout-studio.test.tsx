@@ -442,11 +442,47 @@ describe("CheckoutStudio 1:1 workbench", () => {
     }
   });
 
+  it("refreshes the catalog after a submitted asset write outlives its editor", async () => {
+    const user = userEvent.setup();
+    const versions = { own: { banner_version: "123456789abc", background_version: null, support_qr_version: null } };
+    vi.spyOn(api, "getAdminCheckoutAssetVersions").mockResolvedValue({
+      data: { data: versions }, response: Response.json({ data: versions }),
+    } as never);
+    const done = Promise.withResolvers<void>();
+    const remove = vi.spyOn(assets, "deleteCheckoutAsset").mockReturnValue(done.promise);
+    const refresh = vi.spyOn(queryClient, "invalidateQueries");
+    const { unmount } = render(<StudioHarness siteId="sample" />);
+    await user.click(screen.getByRole("tab", { name: "素材" }));
+    await user.click(await screen.findByRole("button", { name: "删除顶部横幅图" }));
+    await user.click(screen.getByRole("button", { name: "立即移除" }));
+    expect(remove).toHaveBeenCalledExactlyOnceWith("site", "sample", "banner", versions.own.banner_version);
+    unmount();
+    expect(refresh).not.toHaveBeenCalledWith({ queryKey: ["checkout-assets"] });
+    await act(async () => done.resolve());
+    expect(refresh).toHaveBeenCalledWith({ queryKey: ["checkout-assets"] });
+  });
+
+  it("closes a bitmap decoded after leaving the asset panel without starting a new encoding", async () => {
+    const controller = new AbortController();
+    const close = vi.fn();
+    vi.stubGlobal("createImageBitmap", async () => {
+      controller.abort();
+      return { width: 1200, height: 800, close };
+    });
+    try {
+      const file = new File(["test"], "photo.jpg", { type: "image/jpeg" });
+      await expect(assets.processCheckoutAssetFile(file, "banner", controller.signal)).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      expect(close).toHaveBeenCalledOnce();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("merges a late logo into the current edit and abandons conversions on site change", async () => {
     const user = userEvent.setup();
     const pending = Promise.withResolvers<string>();
     const abandoned = Promise.withResolvers<string>();
-    vi.spyOn(logo, "processCheckoutLogoFile")
+    const convert = vi.spyOn(logo, "processCheckoutLogoFile")
       .mockReturnValueOnce(pending.promise)
       .mockReturnValueOnce(abandoned.promise);
     const { rerender } = render(<StudioHarness siteId="a" />);
@@ -460,6 +496,7 @@ describe("CheckoutStudio 1:1 workbench", () => {
     await user.click(screen.getByRole("tab", { name: "内容" }));
     const input = screen.getByLabelText("收银台品牌名");
     fireEvent.change(input, { target: { value: "新名称" } });
+    expect(convert.mock.calls[0]?.[1]?.aborted).toBe(false);
     await act(async () => pending.resolve("iVBORw0KGgoAAAANSUhEUg=="));
     expect(input).toHaveValue("新名称");
     await user.click(screen.getByRole("button", { name: "撤销更改" }));
@@ -469,6 +506,7 @@ describe("CheckoutStudio 1:1 workbench", () => {
     await select();
     rerender(<StudioHarness siteId="b" />);
     expect(screen.getByLabelText("上传商户 Logo 图片文件")).toBeEnabled();
+    expect(convert.mock.calls[1]?.[1]?.aborted).toBe(true);
     await act(async () => abandoned.resolve("iVBORw0KGgoAAAANSUhEUg=="));
     expect(screen.getByText("默认图标")).toBeVisible();
     expect(screen.getByRole("button", { name: "撤销更改" })).toBeDisabled();

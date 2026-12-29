@@ -689,22 +689,22 @@ export function CheckoutStudio({
 
   useLayoutEffect(() => {
     if (!logoFile) return;
-    let active = true;
-    void processCheckoutLogoFile(logoFile).then(
+    const controller = new AbortController();
+    void processCheckoutLogoFile(logoFile, controller.signal).then(
       (base64) => {
-        if (active) applyLogo(base64);
+        if (!controller.signal.aborted) applyLogo(base64);
       },
       (err) => {
-        if (active) toast.add({
+        if (!controller.signal.aborted) toast.add({
           title: "Logo 处理失败",
           description: err instanceof Error ? err.message : undefined,
           type: "error",
         });
       },
     ).finally(() => {
-      if (active) edit({ logoFile: null });
+      if (!controller.signal.aborted) edit({ logoFile: null });
     });
-    return () => { active = false; };
+    return () => controller.abort();
   }, [edit, logoFile]);
 
   const colorFieldProps = (field: ColorFieldKey) => ({

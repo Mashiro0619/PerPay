@@ -65,6 +65,7 @@ export function CheckoutAssetUploader({
   const [state, render] = useState<UploadState>({ busy: false, change: null });
   // A second file or confirmation can arrive before React commits the first event.
   const active = useRef(state);
+  const conversion = useRef<AbortController | null>(null);
   const { change, busy } = state;
   const rule = CHECKOUT_ASSET_RULES[kind];
   const isInherited = !ownVersion && Boolean(previewUrl);
@@ -77,7 +78,10 @@ export function CheckoutAssetUploader({
     const staged = active.current.change;
     if (staged?.asset && staged.url) URL.revokeObjectURL(staged.url);
   }
-  useLayoutEffect(() => releasePreview, []);
+  useLayoutEffect(() => () => {
+    conversion.current?.abort();
+    releasePreview();
+  }, []);
 
   function update(patch: Partial<UploadState>) {
     if (!inputRef.current) return;
@@ -110,8 +114,10 @@ export function CheckoutAssetUploader({
   function handleFile(file?: File) {
     if (!file) return;
     return run("处理", async () => {
-      const asset = await processCheckoutAssetFile(file, kind);
-      if (!inputRef.current) return;
+      const controller = new AbortController();
+      conversion.current = controller;
+      const asset = await processCheckoutAssetFile(file, kind, controller.signal);
+      if (controller.signal.aborted || !inputRef.current) return;
       update({ change: null });
       if (!URL.createObjectURL) throw new Error("当前浏览器不支持图片预览。");
       const url = URL.createObjectURL(new Blob([asset.bytes], { type: asset.mimeType }));
