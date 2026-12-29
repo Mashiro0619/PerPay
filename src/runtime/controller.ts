@@ -130,8 +130,9 @@ export class RuntimeController {
   #snapshot: InstanceRuntimeSettingsSnapshot | null = null;
   #pausedReconciliationHealth: RevisionedReconciliationHealth | null = null;
   #started = false;
-  #stopped = false;
+  #shutdown: Promise<void> | null = null;
   #transitioning = false;
+  #pauseVersion = 0;
   #mutation: Promise<void> = Promise.resolve();
 
   constructor(options: RuntimeControllerOptions) {
@@ -143,7 +144,7 @@ export class RuntimeController {
 
   start(snapshot: InstanceRuntimeSettingsSnapshot): Promise<void> {
     if (this.#started) return Promise.reject(new Error("runtime controller is already started"));
-    if (this.#stopped) return Promise.reject(new Error("runtime controller is stopped"));
+    if (this.#shutdown) return Promise.reject(new Error("runtime controller is stopped"));
     this.#started = true;
     return this.apply(snapshot);
   }
@@ -154,12 +155,14 @@ export class RuntimeController {
   }
 
   apply(snapshot: InstanceRuntimeSettingsSnapshot): Promise<void> {
-    if (this.#stopped) return Promise.reject(new Error("runtime controller is stopped"));
-    return this.#enqueue(() => this.#applyMultiAccountSnapshot(snapshot));
+    if (this.#shutdown) return Promise.reject(new Error("runtime controller is stopped"));
+    const pauseVersion = this.#pauseVersion;
+    return this.#enqueue(() => this.#applySnapshot(snapshot, pauseVersion));
   }
 
   beginPaymentTransition(): Promise<void> {
-    if (this.#stopped) return Promise.reject(new Error("runtime controller is stopped"));
+    if (this.#shutdown) return Promise.reject(new Error("runtime controller is stopped"));
+    this.#pauseVersion++;
     this.#transitioning = true;
     this.#invalidateScans();
     return this.#enqueue(() => this.#pause());
@@ -183,8 +186,8 @@ export class RuntimeController {
     return this.#enqueue(async () => {
       this.#accountTransitions.delete(accountId);
       this.#pausedAccountHealth.delete(accountId);
-      if (!this.#snapshot || this.#transitioning || this.#stopped) return;
-      await this.#applyMultiAccountSnapshot(this.#snapshot, true);
+      if (!this.#snapshot || this.#transitioning || this.#shutdown) return;
+      await this.#applySnapshot(this.#snapshot, this.#pauseVersion, true);
     });
   }
 
@@ -214,13 +217,14 @@ export class RuntimeController {
     const worker = this.#accountWorkers.get(accountId);
     const health = worker?.scheduler.health();
     const lastSuccessAt = health?.lastSuccessAt ?? null;
+    const changing = this.#accountTransitions.has(accountId);
     const ready = Boolean(account?.enabled && account.configured && health &&
-      !this.#accountTransitions.has(accountId) && !this.#transitioning && !this.#stopped && health.state !== "stopped" &&
+      !changing && !this.#transitioning && !this.#shutdown && health.state !== "stopped" &&
       // Compensation progress preserves the last completed normal coverage.
       // The scheduler retains normal catch-up and actual errors separately.
       (health.lastErrorCode === null || health.lastErrorCode === "compensation_continuation") &&
       isFresh(lastSuccessAt, this.#clock(), account.provider!.maximumSuccessAgeMilliseconds));
-    return { state: this.#accountTransitions.has(accountId) ? "transitioning" : health?.state ?? "unconfigured",
+    return { state: changing ? "transitioning" : health?.state ?? "unconfigured",
       lastSuccessAt, lastErrorCode: health?.lastErrorCode ?? null, collectionReady: ready };
   }
 
@@ -231,15 +235,12 @@ export class RuntimeController {
     else this.#ledgerManualScanner.invalidate();
   }
 
-  async stop(): Promise<void> {
-    if (this.#stopped) {
-      await this.#mutation.catch(() => undefined);
-      return;
+  stop(): Promise<void> {
+    if (!this.#shutdown) {
+      this.#shutdown = this.#enqueue(() => this.#stopSchedulers());
+      this.#invalidateScans();
     }
-    this.#stopped = true;
-    this.#invalidateScans();
-    await this.#mutation.catch(() => undefined);
-    await this.#stopSchedulers();
+    return this.#shutdown;
   }
 
   status(includeAccounts = false): PaymentRuntimeStatus {
@@ -290,8 +291,8 @@ export class RuntimeController {
     const worker = this.#accountWorker(accountId);
     const health = worker?.scheduler.health();
     let reason: LedgerManualScanUnavailableReason | null = null;
-    if (this.#stopped || !this.#started) reason = "stopped";
-    else if (this.#transitioning) reason = "transitioning";
+    if (this.#shutdown || !this.#started) reason = "stopped";
+    else if (this.#transitioning || (worker && this.#accountTransitions.has(worker.account.id))) reason = "transitioning";
     else if (!health || !this.#snapshot) reason = "not_configured";
     else if (health.state === "stopped") reason = "stopped";
     else if (health.lastErrorCode === "scan_schedule_unavailable") reason = "storage_unavailable";
@@ -301,8 +302,13 @@ export class RuntimeController {
   requestLedgerScan(accountId?: string): LedgerManualScanRequest {
     const worker = this.#accountWorker(accountId);
     if (!worker || !this.ledgerManualScan(accountId).available) throw new Error("ledger scan unavailable");
-    return worker.manualScanner.request(worker.scheduler,
-      () => !this.#stopped && !this.#transitioning && this.#accountWorkers.get(worker.account.id) === worker);
+    return worker.manualScanner.request(worker.scheduler, () => this.#isCurrentWorker(worker));
+  }
+
+  #isCurrentWorker(worker: AccountWorker) {
+    const id = worker.account.id;
+    return !this.#shutdown && !this.#transitioning && !this.#accountTransitions.has(id) &&
+      this.#accountWorkers.get(id) === worker;
   }
 
   #accountWorker(accountId?: string): AccountWorker | null {
@@ -328,12 +334,14 @@ export class RuntimeController {
 
   requestCheckoutVerification(orderId: string) {
     const order = this.#services.orders.adminGet(orderId);
-    const worker = this.#accountWorkers.get(order.alipayAccountId) ?? null;
-    const scheduler = worker?.scheduler, reconciliation = this.#reconciliationWorker?.scheduler;
-    if (!worker || !scheduler || !reconciliation || this.#stopped || this.#transitioning) throw new Error("payment runtime unavailable");
+    const worker = this.#accountWorkers.get(order.alipayAccountId);
+    const reconciliation = this.#reconciliationWorker?.scheduler;
+    if (!worker || !reconciliation || !this.#isCurrentWorker(worker)) throw new Error("payment runtime unavailable");
     if (order.checkout.status !== "OPEN" || order.payment.status !== "UNPAID") return this.#checkoutVerifier.get(orderId);
-    return this.#checkoutVerifier.request(orderId, scheduler, async () => { await reconciliation.verifyOrder(orderId); this.#services.orders.adminGet(orderId); },
-      () => !this.#stopped && !this.#transitioning && this.#accountWorkers.get(order.alipayAccountId) === worker && this.#reconciliationWorker?.scheduler === reconciliation);
+    return this.#checkoutVerifier.request(orderId, worker.scheduler, async () => {
+      await reconciliation.verifyOrder(orderId);
+      this.#services.orders.adminGet(orderId);
+    }, () => this.#isCurrentWorker(worker) && this.#reconciliationWorker?.scheduler === reconciliation);
   }
 
   async triggerOrder(orderId: string): Promise<void> {
@@ -350,7 +358,7 @@ export class RuntimeController {
   }
 
   #activeWebhook(): WebhookWorker {
-    if (this.#stopped || this.#transitioning || !this.#webhook) {
+    if (this.#shutdown || this.#transitioning || !this.#webhook) {
       throw new WebhookStoreError("webhook_unavailable", "通知投递服务未运行");
     }
     return this.#webhook;
@@ -444,7 +452,7 @@ export class RuntimeController {
     const worker = this.#webhook;
     if (!worker) return;
     for (const [deliveryId, request] of worker.queue) {
-      if (this.#stopped || this.#transitioning) return;
+      if (this.#shutdown || this.#transitioning) return;
       if (!worker.service.canDispatch(request.siteId)) continue;
       worker.queue.delete(deliveryId);
       try {
@@ -529,12 +537,12 @@ export class RuntimeController {
       activeProviderAccountKey: account.providerAccountKey, paymentRevision: account.revision }, account.providerAccountKey, account.id);
   }
 
-  async #applyMultiAccountSnapshot(snapshot: InstanceRuntimeSettingsSnapshot, forceInitializeOrders = false): Promise<void> {
+  async #applySnapshot(snapshot: InstanceRuntimeSettingsSnapshot, pauseVersion: number, forceInitializeOrders = false) {
     const previous = this.#snapshot;
     const paymentChanged = previous?.paymentRevision !== snapshot.paymentRevision;
     const workersToStop = new Map(this.#accountWorkers);
     const accountsToStart: AlipayAccountSnapshot[] = [];
-    const canStart = (id: string) => !this.#accountTransitions.has(id) && !this.#stopped;
+    const canStart = (id: string) => !this.#accountTransitions.has(id) && !this.#shutdown;
     for (const account of this.#services.accounts()) {
       // Paused accounts still scan for payments on orders issued before the pause.
       if (account.environment !== "PRODUCTION" || !isProductionProvider(account.provider) || !account.providerAccountKey) continue;
@@ -550,7 +558,7 @@ export class RuntimeController {
         await worker.scheduler.stop();
         this.#accountWorkers.delete(id);
       }
-      if (!this.#reconciliationWorker && this.#started && !this.#stopped) {
+      if (!this.#reconciliationWorker && this.#started && !this.#shutdown) {
         const scheduler = this.#createReconciliationScheduler(snapshot.paymentRevision);
         this.#reconciliationWorker = { scheduler, paymentRevision: snapshot.paymentRevision };
         void scheduler.start().catch(error => this.#logError("reconciliation_scheduler_startup_failed", error));
@@ -571,8 +579,11 @@ export class RuntimeController {
       for (const id of this.#pausedAccountHealth.keys()) {
         if (this.#accountWorkers.has(id)) this.#pausedAccountHealth.delete(id);
       }
-      this.#transitioning = false;
-      this.#drainManualWebhookRetryQueue();
+      // A later pause closes admission immediately, before its queued stop runs.
+      if (this.#pauseVersion === pauseVersion) {
+        this.#transitioning = false;
+        this.#drainManualWebhookRetryQueue();
+      }
     } catch (error) {
       this.#transitioning = true;
       for (const worker of workersToStop.values()) {
@@ -766,7 +777,7 @@ export class RuntimeController {
   }
 
   async #installWebhookScheduler(): Promise<void> {
-    if (!this.#started || this.#stopped) return;
+    if (!this.#started || this.#shutdown) return;
     const service = new SiteWebhookProcessor({
       onAvailable: () => this.#drainManualWebhookRetryQueue(),
       sites: this.#services.sites,

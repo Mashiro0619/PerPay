@@ -245,6 +245,14 @@ describe("runtime settings controller", () => {
 
     await runtime.apply(unconfiguredSettings);
     assert.equal(runtime.status().transitioning, false);
+
+    const applying = runtime.apply(unconfiguredSettings);
+    const pausing = runtime.beginPaymentTransition();
+    await Promise.all([applying, pausing]);
+    assert.equal(runtime.status().transitioning, true, "an older apply cannot release the new pause");
+    assert.equal(runtime.reconciliationHealth().enabled, false);
+    await runtime.apply(unconfiguredSettings);
+    assert.equal(runtime.status().transitioning, false);
     await runtime.stop();
   });
 
@@ -377,7 +385,11 @@ it("gates manual scans on the active runtime and invalidates requests on transit
     return { ...originalHealth.call(this), lastErrorCode: storageFailed ? "scan_schedule_unavailable" : null };
   });
   const runtime = new RuntimeController({
-    database: {} as never, orders: { initialize() {} } as never,
+    database: {} as never,
+    orders: {
+      initialize() {},
+      adminGet: () => ({ alipayAccountId: "default", checkout: { status: "OPEN" }, payment: { status: "UNPAID" } }),
+    } as never,
     sites: {} as never, accounts: () => activeAccounts,
     ledger: {
       activeProviderIdentity: () => ({ providerAccountKey: "primary", activatedAt: 1 }),
@@ -399,6 +411,14 @@ it("gates manual scans on the active runtime and invalidates requests on transit
     assert.equal(runtime.ledgerManualScan().unavailable_reason, "storage_unavailable");
     assert.throws(() => runtime.requestLedgerScan()); assert.equal(calls, 0);
     storageFailed = false;
+    const changing = runtime.beginAccountTransition("default");
+    assert.equal(runtime.ledgerManualScan().unavailable_reason, "transitioning");
+    assert.throws(() => runtime.requestLedgerScan("default"));
+    assert.throws(() => runtime.requestCheckoutVerification("pending"), /runtime unavailable/);
+    assert.equal(runtime.checkoutVerification("pending"), undefined);
+    await changing;
+    await runtime.applyAccounts("default");
+    assert.equal(calls, 0);
     const accepted = runtime.requestLedgerScan();
     assert.equal(runtime.requestLedgerScan().id, accepted.id); assert.equal(calls, 1);
     const transition = runtime.beginPaymentTransition();
@@ -475,8 +495,13 @@ it("rejects concurrent retries of the same delivery and aborts in-flight retries
     const stopping = runtime.stop();
     await new Promise(resolve => setImmediate(resolve));
     assert.ok(signals.slice(1).every(signal => signal?.aborted === true));
+    let closed = false;
+    const waiting = runtime.stop().then(() => { closed = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(closed, false, "concurrent stop must also wait for pending retries");
     while (pendingResolvers.length > 0) pendingResolvers.shift()!();
-    await stopping;
+    await Promise.all([stopping, waiting]);
+    assert.equal(closed, true);
   } finally {
     await new Promise(resolve => setImmediate(resolve));
     while (pendingResolvers.length > 0) pendingResolvers.shift()!();
