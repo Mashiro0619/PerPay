@@ -277,130 +277,51 @@ export class OrderStore {
     this.#clock = orderClockForDatabase(database, physicalClock);
   }
 
+  // Normal callers supply the source, so only the store derives its fingerprints.
+  syncCollectionCode(codePayload: string, providerAccountKey: string, accountId?: string): SyncCollectionProfileResult {
+    return this.#syncProfile({
+      codePayload,
+      providerAccountKey,
+      ...fingerprintCollectionCodeProfile(codePayload, providerAccountKey),
+      ...(accountId === undefined ? {} : { alipayAccountId: accountId, activate: false }),
+    });
+  }
+
   syncCollectionProfile(input: SyncCollectionProfileInput): SyncCollectionProfileResult {
-    const providerAccountKey = input.providerAccountKey ?? "primary";
-    const expected = fingerprintCollectionCodeProfile(input.codePayload, providerAccountKey);
-    if (
-      input.payloadFingerprint !== expected.payloadFingerprint ||
-      input.profileFingerprint !== expected.profileFingerprint
-    ) {
+    const expected = fingerprintCollectionCodeProfile(input.codePayload, input.providerAccountKey ?? "primary");
+    if (input.payloadFingerprint !== expected.payloadFingerprint || input.profileFingerprint !== expected.profileFingerprint) {
       throw new Error("collection profile input fingerprints are invalid");
     }
-    const assertOwner = (profile: CollectionProfile) => {
-      if (profile.providerAccountKey !== providerAccountKey) {
+    return this.#syncProfile(input);
+  }
+
+  #syncProfile(input: SyncCollectionProfileInput): SyncCollectionProfileResult {
+    const provider = input.providerAccountKey ?? "primary";
+    const resolve = (db: DatabaseSync, now: number, writable: boolean): SyncCollectionProfileResult | null => {
+      const active = readActiveProfile(db);
+      const current = active?.profileFingerprint === input.profileFingerprint;
+      const activate = !current && input.activate !== false;
+      if (activate && !writable) return null;
+
+      const existing = current ? active : profileByFingerprint(db, input.profileFingerprint);
+      if (!existing && !writable) return null;
+      const profile = existing ?? insertCollectionProfile(db, input, provider, now);
+      if (profile.providerAccountKey !== provider) {
         throw new Error("collection profile belongs to another provider account generation");
       }
       if (input.alipayAccountId !== undefined && profile.alipayAccountId !== input.alipayAccountId) {
         throw new Error("collection profile belongs to another Alipay account");
       }
+
+      const activatedAt = activate ? Math.max(now, active?.createdAt ?? 0) : now;
+      const previousProfileId = current || activate ? active?.profileId ?? null : null;
+      if (activate) activateProfile(db, profile.profileId, previousProfileId, activatedAt);
+      return { profile, changed: activate || !existing, created: !existing, previousProfileId, activatedAt };
     };
-    const unchanged = (profile: CollectionProfile, now: number, previousProfileId: string | null) => {
-      assertOwner(profile);
-      return { profile, changed: false, created: false, previousProfileId, activatedAt: now };
-    };
 
-    const existingReadOnly = this.#database.read((connection) => {
-      const now = this.#peekLogicalNow(connection);
-      const active = readActiveProfile(connection);
-      if (active?.profileFingerprint === input.profileFingerprint) {
-        return unchanged(active, now, active.profileId);
-      }
-      if (input.activate !== false) return null;
-      const profile = profileByFingerprint(connection, input.profileFingerprint);
-      return profile ? unchanged(profile, now, null) : null;
-    });
-    if (existingReadOnly) return existingReadOnly;
-
-    return this.#database.write((connection) => {
-      const now = this.#logicalNow(connection);
-      const active = readActiveProfile(connection);
-      if (active?.profileFingerprint === input.profileFingerprint) {
-        return unchanged(active, now, active.profileId);
-      }
-
-      let profile = profileByFingerprint(connection, input.profileFingerprint);
-      let created = false;
-      if (!profile) {
-        const versionRow = connection
-          .prepare("SELECT COALESCE(MAX(version), 0) + 1 AS version FROM collection_profiles")
-          .get() as { version: bigint | number };
-        const version = toSafeInteger(versionRow.version, "collection profile version");
-        const profileId = randomUUID();
-        const inserted = connection
-          .prepare(
-            `INSERT INTO collection_profiles(
-               profile_id, alipay_account_id, version, provider_account_key, code_payload,
-               payload_fingerprint, profile_fingerprint, evidence_policy, created_at
-             ) VALUES (?, ?, ?, 'primary', ?, ?, ?, 'UNIQUE_AMOUNT_AUTO', ?)`,
-          )
-          .run(
-            profileId,
-            input.alipayAccountId ?? "default",
-            version,
-            input.codePayload,
-            input.payloadFingerprint,
-            input.profileFingerprint,
-            now,
-          );
-        assertChangedOnce(inserted.changes, "collection profile insert");
-        linkCollectionProfileProvider(connection, profileId, providerAccountKey, now);
-        profile = profileById(connection, profileId);
-        if (!profile) throw new Error("inserted collection profile cannot be read");
-        created = true;
-      }
-      assertOwner(profile);
-      if (input.activate === false) {
-        return { profile, changed: created, created, previousProfileId: null, activatedAt: now };
-      }
-
-      const activationTime = Math.max(now, active?.createdAt ?? 0);
-      if (active) {
-        const updated = connection
-          .prepare(
-            `UPDATE active_collection_profile
-                SET profile_id = ?, activated_at = ?
-              WHERE singleton_key = 1`,
-          )
-          .run(profile.profileId, activationTime);
-        assertChangedOnce(updated.changes, "collection profile activation");
-      } else {
-        const inserted = connection
-          .prepare(
-            `INSERT INTO active_collection_profile(singleton_key, profile_id, activated_at)
-             VALUES (1, ?, ?)`,
-          )
-          .run(profile.profileId, activationTime);
-        assertChangedOnce(inserted.changes, "initial collection profile activation");
-      }
-
-      const activationSequenceRow = connection
-        .prepare(
-          "SELECT COALESCE(MAX(sequence), 0) + 1 AS sequence FROM collection_profile_activations",
-        )
-        .get() as { sequence: bigint | number };
-      const activationInsert = connection
-        .prepare(
-          `INSERT INTO collection_profile_activations(
-             activation_id, sequence, profile_id, previous_profile_id, activated_at, reason
-           ) VALUES (?, ?, ?, ?, ?, 'CONFIG_SYNC')`,
-        )
-        .run(
-          randomUUID(),
-          toSafeInteger(activationSequenceRow.sequence, "profile activation sequence"),
-          profile.profileId,
-          active?.profileId ?? null,
-          activationTime,
-        );
-      assertChangedOnce(activationInsert.changes, "collection profile activation history insert");
-
-      return {
-        profile,
-        changed: true,
-        created,
-        previousProfileId: active?.profileId ?? null,
-        activatedAt: activationTime,
-      };
-    });
+    // Another request can install or activate the profile before we get the lock.
+    return this.#database.read(db => resolve(db, this.#peekLogicalNow(db), false))
+      ?? this.#database.write(db => resolve(db, this.#logicalNow(db), true)!);
   }
 
   createOrder(
@@ -1895,6 +1816,52 @@ function mapCollectionProfile(row: CollectionProfileRow): CollectionProfile {
     evidencePolicy: row.evidence_policy,
     createdAt: toSafeInteger(row.created_at, "collection profile creation time"),
   };
+}
+
+const nextProfileVersion = statementFor("SELECT COALESCE(MAX(version), 0) + 1 AS version FROM collection_profiles");
+const addProfile = statementFor(`
+  INSERT INTO collection_profiles(
+    profile_id, alipay_account_id, version, provider_account_key, code_payload,
+    payload_fingerprint, profile_fingerprint, evidence_policy, created_at
+  ) VALUES (?, ?, ?, 'primary', ?, ?, ?, 'UNIQUE_AMOUNT_AUTO', ?)
+`);
+
+function insertCollectionProfile(db: DatabaseSync, input: SyncCollectionProfileInput, provider: string, now: number) {
+  const row = nextProfileVersion(db).get() as { version: bigint | number };
+  const version = toSafeInteger(row.version, "collection profile version");
+  const id = randomUUID();
+  const inserted = addProfile(db).run(
+    id, input.alipayAccountId ?? "default", version, input.codePayload,
+    input.payloadFingerprint, input.profileFingerprint, now,
+  );
+  assertChangedOnce(inserted.changes, "collection profile insert");
+  linkCollectionProfileProvider(db, id, provider, now);
+  const profile = profileById(db, id);
+  if (!profile) throw new Error("inserted collection profile cannot be read");
+  return profile;
+}
+
+const setActiveProfile = statementFor(`
+  UPDATE active_collection_profile SET profile_id = ?, activated_at = ? WHERE singleton_key = 1
+`);
+const initialProfile = statementFor(`
+  INSERT INTO active_collection_profile(singleton_key, profile_id, activated_at) VALUES (1, ?, ?)
+`);
+const nextActivation = statementFor("SELECT COALESCE(MAX(sequence), 0) + 1 AS sequence FROM collection_profile_activations");
+const recordActivation = statementFor(`
+  INSERT INTO collection_profile_activations(
+    activation_id, sequence, profile_id, previous_profile_id, activated_at, reason
+  ) VALUES (?, ?, ?, ?, ?, 'CONFIG_SYNC')
+`);
+
+function activateProfile(db: DatabaseSync, id: string, previous: string | null, now: number) {
+  const statement = previous === null ? initialProfile : setActiveProfile;
+  const result = statement(db).run(id, now);
+  assertChangedOnce(result.changes, previous === null ? "initial collection profile activation" : "collection profile activation");
+  const row = nextActivation(db).get() as { sequence: bigint | number };
+  const sequence = toSafeInteger(row.sequence, "profile activation sequence");
+  const history = recordActivation(db).run(randomUUID(), sequence, id, previous, now);
+  assertChangedOnce(history.changes, "collection profile activation history insert");
 }
 
 function linkCollectionProfileProvider(

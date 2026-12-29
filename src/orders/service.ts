@@ -21,7 +21,6 @@ import {
   type SyncCollectionProfileResult,
 } from "../database/order-store.ts";
 import { digestCheckoutToken, isCanonicalCheckoutToken } from "./checkout-token.ts";
-import { fingerprintCollectionCodeProfile } from "./collection-profile.ts";
 import { prepareReturnUrl, ReturnUrlError, type ReturnUrlErrorCode } from "./return-url.ts";
 import {
   prepareWebhookTarget,
@@ -170,22 +169,12 @@ export class OrderService {
     { codePayload }: Pick<CollectionSettings, "codePayload">,
     providerAccountKey: string,
   ): SyncCollectionProfileResult {
-    return this.#runStoreOperation(() => this.#store.syncCollectionProfile({
-      codePayload,
-      providerAccountKey,
-      ...fingerprintCollectionCodeProfile(codePayload, providerAccountKey),
-    }));
+    return this.#runStoreOperation(() => this.#store.syncCollectionCode(codePayload, providerAccountKey));
   }
 
   syncAccountCollectionProfile({ id, codePayload, providerAccountKey }: AlipayAccountSnapshot): SyncCollectionProfileResult {
     if (!codePayload || !providerAccountKey) throw new OrderError("system_not_configured", "支付宝账号还未完成配置。");
-    return this.#runStoreOperation(() => this.#store.syncCollectionProfile({
-      alipayAccountId: id,
-      codePayload,
-      providerAccountKey,
-      ...fingerprintCollectionCodeProfile(codePayload, providerAccountKey),
-      activate: false,
-    }));
+    return this.#runStoreOperation(() => this.#store.syncCollectionCode(codePayload, providerAccountKey, id));
   }
 
   create(
