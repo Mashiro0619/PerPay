@@ -82,7 +82,9 @@ export function useStudioSession(owner: string, value: StudioInput, onChange: (n
     setSession(next);
   }, []);
   const edit = useCallback((changes: Partial<LocalEdits>) => {
-    replace({ ...cursor.current, ...changes });
+    const current = cursor.current;
+    const keys = Object.keys(changes) as (keyof LocalEdits)[];
+    if (keys.some((key) => current[key] !== changes[key])) replace({ ...current, ...changes });
   }, [replace]);
 
   function stage(field: StudioDraftField, text: string) {
