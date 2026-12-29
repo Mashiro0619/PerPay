@@ -1,7 +1,6 @@
 import { encodeEvidence } from "../infrastructure/evidence.ts";
 import { HealthProbeCache } from "../infrastructure/health-probe-cache.ts";
 import { postedWebhookEventsV2, serializeWebhookBodyV2 } from "../orders/native.ts";
-import { webhookBodyFingerprint } from "../notifications/model.ts";
 import { inspectAdminAccess } from "../settings/admin-access.ts";
 import { withinCodePointLimit } from "../shared/text.ts";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -39,7 +38,6 @@ import { settledPaymentIdentitySql } from "../reconciliation/payment-identity.ts
 import { countSiteDomainViolations } from "../sites/integrity.ts";
 import { countEpayDomainViolations } from "../epay/integrity.ts";
 import { epayRequestFingerprint, EMPTY_WEBHOOK_BODY_FINGERPRINT } from "../notifications/epay.ts";
-import type { WebhookTargetFormat } from "../notifications/model.ts";
 import { countAlipayAccountDomainViolations } from "../alipay-accounts/integrity.ts";
 import {
   type LedgerConflictType,
@@ -68,6 +66,8 @@ import {
   syncDirectory,
 } from "./maintenance-lock.ts";
 import {
+  type PreparedWebhookTarget,
+  webhookBodyFingerprint,
   prepareWebhookTarget,
   webhookDeliveryRequestFingerprint,
 } from "../notifications/model.ts";
@@ -2328,6 +2328,13 @@ function migrationSchemaCatalog(connection: DatabaseSync): string {
   return JSON.stringify(rows);
 }
 
+// Stream fixed projections without allocating a named object per row.
+function inspectionRows<Row extends unknown[]>(connection: DatabaseSync, sql: string): Iterable<Row> {
+  const query = connection.prepare(sql);
+  query.setReturnArrays(true);
+  return query.iterate() as unknown as Iterable<Row>;
+}
+
 function countCryptographicDomainViolations(connection: DatabaseSync, mode: IntegrityMode): number {
   return inspectAuditContexts(connection) +
     countOrderCryptographicDomainViolations(connection, mode) +
@@ -2998,74 +3005,50 @@ function countWebhookCryptographicDomainViolations(connection: DatabaseSync): nu
         attempt.site_id !== attempt.api_client_id || attempt.target_format !== attempt.protocol.toUpperCase() ||
         attempt.purpose !== (attempt.protocol === "epay_v1" ? "v1_key" : "v2_platform")) violations += 1;
   }
-  for (const row of connection
-    .prepare(
-      `SELECT target_url, allowed_origin, target_format, url_fingerprint,
-              request_fingerprint, request_fingerprint_version
-         FROM webhook_targets`,
-    )
-    .iterate() as Iterable<{
-      target_url: string;
-      allowed_origin: string;
-      target_format: string;
-      url_fingerprint: string;
-      request_fingerprint: string;
-      request_fingerprint_version: bigint | number;
-    }>) {
+  // Read-only checks also run on v54 backups. The target commitment did not
+  // change with the wire format. Check each row against its own stored values.
+  type Format = PreparedWebhookTarget["format"] | "NATIVE_JSON_V1";
+  const targets = inspectionRows<[string, string, Format, string, string, number | bigint]>(connection, `
+    SELECT target_url, allowed_origin, target_format, url_fingerprint,
+           request_fingerprint, request_fingerprint_version
+      FROM webhook_targets`);
+  // Bound memory even for merchants that use a unique URL on every order.
+  const prepared = new Map<string, PreparedWebhookTarget>();
+  for (const [url, origin, storedFormat, urlHash, requestHash, version] of targets) {
+    const format = storedFormat === "NATIVE_JSON_V1" ? "NATIVE_JSON_V2" : storedFormat;
     try {
-      // Read-only integrity checks also run on v54 pre-migration backups.
-      const format = row.target_format === "NATIVE_JSON_V1" ? "NATIVE_JSON_V2" : row.target_format as WebhookTargetFormat;
-      const expected = prepareWebhookTarget(row.target_url, row.allowed_origin, format);
-      if (
-        format !== expected.format ||
-        row.url_fingerprint !== expected.urlFingerprint ||
-        row.request_fingerprint !== expected.requestFingerprint ||
-        Number(row.request_fingerprint_version) !== expected.requestFingerprintVersion
-      ) {
-        violations += 1;
+      let expected = prepared.get(url);
+      if (!expected || expected.allowedOrigin !== origin || expected.format !== format) {
+        expected = prepareWebhookTarget(url, origin, format);
+        if (prepared.size < 64 && !prepared.has(url)) prepared.set(url, expected);
+      }
+      if (format !== expected.format || urlHash !== expected.urlFingerprint ||
+          requestHash !== expected.requestFingerprint || Number(version) !== expected.requestFingerprintVersion) {
+        violations++;
       }
     } catch {
-      violations += 1;
+      violations++;
     }
   }
-  for (const row of connection
-    .prepare(
-      `SELECT outbox_event_id, target_id, generation, predecessor_delivery_id,
-              requested_by_type,
-              requested_by_actor_id, reason, request_fingerprint,
-              request_fingerprint_version
-         FROM webhook_deliveries`,
-    )
-    .iterate() as Iterable<{
-      outbox_event_id: string;
-      target_id: string;
-      generation: bigint | number;
-      predecessor_delivery_id: string | null;
-      requested_by_type: "SYSTEM" | "ADMIN";
-      requested_by_actor_id: string | null;
-      reason: string | null;
-      request_fingerprint: string;
-      request_fingerprint_version: bigint | number;
-    }>) {
-    const generation = Number(row.generation);
-    if (!Number.isSafeInteger(generation) || generation < 1) {
-      violations += 1;
-      continue;
-    }
-    const expected = webhookDeliveryRequestFingerprint({
-      eventId: row.outbox_event_id,
-      targetId: row.target_id,
-      generation,
-      predecessorDeliveryId: row.predecessor_delivery_id,
-      requestedByType: row.requested_by_type,
-      requestedByActorId: row.requested_by_actor_id,
-      reason: row.reason,
-    });
-    if (
-      row.request_fingerprint !== expected ||
-      Number(row.request_fingerprint_version) !== 1
-    ) {
-      violations += 1;
+
+  const deliveries = inspectionRows<[
+    string, string, bigint | number, string | null,
+    "SYSTEM" | "ADMIN", string | null, string | null, string, bigint | number,
+  ]>(connection, `
+    SELECT outbox_event_id, target_id, generation, predecessor_delivery_id,
+           requested_by_type, requested_by_actor_id, reason, request_fingerprint, request_fingerprint_version
+      FROM webhook_deliveries`);
+  for (const [
+    eventId, targetId, value, predecessorDeliveryId,
+    requestedByType, requestedByActorId, reason, hash, version,
+  ] of deliveries) {
+    const generation = Number(value);
+    if (!Number.isSafeInteger(generation) || generation < 1 ||
+        hash !== webhookDeliveryRequestFingerprint({
+          eventId, targetId, generation, predecessorDeliveryId, requestedByType, requestedByActorId, reason,
+        }) ||
+        Number(version) !== 1) {
+      violations++;
     }
   }
   return violations;
