@@ -531,22 +531,16 @@ export class OrderStore {
       const profiles = input.collectionProfileIds === undefined
         ? [readActiveProfile(connection)]
         : input.collectionProfileIds.map(id => profileById(connection, id));
-      if (profiles.length === 0 || profiles.some(profile => !profile)) {
+      if (!profiles.length || !profiles.every(profile => profile !== null)) {
         throw new Error("collection profile is not initialized");
       }
       const mode = input.amountOffsetMode ?? "INCREASE";
       const amounts = amountCandidates(input.request.amount_cents, mode, input.amountOffsetMaximumCents,
         input.allowZeroAmountOffset === true);
       if (!amounts.length) return { kind: "no_eligible_amount" };
-      let selected: { profile: CollectionProfile; allocation: Extract<AmountAllocationResult, { kind: "allocated" }> } | undefined;
-      let retryAfterSeconds = Number.POSITIVE_INFINITY;
-      for (const profile of profiles) {
-        const allocation = allocateAmountSlot(connection, profile!.alipayAccountId, amounts, now);
-        if (allocation.kind === "allocated") { selected = { profile: profile!, allocation }; break; }
-        retryAfterSeconds = Math.min(retryAfterSeconds, allocation.retryAfterSeconds);
-      }
-      if (!selected) return { kind: "amount_slots_exhausted", retryAfterSeconds };
-      const { profile, allocation } = selected;
+      const allocation = allocateAmountSlot(connection, profiles, amounts, now);
+      if (allocation.kind === "amount_slots_exhausted") return allocation;
+      const { profile } = allocation;
 
       const expiresAt = now + input.ttlMilliseconds;
       if (!Number.isSafeInteger(expiresAt) || expiresAt <= now ||
@@ -1039,17 +1033,6 @@ function assertOrderClockIsUsable(logicalNow: number, physicalNow: number): void
   }
 }
 
-type AmountAllocationResult =
-  | {
-      readonly kind: "allocated";
-      readonly payableAmountCents: number;
-      readonly generation: number;
-    }
-  | {
-      readonly kind: "exhausted";
-      readonly retryAfterSeconds: number;
-    };
-
 const openAmountSlot = statementFor(`
   SELECT order_id, expires_at, amount_reuse_cooldown_seconds
     FROM payment_orders
@@ -1064,87 +1047,116 @@ const latestAmountSlot = statementFor(`
    ORDER BY slot.generation DESC LIMIT 1
 `);
 
+// Only skip a prefix of live checkouts. Missing, due or unsafe rows must go
+// through the normal lookup, including expiry events and the slot re-read.
+const busyAmounts = statementFor(`
+  SELECT MIN(CASE WHEN o.order_id IS NULL THEN a.key END) AS gap,
+         MIN(o.expires_at + 1000 * o.amount_reuse_cooldown_seconds) AS available_at
+    FROM json_each(?) AS a
+    LEFT JOIN payment_orders AS o
+      ON o.alipay_account_id = ? AND o.payable_amount_cents = a.value
+     AND o.checkout_status = 'OPEN' AND o.expires_at > ?
+     AND o.amount_reuse_cooldown_seconds >= 0
+     AND o.expires_at + 1000 * o.amount_reuse_cooldown_seconds <= ${Number.MAX_SAFE_INTEGER}
+`);
+
 function allocateAmountSlot(
   connection: DatabaseSync,
-  alipayAccountId: string,
+  profiles: readonly CollectionProfile[],
   amounts: readonly number[],
   now: number,
-): AmountAllocationResult {
-  let earliestAvailableAt: number | undefined;
+): { kind: "allocated"; profile: CollectionProfile; payableAmountCents: number; generation: number }
+  | Extract<CreateStoredOrderResult, { kind: "amount_slots_exhausted" }> {
+  let earliest = Infinity;
   const findOpen = openAmountSlot(connection);
   const findLatest = latestAmountSlot(connection);
-  for (const payableAmountCents of amounts) {
-    const open = findOpen.get(alipayAccountId, payableAmountCents) as {
-      order_id: string;
-      expires_at: bigint | number;
-      amount_reuse_cooldown_seconds: bigint | number;
-    } | undefined;
-    if (open) {
-      const expiresAt = toSafeInteger(open.expires_at, "order expiry");
-      if (expiresAt <= now) {
+  for (const profile of profiles) {
+    const { alipayAccountId } = profile;
+    // Probe in growing blocks only while the leading amounts are all open.
+    let batch = 8;
+    for (let index = 0; index < amounts.length;) {
+      if (index === batch && index + 8 <= amounts.length) {
+        batch *= 2;
+        const rest = amounts.slice(index, batch);
+        const { gap, available_at } = busyAmounts(connection).get(JSON.stringify(rest), alipayAccountId, now)!;
+        // The minimum only matters if every amount is exhausted.
+        if (available_at !== null) earliest = Math.min(earliest, Number(available_at));
+        if (gap === null) {
+          index += rest.length;
+          continue;
+        }
+        index += Number(gap);
+      }
+      const payableAmountCents = amounts[index++]!;
+      const open = findOpen.get(alipayAccountId, payableAmountCents) as {
+        order_id: string;
+        expires_at: bigint | number;
+        amount_reuse_cooldown_seconds: bigint | number;
+      } | undefined;
+      if (open) {
+        const expiresAt = toSafeInteger(open.expires_at, "order expiry");
+        if (expiresAt > now) {
+          earliest = Math.min(earliest, amountReuseAvailableAt(expiresAt, open.amount_reuse_cooldown_seconds));
+          continue;
+        }
         expireOrder(connection, open.order_id, now);
-      } else {
-        earliestAvailableAt = minimumDefined(earliestAvailableAt, amountReuseAvailableAt(
-          expiresAt, toSafeInteger(open.amount_reuse_cooldown_seconds, "amount reuse cooldown"),
-        ));
+      }
+
+      batch = Infinity;
+      const latest = findLatest.get(alipayAccountId, payableAmountCents) as AmountSlot | undefined;
+      if (!latest) {
+        return { kind: "allocated", profile, payableAmountCents, generation: 1 };
+      }
+      const availableAt = releasedSlotAvailableAt(latest);
+      if (availableAt > now) {
+        earliest = Math.min(earliest, availableAt);
         continue;
       }
+      const generation = toSafeInteger(latest.generation, "amount slot generation") + 1;
+      if (!Number.isSafeInteger(generation)) {
+        throw new Error("amount slot generation is outside the safe integer range");
+      }
+      return { kind: "allocated", profile, payableAmountCents, generation };
     }
-
-    const latest = findLatest.get(alipayAccountId, payableAmountCents) as {
-      generation: bigint | number;
-      released_at: bigint | number | null;
-      checkout_status: CheckoutStatus;
-      closed_at: bigint | number | null;
-      expires_at: bigint | number;
-      amount_reuse_cooldown_seconds: bigint | number;
-    } | undefined;
-    if (!latest) {
-      return { kind: "allocated", payableAmountCents, generation: 1 };
-    }
-    if (latest.released_at === null) {
-      throw new Error("active amount slot is detached from its open order");
-    }
-    if (latest.checkout_status === "OPEN" || latest.closed_at === null) {
-      throw new Error("released amount slot has no terminal order");
-    }
-    // A delayed expiry sweep must not restart the cooldown at its later closed_at.
-    const endedAt = latest.checkout_status === "EXPIRED"
-      ? toSafeInteger(latest.expires_at, "order expiry")
-      : toSafeInteger(latest.closed_at, "order close time");
-    const availableAt = Math.max(
-      toSafeInteger(latest.released_at, "amount slot release time"),
-      amountReuseAvailableAt(endedAt, toSafeInteger(latest.amount_reuse_cooldown_seconds, "amount reuse cooldown")),
-    );
-    if (availableAt > now) {
-      earliestAvailableAt = minimumDefined(earliestAvailableAt, availableAt);
-      continue;
-    }
-    const generation = toSafeInteger(latest.generation, "amount slot generation") + 1;
-    if (!Number.isSafeInteger(generation)) {
-      throw new Error("amount slot generation is outside the safe integer range");
-    }
-    return { kind: "allocated", payableAmountCents, generation };
   }
-  if (earliestAvailableAt === undefined || earliestAvailableAt <= now) {
+  if (!Number.isFinite(earliest) || earliest <= now) {
     throw new Error("exhausted amount slots have no future release time");
   }
   return {
-    kind: "exhausted",
-    retryAfterSeconds: Math.max(1, Math.ceil((earliestAvailableAt - now) / 1_000)),
+    kind: "amount_slots_exhausted",
+    retryAfterSeconds: Math.max(1, Math.ceil((earliest - now) / 1_000)),
   };
 }
 
-function amountReuseAvailableAt(endedAt: number, cooldownSeconds: number): number {
-  const availableAt = endedAt + cooldownSeconds * 1_000;
-  if (!Number.isSafeInteger(availableAt)) {
-    throw new Error("amount reuse time is outside the safe integer range");
-  }
-  return availableAt;
+interface AmountSlot {
+  generation: bigint | number;
+  released_at: bigint | number | null;
+  checkout_status: CheckoutStatus;
+  closed_at: bigint | number | null;
+  expires_at: bigint | number;
+  amount_reuse_cooldown_seconds: bigint | number;
 }
 
-function minimumDefined(current: number | undefined, candidate: number): number {
-  return current === undefined ? candidate : Math.min(current, candidate);
+function releasedSlotAvailableAt(latest: AmountSlot): number {
+  if (latest.released_at === null) {
+    throw new Error("active amount slot is detached from its open order");
+  }
+  if (latest.checkout_status === "OPEN" || latest.closed_at === null) {
+    throw new Error("released amount slot has no terminal order");
+  }
+  // A delayed expiry sweep must not restart the cooldown at its later closed_at.
+  const endedAt = latest.checkout_status === "EXPIRED"
+    ? toSafeInteger(latest.expires_at, "order expiry")
+    : toSafeInteger(latest.closed_at, "order close time");
+  return Math.max(
+    toSafeInteger(latest.released_at, "amount slot release time"),
+    amountReuseAvailableAt(endedAt, latest.amount_reuse_cooldown_seconds),
+  );
+}
+
+function amountReuseAvailableAt(endedAt: number, cooldown: bigint | number): number {
+  const seconds = toSafeInteger(cooldown, "amount reuse cooldown");
+  return toSafeInteger(endedAt + seconds * 1_000, "amount reuse time");
 }
 
 const dueOrders = statementFor(`

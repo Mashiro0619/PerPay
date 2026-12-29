@@ -768,6 +768,29 @@ describe("OrderStore", () => {
     });
   });
 
+  it("takes the first bidirectional gap and reports the earliest reuse across occupied blocks", async () => {
+    await withStore(({ store, setNow }) => {
+      syncProfile(store, "https://qr.example.test/alternating");
+      const input = (id: string) => ({
+        ...createInput(requestFor(id, id, 1_000), 16),
+        allowZeroAmountOffset: true,
+        amountOffsetMode: "BIDIRECTIONAL" as const,
+      });
+      for (let i = 0; i < 33; i++) {
+        const { order } = createdAggregate(store.createOrder({
+          ...input("paired-" + i),
+          amountReuseCooldownSeconds: i === 23 ? 60 : 600,
+        }));
+        const offset = i % 2 ? (i + 1) / 2 : -i / 2;
+        assert.equal(order.payableAmountCents, 1_000 + offset);
+      }
+      const next = input("paired-next");
+      assert.deepEqual(store.createOrder(next), { kind: "amount_slots_exhausted", retryAfterSeconds: 360 });
+      setNow(TEST_START_MS + 360_000);
+      assert.equal(createdAggregate(store.createOrder(next)).order.payableAmountCents, 1_012);
+    });
+  });
+
   it("validates cooldown bounds without writing partial orders", async () => {
     await withStore(async ({ database, store }) => {
       syncProfile(store, "https://qr.example.test/cooldown-validation");
