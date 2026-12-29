@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 import { serve } from "@hono/node-server";
 import { createApp } from "../src/http/app.ts";
 import { AdminTokens } from "../src/identity/admin-tokens.ts";
+import { merchantTools } from "../src/mcp/merchant.ts";
 import { adminTools } from "../src/mcp/admin.ts";
 import { MAX_RPC_BYTES, MODERN_VERSION } from "../src/mcp/protocol.ts";
 import { createSitePaymentFixture } from "./site-payment-fixture.ts";
@@ -57,6 +58,32 @@ describe("PerPay MCP", () => {
     });
     const results = await Promise.all(requests.map(({ tool, controller }) => tool.call({}, controller.signal)));
     assert.deepEqual(results.map(result => result.data), [{ actor: "first" }, { actor: "second" }]);
+  });
+
+  it("stops reading discarded merchant responses even when the transport ignores cancellation", async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    let cancellations = 0;
+    const tools = merchantTools({
+      PERPAY_URL: "http://127.0.0.1", PERPAY_CLIENT_ID: "sample", PERPAY_SITE_ID: "sample",
+      PERPAY_API_KEY_ID: randomUUID(), PERPAY_API_SECRET: "pp_api_" + "A".repeat(43),
+    }, async () => {
+      calls++;
+      const body = new ReadableStream<Uint8Array>({
+        pull(stream) {
+          controller.abort();
+          stream.enqueue(Buffer.from('{"data":{"site_id":"sample"}}'));
+        },
+        cancel() { cancellations++; },
+      }, { highWaterMark: 0 });
+      return new Response(body, { headers: { "content-type": calls === 1 ? "text/plain" : "application/json" } });
+    });
+    const status = tools.find(tool => tool.name === "merchant_status")!;
+    await assert.rejects(status.call({}, controller.signal), /无效的服务端响应/);
+    await assert.rejects(status.call({}, controller.signal), { name: "AbortError" });
+    await assert.rejects(status.call({}, controller.signal), { name: "AbortError" });
+    assert.equal(calls, 2);
+    assert.equal(cancellations, 2);
   });
 
   it("exposes no instance data in integration documents and requires a valid administrative token on HTTP", async () => {

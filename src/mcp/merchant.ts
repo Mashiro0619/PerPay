@@ -17,11 +17,12 @@ export function instanceOrigin(input: string | undefined): string {
   return url.origin;
 }
 
-export async function responseJson(response: Response, limit = MAX_RPC_BYTES): Promise<unknown> {
+export async function responseJson(response: Response, signal: AbortSignal, limit = MAX_RPC_BYTES): Promise<unknown> {
   if (!response.body || !/^application\/json(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
+    void response.body?.cancel().catch(() => undefined);
     throw new Error("无效的服务端响应。");
   }
-  const bytes = await readLimitedBody(response.body, limit, { copyChunks: true });
+  const bytes = await readLimitedBody(response.body, limit, { signal, copyChunks: true });
   if (!bytes) throw new Error("服务端响应过大。");
   return parseStrictJson(bytes);
 }
@@ -61,10 +62,12 @@ export function merchantTools(env: NodeJS.ProcessEnv, send: typeof fetch = fetch
     };
   };
   const call = async (method: string, target: string, signal: AbortSignal, payload?: unknown) => {
+    signal.throwIfAborted();
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
     const body = payload === undefined ? "" : JSON.stringify(payload);
     const response = await send(url + target, { method, headers: sign(method, target, body),
-      ...(body && { body }), redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
-    const value = await responseJson(response) as { data?: { site_id?: string } | { site_id?: string }[] };
+      ...(body && { body }), redirect: "error", signal: deadline });
+    const value = await responseJson(response, deadline) as { data?: { site_id?: string } | { site_id?: string }[] };
     if (response.ok) {
       const items = Array.isArray(value.data) ? value.data : [value.data];
       if (items.some(item => item?.site_id !== site)) throw new Error("网站身份不匹配。");

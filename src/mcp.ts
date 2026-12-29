@@ -23,13 +23,14 @@ function adminProxy(env: NodeJS.ProcessEnv) {
       headers.set("mcp-method", message.method);
       if (message.method === "tools/call") headers.set("mcp-name", String(message.params.name));
     }
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
     const response = await fetch(endpoint, { method: "POST", headers, body: new Uint8Array(bytes),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]), redirect: "error" });
+      signal: deadline, redirect: "error" });
     if (response.status === 202 || message.id === undefined) {
       await response.body?.cancel();
       return null;
     }
-    const data = await responseJson(response, 4 * 1024 * 1024) as { jsonrpc?: string; id?: RpcId };
+    const data = await responseJson(response, deadline, 4 * 1024 * 1024) as { jsonrpc?: string; id?: RpcId };
     if (data.jsonrpc === "2.0" && data.id === message.id) return data;
     return { jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "管理接口返回 HTTP " + response.status } };
   };
