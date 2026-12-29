@@ -653,6 +653,37 @@ describe("CheckoutStudio 1:1 workbench", () => {
     expect(onReorder).toHaveBeenCalledExactlyOnceWith(["B", "C", "A"]);
   });
 
+  it("commits keyboard focus before the next input and releases active capture on unmount", async () => {
+    function Editor() {
+      const [ids, setIds] = useState(["A", "B", "C"]);
+      return (
+        <>
+          <StudioBlockComposer
+            title="区块排序"
+            items={ids.map(id => ({ id, label: id }))}
+            onReorder={setIds}
+          />
+          <input aria-label="其他输入" />
+        </>
+      );
+    }
+    const { unmount } = render(<Editor />);
+    const handle = screen.getByRole("button", { name: /调整「A」顺序/ });
+    handle.focus();
+    fireEvent.keyDown(handle, { key: "ArrowDown" });
+    expect(handle).toHaveFocus();
+    const other = screen.getByRole("textbox", { name: "其他输入" });
+    other.focus();
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    expect(other).toHaveFocus();
+
+    const release = vi.fn();
+    Object.assign(handle, { setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: release });
+    fireEvent.pointerDown(handle, { pointerId: 7, button: 0 });
+    unmount();
+    expect(release).toHaveBeenCalledExactlyOnceWith(7);
+  });
+
   it("supports keyboard reordering in StudioBlockComposer without losing focus at boundaries", () => {
     const onReorder = vi.fn();
     render(
