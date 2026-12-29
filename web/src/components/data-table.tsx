@@ -358,6 +358,11 @@ function TableRows<T>({
     )));
   }, [loading, rows, visibleColumns, today]);
 
+  const cards = useMemo(
+    () => !loading && renderMobileCard ? rows.map((row, i) => renderMobileCard(row, i)) : [],
+    [loading, renderMobileCard, rows, today],
+  );
+
   const selectableRowIds: string[] = [];
   function setSelected(ids: readonly string[], checked: boolean) {
     if (!onSelectionChange || !selectedIds) return;
@@ -630,7 +635,7 @@ function TableRows<T>({
               ))
             : items.map(({ row, index, id, selected, checkbox, click }) => {
                 const mobileActions = renderMobileActions?.(row, index);
-                const card = renderMobileCard(row, index);
+                const card = cards[index];
 
                 return (
                   <div
