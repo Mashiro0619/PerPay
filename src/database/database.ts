@@ -40,7 +40,10 @@ import { countEpayDomainViolations } from "../epay/integrity.ts";
 import { epayRequestFingerprint, EMPTY_WEBHOOK_BODY_FINGERPRINT } from "../notifications/epay.ts";
 import { countAlipayAccountDomainViolations } from "../alipay-accounts/integrity.ts";
 import {
+  type LedgerConflictOperationRequest,
   type LedgerConflictType,
+  type LedgerDirection,
+  type ParsedOccurredAt,
   conflictFingerprint,
   ledgerConflictOperationEvidence,
   ledgerConflictOperationKey,
@@ -2334,8 +2337,8 @@ function countCryptographicDomainViolations(connection: DatabaseSync, mode: Inte
     countWebhookCryptographicDomainViolations(connection);
 }
 
-function inspectionFingerprint<T extends string | null>(compute: (value: T) => string) {
-  const values = new Map<T, string>();
+function inspectionValue<T extends string | null, Result>(compute: (value: T) => Result) {
+  const values = new Map<T, Result>();
   return (value: T) => {
     const hit = values.get(value);
     if (hit !== undefined) return hit;
@@ -2351,9 +2354,9 @@ function countOrderCryptographicDomainViolations(connection: DatabaseSync, mode:
   let violations = 0;
   // The same note, merchant URL and event details recur across orders. Keep
   // computed values local to this inspection. Always check the stored value.
-  const noteFingerprint = inspectionFingerprint(fingerprintOrderNote);
-  const urlFingerprint = inspectionFingerprint(fingerprintOrderReturnUrl);
-  const eventFingerprint = inspectionFingerprint(orderEventDetailsFingerprint);
+  const noteFingerprint = inspectionValue(fingerprintOrderNote);
+  const urlFingerprint = inspectionValue(fingerprintOrderReturnUrl);
+  const eventFingerprint = inspectionValue(orderEventDetailsFingerprint);
   type Text = string | null;
   type Version = number | bigint | null;
   const orders = inspectionRows<[Text, Text, Text, Version, Text, Text, Version]>(connection, `
@@ -2486,190 +2489,122 @@ function countPageVariantViolations(connection: DatabaseSync): number {
 }
 
 function countEventConflictViolations(connection: DatabaseSync): number {
-  const events = connection.prepare(`
+  type Text = string | null;
+  const events = inspectionRows<[
+    LedgerConflictType, Text, Text, Text, Text, Text, string, Text, number | bigint | null, Text, unknown, Text, unknown,
+  ]>(connection, `
     SELECT conflict.conflict_type, conflict.raw_page_id, conflict.raw_event_id,
            conflict.external_event_id, conflict.existing_semantic_fingerprint,
            conflict.incoming_semantic_fingerprint, conflict.conflict_fingerprint,
            raw.payload_fingerprint, raw.ordinal,
-           json_type(conflict.details_json, '$.existing_occurred_at_precision_milliseconds') AS existing_type,
-           json_extract(conflict.details_json, '$.existing_occurred_at_precision_milliseconds') AS existing_precision,
-           json_type(conflict.details_json, '$.incoming_occurred_at_precision_milliseconds') AS incoming_type,
-           json_extract(conflict.details_json, '$.incoming_occurred_at_precision_milliseconds') AS incoming_precision
+           json_type(conflict.details_json, '$.existing_occurred_at_precision_milliseconds'),
+           json_extract(conflict.details_json, '$.existing_occurred_at_precision_milliseconds'),
+           json_type(conflict.details_json, '$.incoming_occurred_at_precision_milliseconds'),
+           json_extract(conflict.details_json, '$.incoming_occurred_at_precision_milliseconds')
       FROM ledger_conflicts AS conflict
       LEFT JOIN provider_raw_events AS raw ON raw.raw_event_id = conflict.raw_event_id
      WHERE conflict.conflict_type != 'RAW_PAGE_VARIANT'`);
   let violations = 0;
-  for (const row of events.iterate() as Iterable<{
-    conflict_type: LedgerConflictType;
-    raw_page_id: string | null;
-    raw_event_id: string | null;
-    external_event_id: string | null;
-    existing_semantic_fingerprint: string | null;
-    incoming_semantic_fingerprint: string | null;
-    conflict_fingerprint: string;
-    payload_fingerprint: string | null;
-    ordinal: bigint | number | null;
-    existing_type: string | null;
-    incoming_type: string | null;
-    existing_precision: unknown;
-    incoming_precision: unknown;
-  }>) {
-    if (row.conflict_type !== "DUPLICATE_EXTERNAL_ID") {
-      const ordinal = Number(row.ordinal);
-      if (row.raw_page_id === null || row.raw_event_id === null || row.payload_fingerprint === null ||
+  for (const [
+    type, pageId, eventId, externalId, previous, incoming, fingerprint, payload, index,
+    existingType, oldPrecision, incomingType, newPrecision,
+  ] of events) {
+    if (type !== "DUPLICATE_EXTERNAL_ID") {
+      const ordinal = Number(index);
+      if (pageId === null || eventId === null || payload === null ||
           !Number.isSafeInteger(ordinal) || ordinal < 0 ||
-          conflictFingerprint([row.conflict_type, row.payload_fingerprint, row.raw_page_id, ordinal]) !== row.conflict_fingerprint) {
+          conflictFingerprint([type, payload, pageId, ordinal]) !== fingerprint) {
         violations++;
       }
       continue;
     }
-    const previous = row.existing_semantic_fingerprint;
-    const incoming = row.incoming_semantic_fingerprint;
-    if (row.external_event_id === null || previous === null || incoming === null) {
+    if (externalId === null || previous === null || incoming === null) {
       violations++;
       continue;
     }
-    const parts: (string | number)[] = [row.conflict_type, row.external_event_id, previous, incoming];
-    if (row.existing_type !== null || row.incoming_type !== null) {
-      const existingPrecision = Number(row.existing_precision);
-      const incomingPrecision = Number(row.incoming_precision);
-      if (row.existing_type !== "integer" || row.incoming_type !== "integer" ||
+    const parts: (string | number)[] = [type, externalId, previous, incoming];
+    if (existingType !== null || incomingType !== null) {
+      const existingPrecision = Number(oldPrecision);
+      const incomingPrecision = Number(newPrecision);
+      if (existingType !== "integer" || incomingType !== "integer" ||
           !isTimestampPrecision(existingPrecision) || !isTimestampPrecision(incomingPrecision)) {
         violations++;
         continue;
       }
       parts.push(existingPrecision, incomingPrecision);
     }
-    if (conflictFingerprint(parts) !== row.conflict_fingerprint) violations++;
+    if (conflictFingerprint(parts) !== fingerprint) violations++;
   }
   return violations;
 }
 
 function countLedgerCryptographicDomainViolations(connection: DatabaseSync): number {
+  type Integer = number | bigint;
   let violations = 0;
   if (tableExists(connection, "provider_account_bindings")) {
-    for (const row of connection
-      .prepare(
-        `SELECT provider_account_key, provider_kind, provider_endpoint,
-                external_account_id, identity_fingerprint_version,
-                identity_fingerprint
-           FROM provider_account_bindings`,
-      )
-      .iterate() as Iterable<{
-        provider_account_key: string;
-        provider_kind: "alipay";
-        provider_endpoint: string;
-        external_account_id: string;
-        identity_fingerprint_version: bigint | number;
-        identity_fingerprint: string;
-      }>) {
+    const bindings = inspectionRows<[string, "alipay", string, string, Integer, string]>(connection, `
+      SELECT provider_account_key, provider_kind, provider_endpoint, external_account_id,
+             identity_fingerprint_version, identity_fingerprint
+        FROM provider_account_bindings`);
+    for (const [providerAccountKey, providerKind, endpoint, externalAccountId, version, fingerprint] of bindings) {
       try {
-        const expected = normalizeProviderIdentity({
-          providerAccountKey: row.provider_account_key,
-          providerKind: row.provider_kind,
-          endpoint: row.provider_endpoint,
-          externalAccountId: row.external_account_id,
-        });
-        if (
-          Number(row.identity_fingerprint_version) !== expected.identityFingerprintVersion ||
-          row.identity_fingerprint !== expected.identityFingerprint
-        ) {
-          violations += 1;
+        const expected = normalizeProviderIdentity({ providerAccountKey, providerKind, endpoint, externalAccountId });
+        if (Number(version) !== expected.identityFingerprintVersion || fingerprint !== expected.identityFingerprint) {
+          violations++;
         }
       } catch {
-        violations += 1;
+        violations++;
       }
     }
   }
   if (!hasTables(connection, [
     "provider_raw_pages", "provider_raw_events", "ledger_entries", "ledger_conflicts", "ingest_errors",
   ])) return violations;
-  for (const row of connection
-    .prepare(
-      `SELECT provider_account_key, window_start, window_end, page_no, page_size,
-              request_fingerprint
-         FROM provider_raw_pages`,
-    )
-    .iterate() as Iterable<{
-      provider_account_key: string;
-      window_start: string;
-      window_end: string;
-      page_no: bigint | number;
-      page_size: bigint | number;
-      request_fingerprint: string;
-    }>) {
-    const pageNo = Number(row.page_no);
-    const pageSize = Number(row.page_size);
+  const pages = inspectionRows<[string, string, string, Integer, Integer, string]>(connection, `
+    SELECT provider_account_key, window_start, window_end, page_no, page_size, request_fingerprint
+      FROM provider_raw_pages`);
+  for (const [account, start, end, page, size, fingerprint] of pages) {
+    const pageNo = Number(page);
+    const pageSize = Number(size);
     if (!Number.isSafeInteger(pageNo) || pageNo < 1 ||
-        !Number.isSafeInteger(pageSize) || pageSize < 1) {
-      violations += 1;
-    } else if (requestFingerprint(
-      row.provider_account_key,
-      row.window_start,
-      row.window_end,
-      pageNo,
-      pageSize,
-    ) !== row.request_fingerprint) {
-      violations += 1;
+        !Number.isSafeInteger(pageSize) || pageSize < 1 ||
+        requestFingerprint(account, start, end, pageNo, pageSize) !== fingerprint) {
+      violations++;
     }
   }
   violations += countPageVariantViolations(connection) + countEventConflictViolations(connection);
-  for (const row of connection.prepare(
-    `SELECT operation.conflict_operation_id, operation.operation_key,
-            operation.conflict_id, operation.request_fingerprint,
-            operation.request_json, operation.action, operation.actor_type,
-            operation.actor_id, operation.reason, operation.created_at,
-            conflict.conflict_type, conflict.status,
-            conflict.resolution_json, conflict.resolution_operation_id,
-            conflict.resolution_fingerprint, conflict.resolved_at
-       FROM ledger_conflict_operations AS operation
-       LEFT JOIN ledger_conflicts AS conflict
-         ON conflict.conflict_id = operation.conflict_id`,
-  ).iterate() as Iterable<{
+  const operations = connection.prepare(`
+    SELECT op.conflict_operation_id, op.operation_key, op.conflict_id AS conflictId,
+           op.action, op.actor_type AS actorType, op.actor_id AS actorId, op.reason,
+           op.request_fingerprint, op.request_json, op.created_at,
+           conflict.conflict_type, conflict.status, conflict.resolution_json,
+           conflict.resolution_operation_id, conflict.resolution_fingerprint, conflict.resolved_at
+      FROM ledger_conflict_operations AS op
+      LEFT JOIN ledger_conflicts AS conflict ON conflict.conflict_id = op.conflict_id`);
+  for (const row of operations.iterate() as Iterable<LedgerConflictOperationRequest & {
     conflict_operation_id: string;
     operation_key: string;
-    conflict_id: string;
     request_fingerprint: string;
     request_json: string;
-    action: "CONFIRM_VARIANT" | "KEEP_EXISTING" | "ACKNOWLEDGE_ISOLATED";
-    actor_type: "SYSTEM" | "ADMIN";
-    actor_id: string | null;
-    reason: string;
-    created_at: bigint | number;
+    created_at: Integer;
     conflict_type: LedgerConflictType | null;
     status: "OPEN" | "RESOLVED" | "IGNORED" | null;
     resolution_json: string | null;
     resolution_operation_id: string | null;
     resolution_fingerprint: string | null;
-    resolved_at: bigint | number | null;
+    resolved_at: Integer | null;
   }>) {
     try {
-      const input = {
-        conflictId: row.conflict_id,
-        action: row.action,
-        actorType: row.actor_type,
-        actorId: row.actor_id,
-        reason: row.reason,
-      };
-      const request = encodeEvidence(ledgerConflictOperationEvidence(input));
-      const operationKey = ledgerConflictOperationKey(row.conflict_operation_id, input);
-      const actionMatchesConflict =
-        (row.conflict_type === "RAW_PAGE_VARIANT" &&
-          row.action === "CONFIRM_VARIANT" && row.actor_type === "SYSTEM" &&
-          row.actor_id === null && row.status === "RESOLVED") ||
-        (row.conflict_type === "DUPLICATE_EXTERNAL_ID" &&
-          row.action === "KEEP_EXISTING" && row.actor_type === "ADMIN" &&
-          row.actor_id !== null && row.status === "RESOLVED") ||
-        (row.conflict_type !== null &&
-          row.conflict_type !== "RAW_PAGE_VARIANT" &&
-          row.conflict_type !== "DUPLICATE_EXTERNAL_ID" &&
-          row.action === "ACKNOWLEDGE_ISOLATED" && row.actor_type === "ADMIN" &&
-          row.actor_id !== null && row.status === "IGNORED");
+      const request = encodeEvidence(ledgerConflictOperationEvidence(row));
+      const automatic = row.conflict_type === "RAW_PAGE_VARIANT";
+      const action = automatic ? "CONFIRM_VARIANT"
+        : row.conflict_type === "DUPLICATE_EXTERNAL_ID" ? "KEEP_EXISTING" : "ACKNOWLEDGE_ISOLATED";
       if (
-        row.request_json !== request.json ||
-        row.request_fingerprint !== request.fingerprint ||
-        row.operation_key !== operationKey ||
-        !actionMatchesConflict ||
+        row.conflict_type === null || row.action !== action ||
+        row.actorType !== (automatic ? "SYSTEM" : "ADMIN") || (row.actorId === null) !== automatic ||
+        row.status !== (action === "ACKNOWLEDGE_ISOLATED" ? "IGNORED" : "RESOLVED") ||
+        row.operation_key !== ledgerConflictOperationKey(row.conflict_operation_id, row) ||
+        row.request_json !== request.json || row.request_fingerprint !== request.fingerprint ||
         row.resolution_json !== request.json ||
         row.resolution_operation_id !== row.conflict_operation_id ||
         row.resolution_fingerprint !== request.fingerprint ||
@@ -2704,37 +2639,30 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
      ))`,
     "ledger conflict terminal state",
   );
-  for (const row of connection
-    .prepare(
-      `SELECT entry.external_event_id, entry.semantic_fingerprint, entry.occurred_at,
-              entry.occurred_at_precision_ms, entry.amount_cents,
-              entry.direction, entry.currency, entry.alipay_order_no, entry.merchant_order_no,
-              entry.trans_memo, entry.other_account, raw.occurred_at_text
-         FROM ledger_entries AS entry
-         LEFT JOIN provider_raw_events AS raw ON raw.raw_event_id = entry.raw_event_id`,
-    )
-    .iterate() as Iterable<{
-      external_event_id: string;
-      semantic_fingerprint: string;
-      occurred_at: bigint | number;
-      occurred_at_precision_ms: bigint | number;
-      amount_cents: bigint | number;
-      direction: "CREDIT" | "DEBIT";
-      currency: "CNY";
-      alipay_order_no: string | null;
-      merchant_order_no: string | null;
-      trans_memo: string | null;
-      other_account: string | null;
-      occurred_at_text: string | null;
-    }>) {
-    const occurredAt = Number(row.occurred_at);
-    const occurredAtPrecisionMilliseconds = Number(row.occurred_at_precision_ms);
-    const amountCents = Number(row.amount_cents);
-    let rawOccurrence: ReturnType<typeof parseOccurredAtWithPrecision> | null = null;
+  type Text = string | null;
+  const occurrence = inspectionValue(parseOccurredAtWithPrecision);
+  const entries = inspectionRows<[
+    string, string, Integer, Integer, Integer, LedgerDirection, "CNY", Text, Text, Text, Text, Text,
+  ]>(connection, `
+    SELECT entry.external_event_id, entry.semantic_fingerprint, entry.occurred_at,
+           entry.occurred_at_precision_ms, entry.amount_cents,
+           entry.direction, entry.currency, entry.alipay_order_no, entry.merchant_order_no,
+           entry.trans_memo, entry.other_account, raw.occurred_at_text
+      FROM ledger_entries AS entry
+      LEFT JOIN provider_raw_events AS raw ON raw.raw_event_id = entry.raw_event_id`);
+  for (const [
+    externalEventId, fingerprint, time, precision, amount, direction, currency,
+    alipayOrderNo, merchantOrderNo, transMemo, otherAccount, timestamp,
+  ] of entries) {
+    const occurredAt = Number(time);
+    const occurredAtPrecisionMilliseconds = Number(precision);
+    const amountCents = Number(amount);
+    // A malformed source timestamp and invalid normalized facts count independently.
+    let rawOccurrence: ParsedOccurredAt | null = null;
     try {
-      rawOccurrence = parseOccurredAtWithPrecision(row.occurred_at_text);
+      rawOccurrence = occurrence(timestamp);
     } catch {
-      violations += 1;
+      violations++;
     }
     if (
       !Number.isSafeInteger(occurredAt) ||
@@ -2755,18 +2683,10 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
       violations += 1;
     }
     const expected = semanticFingerprint({
-      externalEventId: row.external_event_id,
-      occurredAt,
-      occurredAtPrecisionMilliseconds,
-      amountCents,
-      direction: row.direction,
-      currency: row.currency,
-      alipayOrderNo: row.alipay_order_no,
-      merchantOrderNo: row.merchant_order_no,
-      transMemo: row.trans_memo,
-      otherAccount: row.other_account,
+      externalEventId, occurredAt, occurredAtPrecisionMilliseconds, amountCents, direction,
+      currency, alipayOrderNo, merchantOrderNo, transMemo, otherAccount,
     });
-    if (expected !== row.semantic_fingerprint) violations += 1;
+    if (expected !== fingerprint) violations++;
   }
   return violations;
 }
