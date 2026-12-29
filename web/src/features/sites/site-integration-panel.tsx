@@ -56,41 +56,88 @@ import { dateTime, shortId } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
 import { siteBasePath } from "@/lib/scope";
 
-interface EndpointSpec {
-  readonly method: string;
-  readonly path: string;
-  readonly purpose: string;
-}
+// Shareable examples are static. Runtime credentials only enter the private download.
+const EPAY_EXAMPLE = `# 易支付商户接入配置（必填）
+EPAY_URL=<YOUR_EPAY_URL>/
+EPAY_PID=<YOUR_EPAY_PID>`;
 
-const PROTOCOL_ENDPOINTS: Record<IntegrationProtocol, ReadonlyArray<EndpointSpec>> = {
-  native: [
-    { method: "GET", path: "/api/v2/system/status", purpose: "检查接单与通知状态" },
-    { method: "POST", path: "/api/v2/orders", purpose: "创建收款订单" },
-    { method: "GET", path: "/api/v2/orders/{orderId}", purpose: "按系统订单号查询" },
-    {
-      method: "GET",
-      path: "/api/v2/orders/by-merchant-no/{merchantOrderNo}",
-      purpose: "按商户单号查询",
-    },
-    { method: "POST", path: "/api/v2/orders/{orderId}/actions/close", purpose: "关闭待付收银台" },
-    { method: "POST", path: "/api/v2/orders/by-merchant-no/{merchantOrderNo}/actions/close", purpose: "按商户单号关单" },
-    { method: "GET", path: "/api/v2/orders", purpose: "筛选订单" },
-    { method: "GET", path: "/api/v2/events", purpose: "补拉收款事件" },
-    { method: "GET", path: "/api/v2/events/{eventId}", purpose: "查询通知事件详情" },
-  ],
-  epay_v1: [
-    { method: "GET/POST", path: "/submit.php", purpose: "页面跳转支付" },
-    { method: "POST", path: "/mapi.php", purpose: "服务端下单" },
-    { method: "GET/POST", path: "/api.php", purpose: "订单与商户查询" },
-  ],
-  epay_v2: [
-    { method: "GET/POST", path: "/api/pay/submit", purpose: "页面跳转支付" },
-    { method: "POST", path: "/api/pay/create", purpose: "服务端下单" },
-    { method: "POST", path: "/api/pay/query", purpose: "查询单笔订单" },
-    { method: "POST", path: "/api/merchant/info", purpose: "查询商户信息" },
-    { method: "POST", path: "/api/merchant/orders", purpose: "查询订单列表" },
-  ],
-};
+const PROTOCOLS = {
+  native: {
+    tab: "原生 API",
+    label: "原生 API v2",
+    contents: "API 签名密钥和回调通知密钥",
+    endpoints: [
+      { method: "GET", path: "/api/v2/system/status", purpose: "检查接单与通知状态" },
+      { method: "POST", path: "/api/v2/orders", purpose: "创建收款订单" },
+      { method: "GET", path: "/api/v2/orders/{orderId}", purpose: "按系统订单号查询" },
+      {
+        method: "GET",
+        path: "/api/v2/orders/by-merchant-no/{merchantOrderNo}",
+        purpose: "按商户单号查询",
+      },
+      { method: "POST", path: "/api/v2/orders/{orderId}/actions/close", purpose: "关闭待付收银台" },
+      { method: "POST", path: "/api/v2/orders/by-merchant-no/{merchantOrderNo}/actions/close", purpose: "按商户单号关单" },
+      { method: "GET", path: "/api/v2/orders", purpose: "筛选订单" },
+      { method: "GET", path: "/api/v2/events", purpose: "补拉收款事件" },
+      { method: "GET", path: "/api/v2/events/{eventId}", purpose: "查询通知事件详情" },
+    ],
+    example: `# 业务后端接入配置（必填）
+PERPAY_URL=<YOUR_PERPAY_URL>
+PERPAY_SITE_ID=<YOUR_SITE_ID>
+PERPAY_CLIENT_ID=<YOUR_CLIENT_ID>
+PERPAY_API_KEY_ID=<YOUR_API_KEY_ID>
+PERPAY_API_SECRET=<YOUR_API_SECRET>
+PERPAY_WEBHOOK_SECRET=<YOUR_WEBHOOK_SECRET>
+
+# 签名请求头
+# X-PerPay-Key-Id
+# X-PerPay-Client-Id
+# X-PerPay-Timestamp
+# X-PerPay-Nonce
+# X-PerPay-Signature`,
+  },
+  epay_v1: {
+    tab: "易支付 V1",
+    label: "易支付 V1（MD5）",
+    contents: "V1 商户密钥",
+    endpoints: [
+      { method: "GET/POST", path: "/submit.php", purpose: "页面跳转支付" },
+      { method: "POST", path: "/mapi.php", purpose: "服务端下单" },
+      { method: "GET/POST", path: "/api.php", purpose: "订单与商户查询" },
+    ],
+    example: `${EPAY_EXAMPLE}
+EPAY_V1_KEY=<YOUR_EPAY_V1_KEY>`,
+  },
+  epay_v2: {
+    tab: "易支付 V2",
+    label: "易支付 V2（RSA）",
+    contents: "V2 商户私钥和平台公钥",
+    endpoints: [
+      { method: "GET/POST", path: "/api/pay/submit", purpose: "页面跳转支付" },
+      { method: "POST", path: "/api/pay/create", purpose: "服务端下单" },
+      { method: "POST", path: "/api/pay/query", purpose: "查询单笔订单" },
+      { method: "POST", path: "/api/merchant/info", purpose: "查询商户信息" },
+      { method: "POST", path: "/api/merchant/orders", purpose: "查询订单列表" },
+    ],
+    example: `${EPAY_EXAMPLE}
+EPAY_MERCHANT_PRIVATE_KEY=<YOUR_MERCHANT_PRIVATE_KEY>
+EPAY_PLATFORM_PUBLIC_KEY=<YOUR_PLATFORM_PUBLIC_KEY>`,
+  },
+} as const;
+
+const protocols = Object.keys(PROTOCOLS) as IntegrationProtocol[];
+
+function integrationTemplate(protocol: IntegrationProtocol) {
+  return `${PROTOCOLS[protocol].example}
+
+# 以下为官方 Node.js 联调示例（examples/node-client）专用变量，接入自有后端可忽略
+PAYMENT_PROTOCOL=${protocol}
+DEMO_NOTIFY_URL=<YOUR_NOTIFY_URL>
+DEMO_RETURN_URL=
+DEMO_PORT=6196
+DEMO_DATA_DIR=./data/demo-${protocol}
+`;
+}
 
 interface SecretModalState {
   title: string;
@@ -159,71 +206,6 @@ function rotationDescription({ kind, isInitial }: RotationTarget): string {
     : "旧密钥将立即失效。请同步更新业务后端，否则请求会被拒绝。";
 }
 
-const PROTOCOL_OPTIONS: ReadonlyArray<{ value: IntegrationProtocol; label: string }> = [
-  { value: "native", label: "原生 API" },
-  { value: "epay_v1", label: "易支付 V1" },
-  { value: "epay_v2", label: "易支付 V2" },
-];
-
-const PROTOCOL_LABEL: Record<IntegrationProtocol, string> = {
-  native: "原生 API v2",
-  epay_v1: "易支付 V1（MD5）",
-  epay_v2: "易支付 V2（RSA）",
-};
-
-const PRIVATE_CONTENT = {
-  native: "API 签名密钥和回调通知密钥",
-  epay_v1: "V1 商户密钥",
-  epay_v2: "V2 商户私钥和平台公钥",
-};
-
-// Build the shareable file from placeholders only. It never receives a site or its credentials.
-function integrationTemplate(protocol: IntegrationProtocol): string {
-  const lines: string[] = [];
-  if (protocol === "native") {
-    lines.push(
-      "# 业务后端接入配置（必填）",
-      "PERPAY_URL=<YOUR_PERPAY_URL>",
-      "PERPAY_SITE_ID=<YOUR_SITE_ID>",
-      "PERPAY_CLIENT_ID=<YOUR_CLIENT_ID>",
-      "PERPAY_API_KEY_ID=<YOUR_API_KEY_ID>",
-      "PERPAY_API_SECRET=<YOUR_API_SECRET>",
-      "PERPAY_WEBHOOK_SECRET=<YOUR_WEBHOOK_SECRET>",
-      "",
-      "# 签名请求头",
-      "# X-PerPay-Key-Id",
-      "# X-PerPay-Client-Id",
-      "# X-PerPay-Timestamp",
-      "# X-PerPay-Nonce",
-      "# X-PerPay-Signature",
-    );
-  } else {
-    lines.push(
-      "# 易支付商户接入配置（必填）",
-      "EPAY_URL=<YOUR_EPAY_URL>/",
-      "EPAY_PID=<YOUR_EPAY_PID>",
-    );
-    if (protocol === "epay_v1") {
-      lines.push("EPAY_V1_KEY=<YOUR_EPAY_V1_KEY>");
-    } else {
-      lines.push(
-        "EPAY_MERCHANT_PRIVATE_KEY=<YOUR_MERCHANT_PRIVATE_KEY>",
-        "EPAY_PLATFORM_PUBLIC_KEY=<YOUR_PLATFORM_PUBLIC_KEY>",
-      );
-    }
-  }
-  lines.push(
-    "",
-    "# 以下为官方 Node.js 联调示例（examples/node-client）专用变量，接入自有后端可忽略",
-    `PAYMENT_PROTOCOL=${protocol}`,
-    "DEMO_NOTIFY_URL=<YOUR_NOTIFY_URL>",
-    "DEMO_RETURN_URL=",
-    "DEMO_PORT=6196",
-    `DEMO_DATA_DIR=./data/demo-${protocol}`,
-  );
-  return lines.join("\n") + "\n";
-}
-
 function NativeIdentifier({ label, value }: { label: string; value: string }) {
   return (
     <MetaRow
@@ -239,7 +221,7 @@ function NativeIdentifier({ label, value }: { label: string; value: string }) {
 
 export function integrationBrief(protocol: IntegrationProtocol): string {
   return [
-    `为我的业务后端接入 PerPay ${PROTOCOL_LABEL[protocol]}。先阅读本项目的订单模型和履约流程。`,
+    `为我的业务后端接入 PerPay ${PROTOCOLS[protocol].label}。先阅读本项目的订单模型和履约流程。`,
     "用下方占位符生成 .env.example。实际值由站长在后端填写，不要索取、输出或提交真实密钥。",
     protocol === "native"
       ? "以部署地址下的 /llms-full.txt 和版本对应的 openapi.yaml 为准。请求按最终路径、原始查询串和正文签名。通知先验原始字节、时间和网站身份，再比较事件号与订单归属。"
@@ -265,6 +247,186 @@ function Readiness({ ready, children }: { ready: boolean | null; children: React
   );
 }
 
+function useSiteIntegration(site: Site) {
+  const { demoReadOnly } = useAuth();
+  const [protocol, setProtocol] = useState<IntegrationProtocol>("native");
+  const download = useRef<AbortController | null>(null);
+  const epayQuery = useQuery({
+    queryKey: siteEpayKey(site.client_id),
+    queryFn: ({ signal }) => getSiteEpay(site.client_id, signal),
+  });
+
+  const epay = epayQuery.data;
+  const hasNotifyOrigin = Boolean(site.configuration.notification_origin?.trim());
+  const missingNativeWebhookSecret =
+    protocol === "native" && site.configuration.notifications_enabled && !site.secrets.webhook_secret;
+  const activeProtocolEnabled =
+    protocol === "native" ||
+    (protocol === "epay_v1" ? Boolean(epay?.v1_enabled) : Boolean(epay?.v2_enabled));
+  const missingNativeKeys = protocol === "native" && (!site.secrets.api_secret || !site.secrets.webhook_secret);
+  const needsCallbackSetup = !hasNotifyOrigin || !site.configuration.notifications_enabled;
+
+  const exportBlock = !activeProtocolEnabled ? "未启用该协议"
+    : missingNativeKeys ? "需先生成 API 和回调通知密钥"
+    : !hasNotifyOrigin ? "需先配置回调域名" : null;
+  return {
+    exportBlock,
+    canTest: protocol === "native" && !needsCallbackSetup && !missingNativeWebhookSecret && !demoReadOnly,
+    site, protocol, setProtocol, download, demoReadOnly, epayQuery, epay,
+    hasNotifyOrigin, missingNativeWebhookSecret, activeProtocolEnabled, missingNativeKeys, needsCallbackSetup,
+  };
+}
+
+function ExportWarning({ children }: { children: ReactNode }) {
+  return (
+    <p className="flex flex-wrap items-center gap-1.5 rounded-md border border-warning-foreground/25 bg-warning/20 px-3 py-2 text-xs text-foreground">
+      <AlertCircleIcon className="size-3.5 shrink-0 text-warning-foreground" aria-hidden="true" />
+      {children}
+    </p>
+  );
+}
+
+function IntegrationFiles({ integration, children }: {
+  integration: ReturnType<typeof useSiteIntegration>;
+  children: ReactNode;
+}) {
+  const { site, protocol, download, demoReadOnly, epayQuery, epay, exportBlock } = integration;
+  const { notification_origin, return_origin } = site.configuration;
+  const [notifyUrl, setNotifyUrl] = useState(notification_origin ? `${notification_origin}/webhooks/perpay` : "");
+  const [returnUrl, setReturnUrl] = useState(return_origin ? `${return_origin}/return` : "");
+  const [exporting, setExporting] = useState(false);
+
+  const handleExport = async () => {
+    if (demoReadOnly || exportBlock || download.current) return;
+    if (!notifyUrl.trim()) {
+      toast.add({ title: "请填写业务网站异步通知地址", type: "warning" });
+      return;
+    }
+    const controller = new AbortController();
+    download.current = controller;
+    const { signal } = controller;
+    setExporting(true);
+    try {
+      const blob = await exportSiteIntegration(
+        site.client_id,
+        {
+          protocol,
+          site_revision: site.revision,
+          epay_revision: epay?.revision ?? 0,
+          notify_url: notifyUrl.trim(),
+          ...(returnUrl.trim() ? { return_url: returnUrl.trim() } : {}),
+        },
+        signal,
+      );
+      if (signal.aborted) return;
+      triggerBlobDownload(blob, `perpay-private-${site.client_id}-${protocol}.env`);
+      toast.add({ title: "正在下载私有配置，请勿转发", type: "success" });
+    } catch (err) {
+      if (signal.aborted) return;
+      toast.add({
+        title: "导出失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      download.current = null;
+      setExporting(false);
+    }
+  };
+
+  return (
+    <>
+      {integration.canTest && (
+        <WebhookTest key={site.client_id + ":" + site.revision} site={site} url={notifyUrl} onChange={setNotifyUrl} />
+      )}
+
+      {children}
+
+      {/* Authenticated export includes live credentials for the selected site. */}
+      <Disclosure
+        variant="bordered"
+        label={`${PROTOCOLS[protocol].label} 私有配置（含密钥）`}
+        hint={exportBlock ?? "仅供业务后端使用"}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleExport();
+          }}
+        >
+          <FieldGroup>
+            <Alert variant="warning">
+              <AlertCircleIcon aria-hidden="true" />
+              <AlertTitle>请勿转发或提交到代码仓库</AlertTitle>
+              <AlertDescription className="break-all">
+                「{site.configuration.name}」的 {PROTOCOLS[protocol].label} 配置含{PROTOCOLS[protocol].contents}。
+                仅存入业务后端。若泄露，请立即轮换密钥并更新配置。
+              </AlertDescription>
+            </Alert>
+            {!integration.activeProtocolEnabled && (
+              <ExportWarning><span>请先启用 {PROTOCOLS[protocol].label}。</span></ExportWarning>
+            )}
+            {!integration.hasNotifyOrigin && (
+              <ExportWarning>
+                <span>请在</span>
+                <Link
+                  to={`${siteBasePath(site.client_id)}/settings`}
+                  className="font-medium underline underline-offset-4"
+                >
+                  基本信息
+                </Link>
+                <span>填写并保存回调通知域名。</span>
+              </ExportWarning>
+            )}
+            {protocol !== "native" && epayQuery.error && (
+              <ErrorState error={epayQuery.error} onRetry={() => void epayQuery.refetch()} />
+            )}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="exp-notify">异步通知 URL *</FieldLabel>
+                <Input
+                  id="exp-notify"
+                  type="url"
+                  value={notifyUrl}
+                  disabled={demoReadOnly || exporting}
+                  onChange={(e) => setNotifyUrl(e.target.value)}
+                  placeholder="https://shop.example.com/webhooks/perpay"
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="exp-return">同步回跳 URL（可选）</FieldLabel>
+                <Input
+                  id="exp-return"
+                  type="url"
+                  value={returnUrl}
+                  disabled={demoReadOnly || exporting}
+                  onChange={(e) => setReturnUrl(e.target.value)}
+                  placeholder="https://shop.example.com/return"
+                />
+              </Field>
+            </div>
+            <div>
+              <Button
+                type="submit"
+                variant="outline"
+                size="sm"
+                disabled={demoReadOnly || exporting || exportBlock !== null}
+              >
+                {exporting ? (
+                  <Spinner data-icon="inline-start" aria-hidden="true" />
+                ) : (
+                  <DownloadIcon data-icon="inline-start" aria-hidden="true" />
+                )}
+                下载含密钥的私有配置
+              </Button>
+            </div>
+          </FieldGroup>
+        </form>
+      </Disclosure>
+    </>
+  );
+}
+
 /**
  * Protocol-scoped integration workspace: pick ONE protocol (原生 API / 易支付 V1 / 易支付 V2)
  * and see only its status switch, gateway, ID/PID, secrets, and export trigger.
@@ -276,65 +438,47 @@ export function SiteIntegrationPanel({
   site: Site;
   onSiteUpdated: (updated: Site, previousRevision?: number) => void | Promise<void>;
 }) {
-  const { demoReadOnly } = useAuth();
+  const integration = useSiteIntegration(site);
+  const {
+    protocol, setProtocol, download, demoReadOnly, epayQuery, epay,
+    hasNotifyOrigin, missingNativeWebhookSecret, activeProtocolEnabled, missingNativeKeys, needsCallbackSetup,
+  } = integration;
   const { commandOpen, testPayment, openTestPayment, accounts } = useWorkspace();
   const getOpKey = useOperationKey();
 
-  const [protocol, setProtocol] = useState<IntegrationProtocol>("native");
-  const download = useRef<AbortController | null>(null);
   const { value: secretModal, begin, hide: clearDisplay, clear: clearCredentials } = useSecretDisplay<SecretModalState>(download);
 
   const [rotateTarget, setRotateTarget] = useState<(RotationTarget & { graceSeconds: number }) | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const [renameBaseRevision, setRenameBaseRevision] = useState<number | null>(null);
-  const [nextApiClientId, setNextApiClientId] = useState(site.api_client_id ?? site.client_id);
-  const [renameError, setRenameError] = useState<string | null>(null);
-  const [renaming, setRenaming] = useState(false);
+  const [rename, setRename] = useState<{
+    revision: number;
+    initial: string;
+    pending: boolean;
+    error: string | null;
+  } | null>(null);
+  const renaming = rename?.pending ?? false;
+  const renameError = rename?.error;
 
   // Starting another task retires a pending reveal, even if its dialog closes
   // before the reply arrives. An independently requested download can finish.
-  const covered = commandOpen || testPayment?.open || renameBaseRevision !== null;
+  const covered = commandOpen || testPayment?.open || rename !== null;
   useLayoutEffect(() => {
     if (covered) clearDisplay();
   }, [covered, clearDisplay]);
 
-  const [notifyUrl, setNotifyUrl] = useState(
-    site.configuration.notification_origin
-      ? `${site.configuration.notification_origin}/webhooks/perpay`
-      : "",
-  );
-  const [returnUrl, setReturnUrl] = useState(
-    site.configuration.return_origin ? `${site.configuration.return_origin}/return` : "",
-  );
-  const [exporting, setExporting] = useState(false);
-
-  const epayQuery = useQuery({
-    queryKey: siteEpayKey(site.client_id),
-    queryFn: ({ signal }) => getSiteEpay(site.client_id, signal),
-  });
-
-  const epay = epayQuery.data;
   const publicClientId = site.api_client_id ?? site.client_id;
   const gatewayOrigin = epay?.public_origin?.replace(/\/$/, "") || window.location.origin;
-  const hasNotifyOrigin = Boolean(site.configuration.notification_origin?.trim());
   const bound = boundAccounts(site.configuration.collection, accounts);
   const collection = siteCollectionStatus(site.configuration.accepting_orders, bound);
   const configured = bound.filter(canCollect).length;
   const accountLink = bound.length === 1 ? `/accounts/${encodeURIComponent(bound[0]!.id)}` : "/accounts";
-  const missingNativeWebhookSecret =
-    protocol === "native" && site.configuration.notifications_enabled && !site.secrets.webhook_secret;
-  const activeProtocolEnabled =
-    protocol === "native" ||
-    (protocol === "epay_v1" ? Boolean(epay?.v1_enabled) : Boolean(epay?.v2_enabled));
-  const missingNativeKeys = protocol === "native" && (!site.secrets.api_secret || !site.secrets.webhook_secret);
-  const needsCallbackSetup = !hasNotifyOrigin || !site.configuration.notifications_enabled;
   const callbackHint = missingNativeKeys
     ? "请生成缺少的密钥，保存到业务后端。"
     : protocol !== "native" && !epay
       ? null
       : !activeProtocolEnabled
-        ? `请启用 ${PROTOCOL_LABEL[protocol]} 并配置业务后端。`
+        ? `请启用 ${PROTOCOLS[protocol].label} 并配置业务后端。`
         : needsCallbackSetup
           ? "如需回调，请填写通知域名并开启通知。"
           : protocol === "native" ? null : "从业务网站下一笔订单，付款后在「回调通知」核对结果。";
@@ -414,16 +558,16 @@ export function SiteIntegrationPanel({
     });
   }
 
-  const handleRenameClientId = async () => {
-    const trimmed = nextApiClientId.trim();
+  const handleRenameClientId = async (form: HTMLFormElement) => {
+    if (!rename || rename.pending) return;
+    const trimmed = String(new FormData(form).get("clientId") ?? "").trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/.test(trimmed)) {
-      setRenameError("须为 3–64 位字母、数字、点、下划线或连字符，且以字母或数字开头。");
+      setRename({ ...rename, error: "须为 3–64 位字母、数字、点、下划线或连字符，且以字母或数字开头。" });
       return;
     }
-    setRenaming(true);
-    setRenameError(null);
+    setRename({ ...rename, pending: true, error: null });
     try {
-      const previousRevision = renameBaseRevision ?? site.revision;
+      const previousRevision = rename.revision;
       const opId = getOpKey({ clientId: site.client_id, revision: previousRevision, trimmed });
       const res = await result(
         api.changeSiteClientId({
@@ -433,49 +577,9 @@ export function SiteIntegrationPanel({
       );
       await onSiteUpdated(res.data, previousRevision);
       toast.add({ title: "公开 API Client ID 已更新", type: "success" });
-      setRenameBaseRevision(null);
+      setRename(null);
     } catch (err) {
-      setRenameError(err instanceof Error ? err.message : "修改失败。");
-    } finally {
-      setRenaming(false);
-    }
-  };
-
-  const handleExport = async () => {
-    if (protocol !== "native" && !epay) return;
-    if (!notifyUrl.trim()) {
-      toast.add({ title: "请填写业务网站异步通知地址", type: "warning" });
-      return;
-    }
-    const controller = new AbortController();
-    download.current = controller;
-    const { signal } = controller;
-    setExporting(true);
-    try {
-      const blob = await exportSiteIntegration(
-        site.client_id,
-        {
-          protocol,
-          site_revision: site.revision,
-          epay_revision: epay?.revision ?? 0,
-          notify_url: notifyUrl.trim(),
-          ...(returnUrl.trim() ? { return_url: returnUrl.trim() } : {}),
-        },
-        signal,
-      );
-      if (signal.aborted) return;
-      triggerBlobDownload(blob, `perpay-private-${site.client_id}-${protocol}.env`);
-      toast.add({ title: "正在下载私有配置，请勿转发", type: "success" });
-    } catch (err) {
-      if (signal.aborted) return;
-      toast.add({
-        title: "导出失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      download.current = null;
-      setExporting(false);
+      setRename({ ...rename, pending: false, error: err instanceof Error ? err.message : "修改失败。" });
     }
   };
 
@@ -546,9 +650,9 @@ export function SiteIntegrationPanel({
         <ToggleGroup
           value={[protocol]}
           onValueChange={(vals) => {
-            const next = vals[0];
-            if (next === "native" || next === "epay_v1" || next === "epay_v2") {
-              if (next !== protocol) clearCredentials();
+            const next = protocols.find(value => value === vals[0]);
+            if (next && next !== protocol) {
+              clearCredentials();
               setProtocol(next);
             }
           }}
@@ -558,10 +662,10 @@ export function SiteIntegrationPanel({
           aria-label="选择接入协议"
           className="max-w-full min-w-0"
         >
-          {PROTOCOL_OPTIONS.map((opt) => (
-            <ToggleGroupItem key={opt.value} value={opt.value}
+          {protocols.map(value => (
+            <ToggleGroupItem key={value} value={value}
               className="h-auto min-h-7 min-w-0 shrink whitespace-normal">
-              {opt.label}
+              {PROTOCOLS[value].tab}
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
@@ -628,11 +732,7 @@ export function SiteIntegrationPanel({
                   type="button"
                   variant="outline"
                   size="xs"
-                  onClick={() => {
-                    setNextApiClientId(publicClientId);
-                    setRenameError(null);
-                    setRenameBaseRevision(site.revision);
-                  }}
+                  onClick={() => setRename({ revision: site.revision, initial: publicClientId, pending: false, error: null })}
                 >
                   <PencilIcon data-icon="inline-start" aria-hidden="true" />
                   修改 Client ID
@@ -684,7 +784,7 @@ export function SiteIntegrationPanel({
           <div className="flex items-center justify-between gap-4 border-b border-border/70 px-5 py-4">
             <div className="flex flex-col gap-0.5">
               <FieldLabel htmlFor={switchId} className="text-sm font-semibold text-foreground">
-                启用{PROTOCOL_LABEL[protocol]}
+                启用{PROTOCOLS[protocol].label}
               </FieldLabel>
               <span className="text-xs text-muted-foreground">
                 {v1 ? "在业务网站填写网关地址、PID 和 V1 商户密钥。" : "在业务网站配置商户私钥和平台公钥。"}
@@ -720,172 +820,61 @@ export function SiteIntegrationPanel({
         </div>
       )}
 
-      {protocol === "native" && !needsCallbackSetup && !missingNativeWebhookSecret && !demoReadOnly && (
-        <WebhookTest key={site.client_id + ":" + site.revision} site={site} url={notifyUrl} onChange={setNotifyUrl} />
-      )}
-
-      {/* Quick endpoint reference & placeholder snippet */}
-      <Disclosure
-        variant="bordered"
-        label={`${PROTOCOL_LABEL[protocol]} 接口速查与配置模板`}
-        hint="脱敏模板可分享"
-      >
-        <div className="flex flex-col gap-4">
-          <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
-            {PROTOCOL_ENDPOINTS[protocol].map((ep) => (
-              <div
-                key={ep.method + ep.path}
-                className="flex flex-col gap-1.5 px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:gap-2"
-              >
-                <div className="flex items-center justify-between gap-2 sm:contents">
-                  <Badge variant="secondary" className="h-5 shrink-0 font-mono text-[10.5px]">
-                    {ep.method}
-                  </Badge>
-                  <span className="shrink-0 text-muted-foreground sm:order-3">{ep.purpose}</span>
-                </div>
-                <CopyText
-                  subtle
-                  wrap
-                  value={`${gatewayOrigin}${ep.path}`}
-                  display={ep.path}
-                  label="接口地址"
-                  className="max-w-full justify-start text-foreground sm:order-2 sm:min-w-0 sm:flex-1"
-                />
-              </div>
-            ))}
-          </div>
-          <CodeBlock title=".env 脱敏模板" value={envSnippet} />
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() =>
-                triggerBlobDownload(
-                  new Blob([envSnippet], { type: "text/plain;charset=utf-8" }),
-                  `perpay-${protocol}.env.example`,
-                )
-              }
-            >
-              <DownloadIcon data-icon="inline-start" aria-hidden="true" />
-              下载脱敏模板
-            </Button>
-            <div className="flex items-center gap-1 text-xs text-muted-foreground">
-              AI 接入包
-              <CodeBlockCopyButton value={integrationBrief(protocol)} label="复制 AI 接入包" copiedLabel="已复制 AI 接入包" />
-            </div>
-          </div>
-        </div>
-      </Disclosure>
-
-      {/* Authenticated export includes live credentials for the selected site. */}
-      <Disclosure
-        variant="bordered"
-        label={`${PROTOCOL_LABEL[protocol]} 私有配置（含密钥）`}
-        hint={
-          !activeProtocolEnabled
-            ? "未启用该协议"
-            : missingNativeKeys
-              ? "需先生成 API 和回调通知密钥"
-              : hasNotifyOrigin
-                ? "仅供业务后端使用"
-                : "需先配置回调域名"
-        }
-      >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleExport();
-          }}
+      <IntegrationFiles integration={integration}>
+        {/* Quick endpoint reference & placeholder snippet */}
+        <Disclosure
+          variant="bordered"
+          label={`${PROTOCOLS[protocol].label} 接口速查与配置模板`}
+          hint="脱敏模板可分享"
         >
-          <FieldGroup>
-            <Alert variant="warning">
-              <AlertCircleIcon aria-hidden="true" />
-              <AlertTitle>请勿转发或提交到代码仓库</AlertTitle>
-              <AlertDescription className="break-all">
-                「{site.configuration.name}」的 {PROTOCOL_LABEL[protocol]} 配置含{PRIVATE_CONTENT[protocol]}。
-                仅存入业务后端。若泄露，请立即轮换密钥并更新配置。
-              </AlertDescription>
-            </Alert>
-            {!activeProtocolEnabled && (
-              <p className="flex flex-wrap items-center gap-1.5 rounded-md border border-warning-foreground/25 bg-warning/20 px-3 py-2 text-xs text-foreground">
-                <AlertCircleIcon
-                  className="size-3.5 shrink-0 text-warning-foreground"
-                  aria-hidden="true"
-                />
-                <span>
-                  请先启用 {PROTOCOL_LABEL[protocol]}。
-                </span>
-              </p>
-            )}
-            {!hasNotifyOrigin && (
-              <p className="flex flex-wrap items-center gap-1.5 rounded-md border border-warning-foreground/25 bg-warning/20 px-3 py-2 text-xs text-foreground">
-                <AlertCircleIcon
-                  className="size-3.5 shrink-0 text-warning-foreground"
-                  aria-hidden="true"
-                />
-                <span>请在</span>
-                <Link
-                  to={`${siteBasePath(site.client_id)}/settings`}
-                  className="font-medium underline underline-offset-4"
+          <div className="flex flex-col gap-4">
+            <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
+              {PROTOCOLS[protocol].endpoints.map((ep) => (
+                <div
+                  key={ep.method + ep.path}
+                  className="flex flex-col gap-1.5 px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:gap-2"
                 >
-                  基本信息
-                </Link>
-                <span>填写并保存回调通知域名。</span>
-              </p>
-            )}
-            {protocol !== "native" && epayQuery.error && (
-              <ErrorState error={epayQuery.error} onRetry={() => void epayQuery.refetch()} />
-            )}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor="exp-notify">异步通知 URL *</FieldLabel>
-                <Input
-                  id="exp-notify"
-                  type="url"
-                  value={notifyUrl}
-                  disabled={demoReadOnly || exporting}
-                  onChange={(e) => setNotifyUrl(e.target.value)}
-                  placeholder="https://shop.example.com/webhooks/perpay"
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="exp-return">同步回跳 URL（可选）</FieldLabel>
-                <Input
-                  id="exp-return"
-                  type="url"
-                  value={returnUrl}
-                  disabled={demoReadOnly || exporting}
-                  onChange={(e) => setReturnUrl(e.target.value)}
-                  placeholder="https://shop.example.com/return"
-                />
-              </Field>
+                  <div className="flex items-center justify-between gap-2 sm:contents">
+                    <Badge variant="secondary" className="h-5 shrink-0 font-mono text-[10.5px]">
+                      {ep.method}
+                    </Badge>
+                    <span className="shrink-0 text-muted-foreground sm:order-3">{ep.purpose}</span>
+                  </div>
+                  <CopyText
+                    subtle
+                    wrap
+                    value={`${gatewayOrigin}${ep.path}`}
+                    display={ep.path}
+                    label="接口地址"
+                    className="max-w-full justify-start text-foreground sm:order-2 sm:min-w-0 sm:flex-1"
+                  />
+                </div>
+              ))}
             </div>
-            <div>
+            <CodeBlock title=".env 脱敏模板" value={envSnippet} />
+            <div className="flex flex-wrap items-center gap-2">
               <Button
-                type="submit"
+                type="button"
                 variant="outline"
                 size="sm"
-                disabled={
-                  demoReadOnly ||
-                  exporting ||
-                  (protocol !== "native" && !epay) ||
-                  missingNativeKeys ||
-                  !hasNotifyOrigin ||
-                  !activeProtocolEnabled
+                onClick={() =>
+                  triggerBlobDownload(
+                    new Blob([envSnippet], { type: "text/plain;charset=utf-8" }),
+                    `perpay-${protocol}.env.example`,
+                  )
                 }
               >
-                {exporting ? (
-                  <Spinner data-icon="inline-start" aria-hidden="true" />
-                ) : (
-                  <DownloadIcon data-icon="inline-start" aria-hidden="true" />
-                )}
-                下载含密钥的私有配置
+                <DownloadIcon data-icon="inline-start" aria-hidden="true" />
+                下载脱敏模板
               </Button>
+              <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                AI 接入包
+                <CodeBlockCopyButton value={integrationBrief(protocol)} label="复制 AI 接入包" copiedLabel="已复制 AI 接入包" />
+              </div>
             </div>
-          </FieldGroup>
-        </form>
-      </Disclosure>
+          </div>
+        </Disclosure>
+      </IntegrationFiles>
 
       <SecretDialog
         open={secretModal !== null}
@@ -923,8 +912,8 @@ export function SiteIntegrationPanel({
       </ConfirmDialog>
 
       <Dialog
-        open={renameBaseRevision !== null}
-        onOpenChange={(open) => !open && !renaming && setRenameBaseRevision(null)}
+        open={rename !== null}
+        onOpenChange={(open) => !open && !renaming && setRename(null)}
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader className="min-w-0 pr-8">
@@ -938,7 +927,7 @@ export function SiteIntegrationPanel({
           <form
             onSubmit={(event) => {
               event.preventDefault();
-              void handleRenameClientId();
+              void handleRenameClientId(event.currentTarget);
             }}
             className="flex flex-col gap-4"
           >
@@ -946,7 +935,9 @@ export function SiteIntegrationPanel({
               <FieldLabel htmlFor="rename-cid">新的公开 Client ID</FieldLabel>
               <Textarea
                 id="rename-cid"
-                value={nextApiClientId}
+                key={rename?.revision}
+                name="clientId"
+                defaultValue={rename?.initial}
                 rows={2}
                 spellCheck={false}
                 autoCapitalize="none"
@@ -959,8 +950,9 @@ export function SiteIntegrationPanel({
                 disabled={renaming}
                 aria-invalid={Boolean(renameError) || undefined}
                 onChange={(e) => {
-                  setNextApiClientId(e.target.value.replace(/[\r\n]/g, ""));
-                  if (renameError) setRenameError(null);
+                  const input = e.currentTarget;
+                  if (input.value.includes("\n")) input.value = input.value.replace(/[\r\n]/g, "");
+                  if (rename?.error) setRename({ ...rename, error: null });
                 }}
               />
               <FieldDescription>
@@ -973,7 +965,7 @@ export function SiteIntegrationPanel({
                 type="button"
                 variant="outline"
                 disabled={renaming}
-              onClick={() => setRenameBaseRevision(null)}
+                onClick={() => setRename(null)}
               >
                 取消
               </Button>
