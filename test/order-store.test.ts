@@ -203,6 +203,12 @@ describe("OrderStore", () => {
           first.aggregate.checkoutToken,
         );
 
+        const page = [rotated.aggregate, first.aggregate, beforeBoundary.aggregate, rotated.aggregate];
+        assert.deepEqual(
+          store.ordersById(API_CLIENT_ID, page.map(row => row.order.orderId)).map(row => row.checkoutToken),
+          page.map(row => row.checkoutToken),
+        );
+
         setNow(initial.activatedAt + 2 * rotationMilliseconds);
         const replay = store.createOrder(createInput(firstRequest));
         assert.equal(replay.kind, "existing");

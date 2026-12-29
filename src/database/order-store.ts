@@ -598,11 +598,21 @@ export class OrderStore {
   ordersById(apiClientId: string, ids: readonly string[]): StoredOrderAggregate[] {
     if (ids.length === 0) return [];
     const requested = JSON.stringify(ids);
+    // Projection runs only on the final snapshot, after any required expiry transaction.
+    const keys = new Map<number, Uint8Array>();
     return this.#currentOrders(connection => {
       const rows = selectOrdersById(connection).all(requested, apiClientId) as unknown as AggregateRow[];
       if (rows.length !== ids.length || rows.some((row, index) => row.order_id !== ids[index])) return [];
       return rows.map((row) => decodeOrder(row));
-    }, withCheckoutToken);
+    }, (connection, snapshot) => {
+      const version = snapshot.checkout.tokenKeyVersion;
+      let key = keys.get(version);
+      if (!key) {
+        key = readCheckoutTokenKey(connection, version);
+        keys.set(version, key);
+      }
+      return withVerifiedToken(snapshot, key);
+    });
   }
 
   #currentOrder<T extends StoredOrderAggregate | StoredAdminOrderDetail>(
@@ -1655,10 +1665,11 @@ function withCheckoutToken(
   connection: DatabaseSync,
   aggregate: OrderSnapshot,
 ): StoredOrderAggregate {
-  const checkoutToken = deriveCheckoutToken(
-    readCheckoutTokenKey(connection, aggregate.checkout.tokenKeyVersion),
-    aggregate.checkout.checkoutId,
-  );
+  return withVerifiedToken(aggregate, readCheckoutTokenKey(connection, aggregate.checkout.tokenKeyVersion));
+}
+
+function withVerifiedToken(aggregate: OrderSnapshot, key: Uint8Array): StoredOrderAggregate {
+  const checkoutToken = deriveCheckoutToken(key, aggregate.checkout.checkoutId);
   if (digestCheckoutToken(checkoutToken) !== aggregate.checkout.tokenDigest) {
     throw new Error("checkout token key does not match the persisted token digest");
   }
@@ -1676,12 +1687,12 @@ interface CheckoutTokenKey {
 
 const checkoutKeyByVersion = statementFor("SELECT key_material FROM checkout_token_keys WHERE key_version = ?");
 
-function readCheckoutTokenKey(connection: DatabaseSync, version: number): Buffer {
+function readCheckoutTokenKey(connection: DatabaseSync, version: number): Uint8Array {
   const row = checkoutKeyByVersion(connection).get(version) as { key_material: Uint8Array } | undefined;
   if (!row || !(row.key_material instanceof Uint8Array) || row.key_material.byteLength !== 32) {
     throw new Error(`checkout token key version ${version} is missing or invalid`);
   }
-  return Buffer.from(row.key_material);
+  return row.key_material;
 }
 
 const activeCheckoutKey = statementFor(`
