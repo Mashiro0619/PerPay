@@ -37,7 +37,8 @@ export type IngestScanLane = "NORMAL" | "COMPENSATION";
 export type IngestSegmentState = "PENDING" | "SPLIT" | "COMPLETE";
 export type SegmentObservationKind = "OVERSIZED_PROBE" | "ACCEPTED_LEAF";
 export type { LedgerConflictAdminAction, LedgerConflictType } from "../shared/ledger-conflict.ts";
-export type LedgerConflictStatus = "OPEN" | "RESOLVED" | "IGNORED";
+export const LEDGER_CONFLICT_STATUSES = Object.freeze(["OPEN", "RESOLVED", "IGNORED"] as const);
+export type LedgerConflictStatus = (typeof LEDGER_CONFLICT_STATUSES)[number];
 export type LedgerConflictAction = "CONFIRM_VARIANT" | LedgerConflictAdminAction;
 export type LedgerConflictActorType = "SYSTEM" | "ADMIN";
 

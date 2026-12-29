@@ -27,6 +27,7 @@ import {
   MAX_WEBHOOK_BATCH_ITEMS,
   MAX_WEBHOOK_RESPONSE_BYTES,
   deriveBatchRedeliveryId,
+  WEBHOOK_DELIVERY_STATUSES,
   webhookDeliveryRequestFingerprint,
   webhookBodyFingerprint,
   webhookRetryDelayMilliseconds,
@@ -684,12 +685,7 @@ export class WebhookStore {
     const clientIds = normalizeSiteClientIds(input.apiClientId, input.apiClientIds);
     assertPositiveInteger(input.limit, "webhook delivery page limit");
     if (input.limit > 200) throw new RangeError("webhook delivery page limit is too large");
-    if (
-      input.status !== undefined &&
-      !["PENDING", "LEASED", "RETRY_WAIT", "ACKNOWLEDGED", "DEAD_LETTER"].includes(
-        input.status,
-      )
-    ) {
+    if (input.status !== undefined && !WEBHOOK_DELIVERY_STATUSES.includes(input.status)) {
       throw new RangeError("webhook delivery status filter is invalid");
     }
     const query = normalizeListQuery(input.query, DELIVERY_SORT_FIELDS, "created_at", "asc");

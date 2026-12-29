@@ -61,7 +61,8 @@ export const manualSettlementRequestSchema = linkedFinancialDecisionRequestSchem
 
 export type CandidateStatus = "ELIGIBLE" | "SELECTED" | "SUPERSEDED";
 
-export type PaymentMatchStatus = "SETTLED" | "REVERSED";
+export const PAYMENT_MATCH_STATUSES = Object.freeze(["SETTLED", "REVERSED"] as const);
+export type PaymentMatchStatus = (typeof PAYMENT_MATCH_STATUSES)[number];
 
 export type FinancialOperationType =
   | "AUTO_SETTLEMENT"
@@ -125,6 +126,8 @@ export interface FinancialOperation {
   readonly createdAt: number;
 }
 
+export const FINANCIAL_EXCEPTION_STATUSES = Object.freeze(["OPEN", "RESOLVED"] as const);
+
 export interface FinancialException {
   readonly exceptionId: string;
   readonly providerAccountKey: string;
@@ -135,7 +138,7 @@ export interface FinancialException {
   readonly contextKey: string;
   readonly details: Readonly<Record<string, unknown>>;
   readonly exceptionFingerprint: string;
-  readonly status: "OPEN" | "RESOLVED";
+  readonly status: (typeof FINANCIAL_EXCEPTION_STATUSES)[number];
   readonly resolutionOperationId: string | null;
   readonly resolution: Readonly<Record<string, unknown>> | null;
   readonly createdAt: number;

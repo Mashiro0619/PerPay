@@ -1,13 +1,13 @@
 import type { z } from "zod";
 import { alipayAccountIdSchema } from "../alipay-accounts/model.ts";
-import type { LedgerConflictCursor, LedgerConflictStatus } from "../ledger/model.ts";
-import type { WebhookDeliveryCursor, WebhookDeliveryStatus } from "../notifications/index.ts";
+import { LEDGER_CONFLICT_STATUSES, type LedgerConflictCursor } from "../ledger/model.ts";
+import { WEBHOOK_DELIVERY_STATUSES } from "../notifications/model.ts";
+import type { WebhookDeliveryCursor } from "../notifications/index.ts";
 import {
   checkoutStatusSchema, paymentStatusSchema, type AdminOrderCursor, type AdminOrderFilters,
 } from "../orders/model.ts";
-import type {
-  FinancialExceptionCursor, PaymentMatchHistoryCursor, PaymentMatchStatus,
-} from "../reconciliation/index.ts";
+import { PAYMENT_MATCH_STATUSES } from "../reconciliation/model.ts";
+import type { FinancialExceptionCursor, PaymentMatchHistoryCursor } from "../reconciliation/index.ts";
 import {
   CONFLICT_SORT_FIELDS, DELIVERY_SORT_FIELDS, EXCEPTION_SORT_FIELDS, MATCH_SORT_FIELDS,
   ORDER_SORT_FIELDS, WORK_ITEM_SORT_FIELDS, ListQueryError, readListQuery, type ListPosition,
@@ -22,9 +22,7 @@ import { decodeListCursor, encodeListCursor } from "./list-cursor.ts";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const PAGE_KEYS = ["limit", "cursor", "q", "sort_by", "sort_order"];
 const DATED_PAGE_KEYS = [...PAGE_KEYS, "created_from", "created_to", "api_client_id"];
-const DELIVERY_STATUSES: readonly WebhookDeliveryStatus[] = [
-  "PENDING", "LEASED", "RETRY_WAIT", "ACKNOWLEDGED", "DEAD_LETTER",
-];
+const CONFLICT_FILTERS = ["ALL", ...LEDGER_CONFLICT_STATUSES] as const;
 
 function invalid(message = "查询参数校验失败"): never {
   throw new ListQueryError(message);
@@ -161,9 +159,7 @@ export function readLedgerConflictPageQuery(values: URLSearchParams, active: str
   const query = readListQuery(values, CONFLICT_SORT_FIELDS, "created_at", "asc");
   checkKeys(values, [...PAGE_KEYS, "status", "provider_account_key"]);
   const limit = pageLimit(values);
-  const status = choice<LedgerConflictStatus | "ALL">(single(values, "status") ?? "OPEN", [
-    "ALL", "OPEN", "IGNORED", "RESOLVED",
-  ]);
+  const status = choice(single(values, "status") ?? "OPEN", CONFLICT_FILTERS);
   const providerAccountKey = providerFilter(values, active);
   const externalId = query.sortBy === "external_event_id";
   const { position, encode } = pageCursor<LedgerConflictCursor>(
@@ -181,7 +177,7 @@ export function readPaymentMatchHistoryPageQuery(values: URLSearchParams) {
   const query = readListQuery(values, MATCH_SORT_FIELDS, "event_sequence", "asc");
   checkKeys(values, [...PAGE_KEYS, "status"]);
   const limit = pageLimit(values);
-  const status = choice<PaymentMatchStatus>(single(values, "status") ?? "SETTLED", ["SETTLED", "REVERSED"]);
+  const status = choice(single(values, "status") ?? "SETTLED", PAYMENT_MATCH_STATUSES);
   const { position, encode } = pageCursor<PaymentMatchHistoryCursor>(
     values, "matches", [query, status], () => null,
   );
@@ -213,7 +209,7 @@ export function readWebhookDeliveryPageQuery(values: URLSearchParams) {
   const clientIds = siteFilter(values);
   const limit = pageLimit(values);
   const raw = single(values, "status");
-  const status = raw === undefined ? null : choice(raw, DELIVERY_STATUSES);
+  const status = raw === undefined ? null : choice(raw, WEBHOOK_DELIVERY_STATUSES);
   // Unfiltered deliveries predate latest_only and must keep their original scope.
   const scope = [query, status, canonicalSiteFilterScope(clientIds)];
   if (latestOnly) scope.push("latest");

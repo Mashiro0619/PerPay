@@ -54,6 +54,7 @@ import {
   type LedgerConflictOperation,
   type LedgerConflictOperationRequest,
   type LedgerConflictPage,
+  LEDGER_CONFLICT_STATUSES,
   type LedgerConflictStatus,
   type LedgerConflictSummary,
   type LedgerConflictType,
@@ -782,7 +783,7 @@ export class LedgerStore {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) {
       throw new RangeError("ledger conflict list limit is invalid");
     }
-    if (status !== "ALL" && !LEDGER_CONFLICT_STATUSES.has(status)) {
+    if (status !== "ALL" && !LEDGER_CONFLICT_STATUSES.includes(status)) {
       throw new RangeError("ledger conflict status is invalid");
     }
     if (cursor !== null) {
@@ -973,12 +974,6 @@ const LEDGER_CONFLICT_TYPES = [
   "INVALID_DIRECTION",
   "INVALID_SHAPE",
 ] as const satisfies readonly LedgerConflictType[];
-
-const LEDGER_CONFLICT_STATUSES = new Set<LedgerConflictStatus>([
-  "OPEN",
-  "RESOLVED",
-  "IGNORED",
-]);
 
 const CONFLICT_COLUMNS = `
   conflict_id, provider_account_key, conflict_type, raw_page_id, raw_event_id,
@@ -2015,13 +2010,13 @@ function summarizeConflicts(
   providerAccountKey: string | null,
   rows: readonly ConflictSummaryRow[],
 ): LedgerConflictSummary {
-  const counts = new Map<LedgerConflictType, Record<"OPEN" | "RESOLVED" | "IGNORED", number>>();
+  const counts = new Map<LedgerConflictType, Record<LedgerConflictStatus, number>>();
   for (const type of LEDGER_CONFLICT_TYPES) {
     counts.set(type, { OPEN: 0, RESOLVED: 0, IGNORED: 0 });
   }
   for (const row of rows) {
     const byStatus = counts.get(row.conflict_type);
-    if (!byStatus || !LEDGER_CONFLICT_STATUSES.has(row.status)) {
+    if (!byStatus || !LEDGER_CONFLICT_STATUSES.includes(row.status)) {
       throw new Error("ledger conflict summary row is invalid");
     }
     byStatus[row.status] = toSafeInteger(row.conflict_count, "ledger conflict summary count");

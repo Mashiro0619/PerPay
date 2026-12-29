@@ -1,4 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
+import { LEDGER_CONFLICT_STATUSES } from "../ledger/model.ts";
+import { WEBHOOK_DELIVERY_STATUSES } from "../notifications/model.ts";
+import { FINANCIAL_EXCEPTION_STATUSES } from "../reconciliation/model.ts";
 import { prepareSiteResourceCheck } from "../sites/admin-scope.ts";
 import {
   buildSiteInClause,
@@ -107,45 +110,13 @@ export interface AdminWorkItemCursor {
   readonly kind: AdminWorkItemKind;
   readonly itemId: string;
 }
-interface AdminWorkItemBase {
-  readonly kind: AdminWorkItemKind;
-  readonly itemId: string;
-  readonly providerAccountKey: string;
-  readonly createdAt: number;
-  readonly actionableAt: number;
-  readonly orderId: string | null;
-  readonly ledgerEntryId: string | null;
-  readonly ignoredAt: number | null;
-  readonly ignoredBy: string | null;
-  readonly ended: boolean;
-}
-export interface AdminFinancialExceptionWorkItem extends AdminWorkItemBase {
-  readonly kind: "FINANCIAL_EXCEPTION";
-  readonly status: "OPEN" | "RESOLVED";
-  readonly exceptionType: string;
-  readonly candidateId: string | null;
-}
-export interface AdminLedgerConflictWorkItem extends AdminWorkItemBase {
-  readonly kind: "LEDGER_CONFLICT";
-  readonly status: "OPEN" | "RESOLVED" | "IGNORED";
-  readonly conflictType: string;
-  readonly externalEventId: string | null;
-}
-export interface AdminNotificationFailureWorkItem extends AdminWorkItemBase {
-  readonly kind: "NOTIFICATION_FAILURE";
-  readonly status:
-    "PENDING" | "LEASED" | "RETRY_WAIT" | "ACKNOWLEDGED" | "DEAD_LETTER";
-  readonly eventType: string;
-  readonly attemptCount: number;
-  readonly nextAttemptAt: number;
-  readonly lastErrorCode: string | null;
-  readonly deadLetteredAt: number | null;
-  readonly updatedAt: number;
-}
-export type AdminWorkItem =
-  | AdminFinancialExceptionWorkItem
-  | AdminLedgerConflictWorkItem
-  | AdminNotificationFailureWorkItem;
+
+// The row decoder is the boundary between nullable SQL columns and typed work items.
+export type AdminWorkItem = ReturnType<typeof mapWorkItem>;
+export type AdminFinancialExceptionWorkItem = Extract<AdminWorkItem, { kind: "FINANCIAL_EXCEPTION" }>;
+export type AdminLedgerConflictWorkItem = Extract<AdminWorkItem, { kind: "LEDGER_CONFLICT" }>;
+export type AdminNotificationFailureWorkItem = Extract<AdminWorkItem, { kind: "NOTIFICATION_FAILURE" }>;
+
 export interface AdminWorkItemPageInput {
   readonly apiClientId?: string;
   readonly apiClientIds?: readonly string[];
@@ -909,7 +880,11 @@ function validateInput(input: AdminWorkItemPageInput): void {
     throw new RangeError("administrator work item cursor is invalid");
   }
 }
-function mapWorkItem(row: WorkItemRow): AdminWorkItem {
+function assertItemStatus<S extends string>(value: string, allowed: readonly S[], kind: string): asserts value is S {
+  if (!allowed.includes(value as S)) throw new Error(`${kind} work item status is invalid`);
+}
+
+function mapWorkItem(row: WorkItemRow) {
   const base = {
     itemId: row.item_id,
     providerAccountKey: row.provider_account_key,
@@ -923,47 +898,36 @@ function mapWorkItem(row: WorkItemRow): AdminWorkItem {
   };
   switch (row.kind) {
     case "FINANCIAL_EXCEPTION":
-      if (row.status !== "OPEN" && row.status !== "RESOLVED")
-        throw new Error("financial work item status is invalid");
+      assertItemStatus(row.status, FINANCIAL_EXCEPTION_STATUSES, "financial");
       return {
         ...base,
         kind: row.kind,
         status: row.status,
         exceptionType: row.category,
         candidateId: row.candidate_id,
-      };
+      } as const;
     case "LEDGER_CONFLICT":
-      if (!["OPEN", "RESOLVED", "IGNORED"].includes(row.status))
-        throw new Error("ledger work item status is invalid");
+      assertItemStatus(row.status, LEDGER_CONFLICT_STATUSES, "ledger");
       return {
         ...base,
         kind: row.kind,
-        status: row.status as AdminLedgerConflictWorkItem["status"],
+        status: row.status,
         conflictType: row.category,
         externalEventId: row.external_event_id,
-      };
+      } as const;
     case "NOTIFICATION_FAILURE":
-      if (
-        ![
-          "PENDING",
-          "LEASED",
-          "RETRY_WAIT",
-          "ACKNOWLEDGED",
-          "DEAD_LETTER",
-        ].includes(row.status)
-      )
-        throw new Error("notification work item status is invalid");
+      assertItemStatus(row.status, WEBHOOK_DELIVERY_STATUSES, "notification");
       return {
         ...base,
         kind: row.kind,
-        status: row.status as AdminNotificationFailureWorkItem["status"],
+        status: row.status,
         eventType: row.category,
         attemptCount: safeInteger(row.attempt_count),
         nextAttemptAt: safeInteger(row.next_attempt_at),
         lastErrorCode: row.last_error_code,
         deadLetteredAt: nullableInteger(row.dead_lettered_at),
         updatedAt: safeInteger(row.updated_at),
-      };
+      } as const;
   }
 }
 function safeInteger(value: number | bigint | null): number {

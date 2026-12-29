@@ -25,12 +25,14 @@ const uuidV4Pattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export type WebhookTargetFormat = "NATIVE_JSON_V2" | "EPAY_V1" | "EPAY_V2";
-export type WebhookDeliveryStatus =
-  | "PENDING"
-  | "LEASED"
-  | "RETRY_WAIT"
-  | "ACKNOWLEDGED"
-  | "DEAD_LETTER";
+export const WEBHOOK_DELIVERY_STATUSES = Object.freeze([
+  "PENDING",
+  "LEASED",
+  "RETRY_WAIT",
+  "ACKNOWLEDGED",
+  "DEAD_LETTER",
+] as const);
+export type WebhookDeliveryStatus = (typeof WEBHOOK_DELIVERY_STATUSES)[number];
 export type WebhookAttemptOutcome =
   | "STARTED"
   | "ACKNOWLEDGED"

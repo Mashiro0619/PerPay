@@ -58,6 +58,7 @@ import {
   type FinancialOperationType,
   type MatchCandidate,
   type PaymentMatch,
+  PAYMENT_MATCH_STATUSES,
   type PaymentMatchStatus,
 } from "./model.ts";
 
@@ -311,7 +312,7 @@ interface ExceptionRow {
   readonly details_json: string;
   readonly details_fingerprint: string;
   readonly exception_fingerprint: string;
-  readonly status: "OPEN" | "RESOLVED";
+  readonly status: FinancialException["status"];
   readonly resolution_operation_id: string | null;
   readonly resolution_json: string | null;
   readonly resolution_fingerprint: string | null;
@@ -858,7 +859,7 @@ export class ReconciliationStore {
     limit = 100,
     requestedQuery?: ListQuery<MatchSort>,
   ): PaymentMatchHistoryPage {
-    if (!PAYMENT_MATCH_STATUSES.has(status)) {
+    if (!PAYMENT_MATCH_STATUSES.includes(status)) {
       throw new RangeError("payment match history status is invalid");
     }
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) {
@@ -1077,8 +1078,6 @@ const EXCEPTION_COLUMNS = `
          exception_fingerprint, status, resolution_operation_id,
          resolution_json, resolution_fingerprint, created_at, resolved_at
     FROM financial_exceptions`;
-
-const PAYMENT_MATCH_STATUSES = new Set<PaymentMatchStatus>(["SETTLED", "REVERSED"]);
 
 const ledgerById = statementFor(`
   SELECT ledger_entry_id, provider_account_key, semantic_fingerprint,
