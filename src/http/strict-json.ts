@@ -13,6 +13,11 @@ export class StrictJsonError extends Error {
 }
 
 export function parseStrictJson(bytes: Uint8Array, maximumDepth = 64): unknown {
+  return parseStrictJsonDocument(bytes, maximumDepth).value;
+}
+
+/** Keep the exact validated source when callers also need the original document. */
+export function parseStrictJsonDocument(bytes: Uint8Array, maximumDepth = 64): { text: string; value: unknown } {
   if (!(bytes instanceof Uint8Array) || !isUtf8(bytes)) {
     throw new StrictJsonError("INVALID_UTF8", "JSON must use valid UTF-8");
   }
@@ -24,7 +29,7 @@ export function parseStrictJson(bytes: Uint8Array, maximumDepth = 64): unknown {
     throw new StrictJsonError("INVALID_JSON", "request body is not valid JSON", { cause: error });
   }
   checkStructure(text, maximumDepth);
-  return value;
+  return { text, value };
 }
 
 // JSON.parse has validated the grammar. Read the source for duplicate names

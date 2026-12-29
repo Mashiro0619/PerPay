@@ -11,8 +11,8 @@ import {
   type AccountLogDetail,
   type AccountLogPage,
   type AccountLogPageRequest,
+  type RawResponseEvidence,
   type RawV3Response,
-  type VerifiedV3Response,
 } from "./types.ts";
 
 const UNSUPPORTED_PAGE_FIELD_REPRESENTATIONS = [
@@ -35,7 +35,7 @@ const UNSUPPORTED_DETAIL_FIELD_REPRESENTATIONS = [
 export function parseAccountLogPage(
   value: unknown,
   input: AccountLogPageRequest,
-  verified: VerifiedV3Response,
+  verified: RawResponseEvidence,
 ): AccountLogPage {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw pageError("response root must be an object", verified);
@@ -108,7 +108,7 @@ export function parseAccountLogPage(
 
 function normalizeDetail(
   value: unknown,
-  verified: VerifiedV3Response,
+  verified: RawResponseEvidence,
 ): AccountLogDetail {
   // Keep malformed details as raw evidence so the ledger can isolate each one.
   const record: Record<string, unknown> = value && typeof value === "object" && !Array.isArray(value)
@@ -155,7 +155,7 @@ function ownField(record: Record<string, unknown>, key: string): unknown {
 function rejectUnsupportedRepresentations(
   record: Record<string, unknown>,
   keys: readonly string[],
-  verified: VerifiedV3Response,
+  verified: RawResponseEvidence,
 ): void {
   for (const key of keys) {
     if (Object.hasOwn(record, key)) throw pageError("response contains unsupported field representations", verified);
@@ -235,7 +235,7 @@ export function validateRawResponse(response: RawV3Response): RawV3Response {
 
 function pageError(
   message: string,
-  verified: VerifiedV3Response,
+  verified: RawResponseEvidence,
   validationReason: "invalid_page_shape" | "inconsistent_page" = "invalid_page_shape",
 ): AlipayProviderError {
   const retryable = validationReason === "inconsistent_page";

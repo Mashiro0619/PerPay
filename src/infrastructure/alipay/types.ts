@@ -74,13 +74,8 @@ export interface AccountLogDetail {
 }
 
 /** Original response bytes after the configured provider signature has verified. */
-export interface VerifiedV3Response {
-  readonly body: string;
+export interface VerifiedV3Response extends RawResponseEvidence {
   readonly bodyBytes: Buffer;
-  readonly headers: V3Headers;
-  readonly status: number;
-  readonly traceId: string;
-  readonly signatureVerified: true;
 }
 
 export interface RawResponseEvidence {

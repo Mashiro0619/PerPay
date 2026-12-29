@@ -7,7 +7,7 @@ import {
   type AlipaySdkConfig,
 } from "alipay-sdk";
 
-import { parseStrictJson } from "../../http/strict-json.ts";
+import { parseStrictJsonDocument } from "../../http/strict-json.ts";
 import {
   AlipayProviderError,
   classifyTransportError,
@@ -170,18 +170,16 @@ export class SdkAlipayLedgerProvider implements LedgerProvider {
         message: "provider SDK completed without response evidence",
       });
     }
-    let parsed: unknown;
+    let document: ReturnType<typeof parseStrictJsonDocument>;
     try {
-      parsed = parseStrictJson(response.body);
+      document = parseStrictJsonDocument(response.body);
     } catch {
       throw invalidJsonResponse(response, requestId);
     }
-    const { buffer, byteOffset, byteLength } = response.body;
-    const bodyBytes = Buffer.from(buffer, byteOffset, byteLength);
-    return parseAccountLogPage(parsed, input, {
-      ...response,
-      body: bodyBytes.toString("utf8"),
-      bodyBytes,
+    return parseAccountLogPage(document.value, input, {
+      status: response.status,
+      headers: response.headers,
+      body: document.text,
       traceId: getHeader(response.headers, "alipay-trace-id") ?? requestId,
       signatureVerified: true,
     });
