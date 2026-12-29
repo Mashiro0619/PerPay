@@ -436,6 +436,24 @@ describe("LedgerIngestService", () => {
     });
   });
 
+  it("checks the actual page again in the transaction if its time changes after validation", async () => {
+    await withDatabase(async ({ store }) => {
+      const event = { ...detail("changed", "1.00", "2026-08-14 11:54:30") };
+      const provider = new ScriptedProvider([providerPage(1, 1, 1, false, [event])]);
+      const result = await serviceFor(provider, store, {
+        maxRequestsPerRun: 1,
+        clock() {
+          if (provider.requests.length) event.occurredAt = "2026-08-14 10:59:59";
+          return NOW;
+        },
+      }).run("changed-page");
+      assert.equal(result.status, "FAILED");
+      assert.equal(result.errorCode, "scan_failed");
+      assert.equal(store.getCursor()?.complete, false);
+      assert.deepEqual(store.listLedgerEntries(), []);
+    });
+  });
+
   it("retains evidence and rewinds when a signed page contains an out-of-window event", async () => {
     await withDatabase(async ({ database, store }) => {
       const provider = new ScriptedProvider([

@@ -10,7 +10,7 @@ import {
   COMPENSATION_TIERS,
   LEDGER_CURSOR_DEFAULT_OVERLAP_MILLISECONDS,
   formatProviderTimestamp,
-  parseOccurredAt,
+  PageTimestamps,
   responseFingerprint,
   rewindProviderWindowStart,
   type IngestRun,
@@ -272,14 +272,14 @@ export class LedgerIngestService {
         };
         const page = await this.#provider.queryPage(request);
         progress.pages += 1;
-        validateSegmentPage(page, activeSegment, run.pageSize);
+        const timestamps = validateSegmentPage(page, activeSegment, run.pageSize);
         const recorded = this.#store.recordSegmentPage({
           ingestRunId: run.ingestRunId,
           ingestSegmentId: activeSegment.ingestSegmentId,
           page,
           retryIntervalMilliseconds: scanIntervalMilliseconds,
           now: safeNow(this.#clock()),
-        });
+        }, timestamps);
         if (recorded.kind === "variant") return failed("pagination_variant", true);
         if (recorded.kind === "density_exceeded") return failed("pagination_density_exceeded", false);
         if (recorded.kind === "split") continue;
@@ -477,7 +477,7 @@ function validateSegmentPage(
   page: AccountLogPage,
   segment: IngestSegment,
   pageSize: number,
-): void {
+): PageTimestamps {
   if (!page || typeof page !== "object" || !Array.isArray(page.details)) {
     throw segmentPageError(page, "provider returned an invalid segment page", "invalid_page_shape");
   }
@@ -514,26 +514,17 @@ function validateSegmentPage(
   }
 
   const eventIds = new Set<string>();
-  const segmentStart = parseOccurredAt(segment.windowStart);
-  const segmentEnd = parseOccurredAt(segment.windowEnd);
-  for (const detail of page.details) {
-    if (detail.accountLogId !== null) {
-      if (eventIds.has(detail.accountLogId)) {
-        throw segmentPageError(page, "provider repeated an account-log identifier within a segment", "duplicate_event_id");
-      }
-      eventIds.add(detail.accountLogId);
+  const timestamps = new PageTimestamps();
+  const inWindow = timestamps.within(segment, page.details, id => {
+    if (eventIds.has(id)) {
+      throw segmentPageError(page, "provider repeated an account-log identifier within a segment", "duplicate_event_id");
     }
-    if (detail.occurredAt === null) continue;
-    let occurredAt: number;
-    try {
-      occurredAt = parseOccurredAt(detail.occurredAt);
-    } catch {
-      continue;
-    }
-    if (occurredAt < segmentStart || occurredAt > segmentEnd) {
-      throw segmentPageError(page, "provider returned an event outside the requested segment", "event_outside_window");
-    }
+    eventIds.add(id);
+  });
+  if (!inWindow) {
+    throw segmentPageError(page, "provider returned an event outside the requested segment", "event_outside_window");
   }
+  return timestamps;
 }
 
 function segmentPageError(page: AccountLogPage | null | undefined, message: string, validationReason: PageValidationReason): AlipayProviderError {

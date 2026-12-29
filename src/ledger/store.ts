@@ -27,8 +27,7 @@ import {
   pageVariantConflictFingerprintParts,
   parseAmountCents,
   parseDirection,
-  parseOccurredAt,
-  parseOccurredAtWithPrecision,
+  PageTimestamps,
   payloadFingerprint,
   requestFingerprint,
   responseFingerprint,
@@ -65,7 +64,6 @@ import {
   type LedgerListFilter,
   type LedgerWindow,
   type PageNormalizationResult,
-  type ParsedOccurredAt,
   type ProviderIdentityBinding,
   type ProviderIdentityActivation,
   type ProviderIdentityInput,
@@ -501,7 +499,7 @@ export class LedgerStore {
     };
   }
 
-  recordSegmentPage(input: RecordSegmentPageInput): RecordSegmentPageResult {
+  recordSegmentPage(input: RecordSegmentPageInput, preflight?: PageTimestamps): RecordSegmentPageResult {
     const requestedPage = prepareSegmentPage(input);
     const retryIntervalMilliseconds = validateRetryIntervalMilliseconds(
       input.retryIntervalMilliseconds ?? DEFAULT_RETRY_INTERVAL_MILLISECONDS,
@@ -525,7 +523,10 @@ export class LedgerStore {
       ) {
         throw new Error("ingest run no longer owns the active ledger window");
       }
-      const timestamps = segmentTimestamps(input.page.details, segment);
+      const timestamps = new PageTimestamps(preflight);
+      if (!timestamps.within(segment, input.page.details)) {
+        throw new RangeError("provider event is outside the ingest segment");
+      }
       const prepared: PreparedSegmentPage = {
         ...requestedPage,
         now: clampIngestWriteTime(connection, run, cursor, requestedPage.now),
@@ -1356,7 +1357,7 @@ function acceptPageEvents(
   connection: DatabaseSync,
   retained: StablePage,
   details: readonly AccountLogDetail[],
-  timestamps: ReadonlyMap<string, ParsedOccurredAt>,
+  timestamps: PageTimestamps,
   now: number,
 ): PageNormalizationResult[] {
   const { providerAccountKey, rawPageId } = retained.page;
@@ -1465,7 +1466,7 @@ const siblingMismatch = statementFor(`
 function normalizeAndInsert(
   connection: DatabaseSync,
   rawEvent: ReturnType<typeof insertRawEvent>,
-  timestamps: ReadonlyMap<string, ParsedOccurredAt>,
+  timestamps: PageTimestamps,
   sources: ReturnType<typeof ledgerPageSources>,
 ): PageNormalizationResult {
   const { providerAccountKey, rawPageId, rawEventId, externalEventId, observedAt: now } = rawEvent;
@@ -1501,8 +1502,7 @@ function normalizeAndInsert(
   let amountCents: number;
   let direction: LedgerEntry["direction"];
   try {
-    const occurrence = timestamps.get(rawEvent.occurredAtText ?? "")
-      ?? parseOccurredAtWithPrecision(rawEvent.occurredAtText);
+    const occurrence = timestamps.parse(rawEvent.occurredAtText);
     occurredAt = occurrence.milliseconds;
     occurredAtPrecisionMilliseconds = occurrence.precisionMilliseconds;
     amountCents = parseAmountCents(rawEvent.amountText);
@@ -2086,32 +2086,6 @@ function prepareSegmentPage(input: RecordSegmentPageInput): PreparedSegmentPage 
     headersJson: serializeHeaders(evidence.headers),
     responseHash: responseFingerprint(rawBody),
   };
-}
-
-// Validate the whole window before retaining evidence, including probes and repeats.
-// Valid times are also the normalized facts for this page, with their original precision.
-function segmentTimestamps(details: readonly AccountLogDetail[], segment: IngestSegment) {
-  const start = parseOccurredAt(segment.windowStart);
-  const end = parseOccurredAt(segment.windowEnd);
-  const timestamps = new Map<string, ParsedOccurredAt>();
-  for (const detail of details) {
-    const value = detail.occurredAt;
-    if (typeof value !== "string") continue;
-    const text = value.trim();
-    if (timestamps.has(text)) continue;
-    let parsed: ParsedOccurredAt;
-    try {
-      parsed = parseOccurredAtWithPrecision(text);
-    } catch {
-      // Keep the raw evidence. Normalization reports malformed fields in contract order.
-      continue;
-    }
-    if (parsed.milliseconds < start || parsed.milliseconds > end) {
-      throw new RangeError("provider event is outside the ingest segment");
-    }
-    timestamps.set(text, parsed);
-  }
-  return timestamps;
 }
 
 const lastSegmentTimes = statementFor(`

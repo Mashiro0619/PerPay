@@ -1,7 +1,7 @@
 import { encodeEvidence, sha256 } from "../infrastructure/evidence.ts";
 import type { ListPosition } from "../shared/list-query.ts";
 
-import { createLedgerParsers, providerSecond, type LedgerDirection } from "../shared/ledger-values.ts";
+import { createLedgerParsers, providerSecond, type LedgerDirection, type ParsedOccurredAt } from "../shared/ledger-values.ts";
 import type { LedgerConflictAdminAction, LedgerConflictType } from "../shared/ledger-conflict.ts";
 import type { AccountLogDetail, AccountLogPage } from "../infrastructure/alipay/types.ts";
 
@@ -680,6 +680,49 @@ export const { parseAmountCents, parseDirection, parseOccurredAtWithPrecision } 
 
 export function parseOccurredAt(value: string | null): number {
   return parseOccurredAtWithPrecision(value).milliseconds;
+}
+
+// Keep parsed values for one page. Each pass checks its own bounds and the
+// current text, including the segment actually owned by the write transaction.
+export class PageTimestamps {
+  readonly #values: Map<string, ParsedOccurredAt>;
+
+  constructor(preflight?: PageTimestamps) {
+    this.#values = preflight ? preflight.#values : new Map();
+  }
+
+  within(
+    segment: IngestSegment,
+    details: readonly AccountLogDetail[],
+    checkId?: (id: string) => void,
+  ): boolean {
+    const start = parseOccurredAt(segment.windowStart);
+    const end = parseOccurredAt(segment.windowEnd);
+    for (const detail of details) {
+      if (checkId && detail.accountLogId !== null) checkId(detail.accountLogId);
+      const value = detail.occurredAt;
+      if (typeof value !== "string") continue;
+      let time: ParsedOccurredAt;
+      try {
+        time = this.parse(value.trim());
+      } catch {
+        // Retain malformed evidence. Normalization reports errors in field order.
+        continue;
+      }
+      if (time.milliseconds < start || time.milliseconds > end) return false;
+    }
+    return true;
+  }
+
+  parse(text: string | null): ParsedOccurredAt {
+    if (text === null) return parseOccurredAtWithPrecision(null);
+    let time = this.#values.get(text);
+    if (!time) {
+      time = Object.freeze(parseOccurredAtWithPrecision(text));
+      this.#values.set(text, time);
+    }
+    return time;
+  }
 }
 
 export function formatProviderTimestamp(milliseconds: number): string {
