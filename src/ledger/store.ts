@@ -11,6 +11,7 @@ import { readByKey, statementFor } from "../database/statement.ts";
 import type { AccountLogDetail } from "../infrastructure/alipay/types.ts";
 import { ledgerPageSources } from "../reconciliation/payment-identity.ts";
 import {
+  COMPENSATION_TIERS,
   LEDGER_CURSOR_DEFAULT_OVERLAP_MILLISECONDS,
   LEDGER_MAX_RAW_EVENT_BYTES,
   LEDGER_MAX_RAW_PAGE_BYTES,
@@ -81,9 +82,6 @@ import {
 
 type DatabaseOwner = Pick<AppDatabase, "read" | "write">;
 
-const COMPENSATION_10M_INTERVAL_MILLISECONDS = 60 * 1_000;
-const COMPENSATION_1H_INTERVAL_MILLISECONDS = 60 * 60 * 1_000;
-const COMPENSATION_1D_INTERVAL_MILLISECONDS = 24 * 60 * 60 * 1_000;
 const DEFAULT_RETRY_INTERVAL_MILLISECONDS = 10 * 1_000;
 const PAGINATION_VARIANT_RETRY_MAXIMUM_MILLISECONDS = 5 * 1_000;
 const NON_RETRYABLE_COOLDOWN_MILLISECONDS = 15 * 60 * 1_000;
@@ -2723,6 +2721,16 @@ function writeIngestError(
   }
 }
 
+const createCompensation = statementFor(`
+  INSERT INTO ledger_compensation_state(provider_account_key, next_10m_at, next_1h_at, next_1d_at, updated_at)
+  VALUES ($providerAccountKey, $next10mAt, $next1hAt, $next1dAt, $updatedAt)
+`);
+const updateCompensation = statementFor(`
+  UPDATE ledger_compensation_state
+     SET next_10m_at = $next10mAt, next_1h_at = $next1hAt, next_1d_at = $next1dAt, updated_at = $updatedAt
+   WHERE provider_account_key = $providerAccountKey
+`);
+
 function advanceCompensationState(
   connection: DatabaseSync,
   providerAccountKey: string,
@@ -2730,43 +2738,27 @@ function advanceCompensationState(
   now: number,
 ): void {
   const existing = readCompensationState(connection, providerAccountKey);
-  // A longer sweep covers the shorter ones. Normal scans leave existing
-  // deadlines alone, even when a catch-up has taken them past their due time.
-  const daily = scanKind === "COMPENSATION_1D";
-  const hourly = daily || scanKind === "COMPENSATION_1H";
-  const short = hourly || scanKind === "COMPENSATION_10M";
-  const next10mAt = !existing || short
-    ? nextCompensationDueAt(now, COMPENSATION_10M_INTERVAL_MILLISECONDS)
-    : existing.next10mAt;
-  const next1hAt = !existing || hourly
-    ? nextCompensationDueAt(now, COMPENSATION_1H_INTERVAL_MILLISECONDS)
-    : existing.next1hAt;
-  const next1dAt = !existing || daily
-    ? nextCompensationDueAt(now, COMPENSATION_1D_INTERVAL_MILLISECONDS)
-    : existing.next1dAt;
-
-  if (existing === null) {
-    const inserted = connection.prepare(
-      `INSERT INTO ledger_compensation_state(
-         provider_account_key, next_10m_at, next_1h_at, next_1d_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?)`,
-    ).run(providerAccountKey, next10mAt, next1hAt, next1dAt, now);
-    assertChangedOnce(inserted.changes, "ledger compensation state insert");
-    return;
+  const next = {
+    providerAccountKey,
+    updatedAt: Math.max(now, existing?.updatedAt ?? now),
+    next10mAt: existing?.next10mAt ?? 0,
+    next1hAt: existing?.next1hAt ?? 0,
+    next1dAt: existing?.next1dAt ?? 0,
+  };
+  // The first completed run initializes every tier. Subsequent normal runs
+  // must leave even overdue sweeps untouched.
+  let covered = existing === null;
+  for (const tier of COMPENSATION_TIERS) {
+    covered ||= scanKind === tier.kind;
+    if (!covered) continue;
+    if (now > Number.MAX_SAFE_INTEGER - tier.interval) {
+      throw new RangeError("ledger compensation due time exceeds the safe integer range");
+    }
+    next[tier.dueKey] = now + tier.interval;
   }
-  const updated = connection.prepare(
-    `UPDATE ledger_compensation_state
-        SET next_10m_at = ?, next_1h_at = ?, next_1d_at = ?, updated_at = ?
-      WHERE provider_account_key = ?`,
-  ).run(next10mAt, next1hAt, next1dAt, Math.max(existing.updatedAt, now), providerAccountKey);
-  assertChangedOnce(updated.changes, "ledger compensation state update");
-}
-
-function nextCompensationDueAt(now: number, interval: number): number {
-  if (now > Number.MAX_SAFE_INTEGER - interval) {
-    throw new RangeError("ledger compensation due time exceeds the safe integer range");
-  }
-  return now + interval;
+  const statement = existing ? updateCompensation : createCompensation;
+  const result = statement(connection).run(next);
+  assertChangedOnce(result.changes, existing ? "ledger compensation state update" : "ledger compensation state insert");
 }
 
 function scanLaneForKind(scanKind: IngestScanKind): IngestScanLane {

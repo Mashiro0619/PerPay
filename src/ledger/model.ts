@@ -20,7 +20,18 @@ export const LEDGER_ENTRY_STATES = [
 ] as const;
 export type LedgerEntryState = typeof LEDGER_ENTRY_STATES[number];
 export type IngestRunStatus = "RUNNING" | "COMPLETED" | "PARTIAL" | "FAILED";
-export type IngestScanKind = "NORMAL" | "COMPENSATION_10M" | "COMPENSATION_1H" | "COMPENSATION_1D";
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+// Longest first. Completing a tier also covers all shorter sweeps.
+export const COMPENSATION_TIERS = [
+  { kind: "COMPENSATION_1D", dueKey: "next1dAt", interval: DAY, lookback: 7 * DAY },
+  { kind: "COMPENSATION_1H", dueKey: "next1hAt", interval: HOUR, lookback: 6 * HOUR },
+  { kind: "COMPENSATION_10M", dueKey: "next10mAt", interval: MINUTE, lookback: 10 * MINUTE },
+] as const;
+
+export type IngestScanKind = "NORMAL" | typeof COMPENSATION_TIERS[number]["kind"];
 export type IngestScanLane = "NORMAL" | "COMPENSATION";
 export type IngestSegmentState = "PENDING" | "SPLIT" | "COMPLETE";
 export type SegmentObservationKind = "OVERSIZED_PROBE" | "ACCEPTED_LEAF";
@@ -677,7 +688,7 @@ export function parseOccurredAt(value: string | null): number {
   return parseOccurredAtWithPrecision(value).milliseconds;
 }
 
-function formatProviderTimestamp(milliseconds: number): string {
+export function formatProviderTimestamp(milliseconds: number): string {
   if (!Number.isSafeInteger(milliseconds) || milliseconds < 0 || milliseconds % 1_000 !== 0) {
     throw new RangeError("provider timestamp is invalid");
   }
