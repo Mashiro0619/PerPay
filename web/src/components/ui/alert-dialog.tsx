@@ -2,10 +2,12 @@ import * as React from "react"
 import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog"
 import { cn } from "cn"
 
+import { useDialogRoot } from "@/hooks/use-dialog-root"
 import { Button } from "@/components/ui/button"
 
-function AlertDialog({ ...props }: AlertDialogPrimitive.Root.Props) {
-  return <AlertDialogPrimitive.Root data-slot="alert-dialog" {...props} />
+function AlertDialog(props: AlertDialogPrimitive.Root.Props) {
+  const root = useDialogRoot(props, AlertDialogContent)
+  return root && <AlertDialogPrimitive.Root data-slot="alert-dialog" {...root} />
 }
 
 function AlertDialogPortal({ ...props }: AlertDialogPrimitive.Portal.Props) {

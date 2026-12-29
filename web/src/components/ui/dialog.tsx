@@ -2,13 +2,15 @@ import * as React from "react"
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
 import { cn } from "cn"
 
+import { useDialogRoot } from "@/hooks/use-dialog-root"
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
 
 const DialogHasCloseContext = React.createContext(false)
 
-function Dialog({ ...props }: DialogPrimitive.Root.Props) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+function Dialog(props: DialogPrimitive.Root.Props) {
+  const root = useDialogRoot(props, DialogContent)
+  return root && <DialogPrimitive.Root data-slot="dialog" {...root} />
 }
 
 function DialogPortal({ ...props }: DialogPrimitive.Portal.Props) {
