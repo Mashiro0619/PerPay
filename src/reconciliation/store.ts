@@ -21,7 +21,7 @@ import { appendAuditEvent } from "../database/identity-store.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
-import { queueIndex } from "../database/queue-index.ts";
+import { queueIndex } from "../database/index-build.ts";
 import {
   advanceOrderTime,
   CHECKOUT_DEADLINE_SQL,

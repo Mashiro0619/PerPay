@@ -2,8 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import type { AppDatabase } from "./database.ts";
 
-const CHUNK_SIZE = 512n;
-type Source = "outbox_events" | "payment_orders" | "webhook_deliveries" | "financial_exceptions" | "ledger_conflicts";
+type Source = "ledger_entries" | "outbox_events" | "payment_orders" | "webhook_deliveries" | "financial_exceptions" | "ledger_conflicts";
 
 /** Index setup and each multi-statement slice must either finish or be retryable. */
 export function indexSavepoint<T>(connection: DatabaseSync, apply: () => T): T {
@@ -19,7 +18,7 @@ export function indexSavepoint<T>(connection: DatabaseSync, apply: () => T): T {
 }
 
 /** The caller decides when to sample the upper bound and publish a completed slice. */
-export function prepareRowidScan(connection: DatabaseSync, table: Source, insertSql: string) {
+export function prepareRowidScan(connection: DatabaseSync, table: Source, insertSql: string, pageSize: 256n | 512n = 512n) {
   const latest = connection.prepare(`SELECT COALESCE(MAX(rowid), 0) AS last FROM main.${table}`);
   latest.setReadBigInts(true);
   const insert = connection.prepare(insertSql);
@@ -28,10 +27,33 @@ export function prepareRowidScan(connection: DatabaseSync, table: Source, insert
     maximum: () => latest.get()!.last as bigint,
     append(last: bigint, maximum: bigint) {
       if (last >= maximum) return last;
-      const end = last + CHUNK_SIZE < maximum ? last + CHUNK_SIZE : maximum;
+      const end = last + pageSize < maximum ? last + pageSize : maximum;
       insert.run(last, end);
       return end;
     },
+  };
+}
+
+// Unlike a one-time build, a queue must consume later inserts, including
+// backdated entries. Triggers keep rows already seen by this connection current.
+export function queueIndex(source: Source, initialize: string, append: string) {
+  const indexes = new WeakMap<DatabaseSync, { last: bigint; scan: ReturnType<typeof prepareRowidScan> }>();
+  return (db: DatabaseSync, onePage = false) => {
+    if (db.isTransaction) throw new Error("queue refresh must run outside a transaction");
+    let index = indexes.get(db);
+    if (!index) {
+      index = indexSavepoint(db, () => {
+        db.exec(initialize);
+        return { last: 0n, scan: prepareRowidScan(db, source, append, 256n) };
+      });
+      indexes.set(db, index);
+    }
+    const maximum = index.scan.maximum();
+    while (index.last < maximum) {
+      index.last = index.scan.append(index.last, maximum);
+      if (onePage) break;
+    }
+    return index.last < maximum;
   };
 }
 
