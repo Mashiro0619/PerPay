@@ -14,7 +14,7 @@ import {
   type CheckoutAssetVersions,
 } from "../shared/checkout-asset.ts";
 import {
-  applyCheckoutThemeConfigToDisplay,
+  extractCheckoutThemeConfig,
   type CheckoutThemeConfig,
 } from "../shared/checkout-display.ts";
 import { siteConfigurationSchema, type SiteConfiguration } from "../sites/model.ts";
@@ -236,13 +236,13 @@ function assertOwnerExists(connection: DatabaseSync, type: CheckoutAssetOwnerTyp
 function summarizeThemeConfigDiff(
   previous: Record<string, unknown>,
   next: Record<string, unknown>,
+  fields: Iterable<string> = new Set([...Object.keys(previous), ...Object.keys(next)]),
 ): readonly string[] {
-  const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
   const changed: string[] = [];
-  for (const key of keys) {
-    if (JSON.stringify(previous[key] ?? null) !== JSON.stringify(next[key] ?? null)) {
-      changed.push(key);
-    }
+  for (const key of fields) {
+    const before = previous[key] ?? null;
+    const after = next[key] ?? null;
+    if (before !== after && JSON.stringify(before) !== JSON.stringify(after)) changed.push(key);
   }
   return changed.sort();
 }
@@ -276,34 +276,35 @@ function boundSites(connection: DatabaseSync, themeId: string, ordered: boolean)
   }>;
 }
 
-function planThemeSync(connection: DatabaseSync, theme: StoredTheme) {
+function planThemeSync(connection: DatabaseSync, theme: StoredTheme, prepareWrites = false) {
   const themeId = theme.theme_id;
-  const themeConfig = checkoutThemeConfigSchema.parse(JSON.parse(theme.theme_config));
-  const rows = boundSites(connection, themeId, true);
-  const sites = rows.map((row) => {
-    const current = siteConfigurationSchema.parse(JSON.parse(row.configuration));
-    const display = applyCheckoutThemeConfigToDisplay(current.policy.display, themeConfig, themeId);
-    const changedFields = summarizeThemeConfigDiff(current.policy.display, { ...display });
-    return {
-      preview: {
-        client_id: row.client_id,
-        name: current.name,
-        revision: Number(row.revision),
-        changed_fields: changedFields,
-      },
-      updatedAt: Number(row.updated_at),
-      configuration: changedFields.length
-        ? { ...current, policy: { ...current.policy, display } }
-        : null,
-    };
+  const config = checkoutThemeConfigSchema.parse(JSON.parse(theme.theme_config));
+  // A legacy theme can carry private site fields. Apply only the visual whitelist and this binding.
+  const patch = { ...extractCheckoutThemeConfig(config), checkout_theme_id: themeId };
+  const fields = Object.keys(patch);
+  const updates: Array<{
+    site: { client_id: string; revision: number; changed_fields: readonly string[] };
+    configuration: SiteConfiguration;
+    updatedAt: number;
+  }> = [];
+
+  const sites = boundSites(connection, themeId, true).map((row) => {
+    const configuration = siteConfigurationSchema.parse(JSON.parse(row.configuration));
+    const display = configuration.policy.display;
+    const changed = summarizeThemeConfigDiff(display, patch, fields);
+    const site = { client_id: row.client_id, name: configuration.name, revision: Number(row.revision), changed_fields: changed };
+    if (prepareWrites && changed.length) {
+      Object.assign(display, patch);
+      updates.push({ site, configuration, updatedAt: Number(row.updated_at) });
+    }
+    return site;
   });
   const revision = Number(theme.revision);
-  const previewSites = sites.map((site) => site.preview);
   // Include unchanged sites too. A new binding or edit invalidates the entire confirmation.
   const token = createHash("sha256")
-    .update(JSON.stringify([themeId, revision, previewSites]))
+    .update(JSON.stringify([themeId, revision, sites]))
     .digest("hex");
-  return { sites, preview: { revision, preview_token: token, sites: previewSites } };
+  return { updates, preview: { revision, preview_token: token, sites } };
 }
 
 function writeThemeBinding(
@@ -531,18 +532,16 @@ export class CheckoutThemeStore {
         revision: parsed.revision,
         conflict: "收银台主题已更新，请刷新后再同步。",
       });
-      const plan = planThemeSync(connection, current);
+      const plan = planThemeSync(connection, current, true);
       if (parsed.preview_token !== plan.preview.preview_token) {
         throw new CheckoutThemeError(
           "theme_revision_conflict",
           "绑定网站或网站设置已变化，请重新核对同步清单。",
         );
       }
-      let syncedSiteCount = 0;
-      for (const { preview, updatedAt, configuration } of plan.sites) {
-        if (!configuration) continue;
-        writeThemeBinding(connection, themeId, preview, configuration, audit, Math.max(now, updatedAt), preview.changed_fields);
-        syncedSiteCount++;
+      const syncedSiteCount = plan.updates.length;
+      for (const { site, configuration, updatedAt } of plan.updates) {
+        writeThemeBinding(connection, themeId, site, configuration, audit, Math.max(now, updatedAt), site.changed_fields);
       }
       appendAuditEvent(connection, {
         ...adminAction(audit, now),
