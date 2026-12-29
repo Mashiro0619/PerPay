@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { AlipayAccountStore } from "../alipay-accounts/store.ts";
 import { auditChanges } from "../audit/context.ts";
 import type { AppDatabase } from "../database/database.ts";
-import { statementFor } from "../database/statement.ts";
+import { lastStatement, statementFor } from "../database/statement.ts";
 import { IdentityTransaction } from "../database/identity-store.ts";
 import type { EpayStore } from "../epay/store.ts";
 import { collectionCodeError } from "../shared/collection-code.ts";
@@ -73,7 +73,8 @@ function singleton<Row>(columns: string) {
 
 const readDisplay = singleton<DisplayRow>("system_name, checkout_not_found_detail, dashboard_chart_type");
 const readPolicy = singleton<PolicyRow>(`revision, ${COLLECTION_FIELDS.join(", ")}`);
-const readAudit = singleton<Record<string, unknown> & { revision: number | bigint }>(
+type AuditRow = Pick<ConfigurationRow, "revision" | typeof SETTINGS_AUDIT_FIELDS[number]>;
+const readAudit = singleton<AuditRow>(
   `revision, ${SETTINGS_AUDIT_FIELDS.join(", ")}`,
 );
 const readConfiguration = singleton<ConfigurationRow>(`
@@ -84,10 +85,9 @@ const readConfiguration = singleton<ConfigurationRow>(`
     ORDER BY created_at ASC, account_id ASC LIMIT 1) AS provider_account_key
 `);
 
-function settingsAuditView(connection: DatabaseSync) {
-  const row = readAudit(connection);
-  if (typeof row.admin_access === "string") row.admin_access = JSON.parse(row.admin_access);
-  return row;
+function settingsAuditView(row: AuditRow) {
+  const access = row.admin_access;
+  return { ...row, admin_access: typeof access === "string" ? JSON.parse(access) : access };
 }
 
 function collectionPolicy(row: PolicyRow) {
@@ -169,7 +169,7 @@ export class RuntimeSettingsStore {
 
   saveAdminAccess(input: AdminAccessInput, audit: SettingsAuditContext): void {
     const access = { enabled: input.enabled, cidrs: input.cidrs };
-    this.#database.write((connection) => updateSettings(connection, audit, {
+    this.#database.write((connection) => updateSettings(connection, audit, readAudit, {
       revision: input.revision,
       now: Date.now(),
       action: "settings.admin_access_updated",
@@ -212,28 +212,29 @@ export class RuntimeSettingsStore {
     return this.#database.read(connection => collectionPolicy(readPolicy(connection)));
   }
 
+  #saveRuntime(audit: SettingsAuditContext, update: SettingsUpdate): InstanceRuntimeSettingsSnapshot {
+    return this.#database.write(db => instanceSnapshot(updateSettings(db, audit, readConfiguration, update)));
+  }
+
   saveCollectionPolicy(
     input: CollectionPolicyInput,
     audit: SettingsAuditContext,
     now = Date.now(),
   ): InstanceRuntimeSettingsSnapshot {
     const parsed = collectionPolicyInputSchema.parse(input);
-    return this.#database.write((connection) => {
-      updateSettings(connection, audit, {
-        revision: parsed.revision,
-        now,
-        action: "settings.collection_policy_updated",
-        values: {
-          provider_timeout_milliseconds: parsed.timeout_milliseconds,
-          provider_scan_interval_milliseconds: parsed.scan_interval_seconds * 1000,
-          provider_active_scan_interval_milliseconds: parsed.active_scan_interval_seconds * 1000,
-          provider_minimum_scan_interval_milliseconds: parsed.minimum_scan_interval_seconds * 1000,
-          provider_safety_lag_milliseconds: parsed.safety_lag_seconds * 1000,
-          provider_maximum_success_age_milliseconds: parsed.maximum_success_age_seconds * 1000,
-        },
-        paymentRevisionChanged: true,
-      });
-      return instanceSnapshot(readConfiguration(connection));
+    return this.#saveRuntime(audit, {
+      revision: parsed.revision,
+      now,
+      action: "settings.collection_policy_updated",
+      values: {
+        provider_timeout_milliseconds: parsed.timeout_milliseconds,
+        provider_scan_interval_milliseconds: parsed.scan_interval_seconds * 1000,
+        provider_active_scan_interval_milliseconds: parsed.active_scan_interval_seconds * 1000,
+        provider_minimum_scan_interval_milliseconds: parsed.minimum_scan_interval_seconds * 1000,
+        provider_safety_lag_milliseconds: parsed.safety_lag_seconds * 1000,
+        provider_maximum_success_age_milliseconds: parsed.maximum_success_age_seconds * 1000,
+      },
+      paymentRevisionChanged: true,
     });
   }
 
@@ -242,20 +243,17 @@ export class RuntimeSettingsStore {
     audit: SettingsAuditContext,
     now = Date.now(),
   ): InstanceRuntimeSettingsSnapshot {
-    return this.#database.write((connection) => {
-      const values = {
-        checkout_key_rotation_days: input.checkout_key_rotation_days,
-        checkout_terminal_observation_seconds: input.checkout_terminal_observation_seconds,
-      };
-      updateSettings(connection, audit, {
-        revision: input.revision,
-        now,
-        action: "settings.advanced_updated",
-        values,
-        details: values,
-        paymentRevisionChanged: false,
-      });
-      return instanceSnapshot(readConfiguration(connection));
+    const values = {
+      checkout_key_rotation_days: input.checkout_key_rotation_days,
+      checkout_terminal_observation_seconds: input.checkout_terminal_observation_seconds,
+    };
+    return this.#saveRuntime(audit, {
+      revision: input.revision,
+      now,
+      action: "settings.advanced_updated",
+      values,
+      details: values,
+      paymentRevisionChanged: false,
     });
   }
 
@@ -264,16 +262,13 @@ export class RuntimeSettingsStore {
     audit: SettingsAuditContext,
     now = Date.now(),
   ): InstanceRuntimeSettingsSnapshot {
-    return this.#database.write((connection) => {
-      const { revision, interval_seconds, keep_count } = input;
-      updateSettings(connection, audit, {
-        revision,
-        now,
-        action: "settings.backup_updated",
-        values: { backup_interval_seconds: interval_seconds, backup_keep_count: keep_count },
-        details: { interval_seconds, keep_count },
-      });
-      return instanceSnapshot(readConfiguration(connection));
+    const { revision, interval_seconds, keep_count } = input;
+    return this.#saveRuntime(audit, {
+      revision,
+      now,
+      action: "settings.backup_updated",
+      values: { backup_interval_seconds: interval_seconds, backup_keep_count: keep_count },
+      details: { interval_seconds, keep_count },
     });
   }
 
@@ -282,7 +277,7 @@ export class RuntimeSettingsStore {
     audit: SettingsAuditContext,
     now = Date.now(),
   ): void {
-    this.#database.write((connection) => updateSettings(connection, audit, {
+    this.#database.write((connection) => updateSettings(connection, audit, readAudit, {
       revision: input.revision,
       now,
       action: "settings.display_updated",
@@ -359,9 +354,16 @@ interface SettingsUpdate {
   paymentRevisionChanged?: boolean;
 }
 
-function updateSettings(connection: DatabaseSync, audit: SettingsAuditContext, update: SettingsUpdate): void {
+const writeConfiguration = lastStatement();
+
+function updateSettings<Row extends AuditRow>(
+  connection: DatabaseSync,
+  audit: SettingsAuditContext,
+  readUpdated: (connection: DatabaseSync) => Row,
+  update: SettingsUpdate,
+): Row {
   const { revision, now, action, values, paymentRevisionChanged } = update;
-  const before = settingsAuditView(connection);
+  const before = settingsAuditView(readAudit(connection));
   const current = safeInteger(before.revision, "runtime configuration revision");
   if (current !== revision) {
     throw new SettingsError(
@@ -374,7 +376,7 @@ function updateSettings(connection: DatabaseSync, audit: SettingsAuditContext, u
   const columns = SETTINGS_AUDIT_FIELDS.filter((column) => Object.hasOwn(values, column));
   const assignments = columns.map((column) => `${column} = ?`);
   if (paymentRevisionChanged) assignments.push("payment_revision = payment_revision + 1");
-  const updated = connection.prepare(
+  const updated = writeConfiguration(connection,
     `UPDATE runtime_configuration
         SET ${assignments.join(", ")}, revision = revision + 1, updated_at = max(updated_at, ?)
       WHERE singleton_key = 1 AND revision = ?`,
@@ -383,7 +385,9 @@ function updateSettings(connection: DatabaseSync, audit: SettingsAuditContext, u
     throw new SettingsError("settings_revision_conflict", "settings changed concurrently");
   }
 
-  const changes = auditChanges(before, settingsAuditView(connection), SETTINGS_AUDIT_FIELDS);
+  // Audit and apply the same stored values, including any changes made by UPDATE triggers.
+  const after = readUpdated(connection);
+  const changes = auditChanges(before, settingsAuditView(after), SETTINGS_AUDIT_FIELDS);
   new IdentityTransaction(connection).appendAudit({
     context: { changes, siteId: null, siteName: null },
     occurredAt: now,
@@ -401,4 +405,5 @@ function updateSettings(connection: DatabaseSync, audit: SettingsAuditContext, u
       ...(paymentRevisionChanged !== undefined ? { payment_revision_changed: paymentRevisionChanged } : {}),
     },
   });
+  return after;
 }
