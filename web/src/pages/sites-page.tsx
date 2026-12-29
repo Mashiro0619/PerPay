@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
 import {
@@ -239,15 +239,11 @@ function buildSiteColumns(range: RangeDays): ColumnDef<SiteRowView>[] {
   ];
 }
 
-function SiteGridCard({
-  item,
-  single,
-  onOpen,
-}: {
-  item: SiteRowView;
+const SiteGridCard = memo(function SiteGridCard(item: SiteRowView & {
   single: boolean;
   onOpen: (to: string) => void;
 }) {
+  const { single, onOpen } = item;
   return (
     <Card
       onClick={(e) => {
@@ -346,7 +342,7 @@ function SiteGridCard({
       </div>
     </Card>
   );
-}
+});
 
 export function SitesPage() {
   const navigate = useNavigate();
@@ -730,7 +726,7 @@ export function SitesPage() {
               {siteItems.map((item) => (
                 <SiteGridCard
                   key={item.row.client_id}
-                  item={item}
+                  {...item}
                   single={isSingleCard}
                   onOpen={navigate}
                 />

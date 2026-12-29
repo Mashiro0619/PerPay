@@ -23,14 +23,27 @@ export function canCollect(account: AlipayAccount) {
   return account.enabled && account.configured && account.environment === "PRODUCTION";
 }
 
+const collection = {
+  paused: { label: "已暂停", tone: "muted" },
+  missing: { label: "账号待核对", tone: "neutral" },
+  disabled: { label: "账号已停用", tone: "warning" },
+  unconfigured: { label: "账号待配置", tone: "warning" },
+  waiting: { label: "查账未就绪", tone: "warning" },
+  ready: { label: "接单中", tone: "success" },
+} as const satisfies Record<string, LabelSpec>;
+
 // A site may have several routes. One usable account is enough.
 export function siteCollectionStatus(accepting: boolean, bound: readonly AlipayAccount[]): LabelSpec {
-  if (!accepting) return { label: "已暂停", tone: "muted" };
-  if (!bound.length) return { label: "账号待核对", tone: "neutral" };
-  const enabled = bound.filter(canCollect);
-  if (!enabled.length) {
-    return { label: bound.every(a => !a.enabled) ? "账号已停用" : "账号待配置", tone: "warning" };
+  if (!accepting) return collection.paused;
+  if (!bound.length) return collection.missing;
+  let status: keyof typeof collection = "disabled";
+  for (const account of bound) {
+    if (canCollect(account)) {
+      if (account.health?.collection_ready) return collection.ready;
+      status = "waiting";
+    } else if (account.enabled && status === "disabled") {
+      status = "unconfigured";
+    }
   }
-  if (enabled.some(a => a.health?.collection_ready)) return { label: "接单中", tone: "success" };
-  return { label: "查账未就绪", tone: "warning" };
+  return collection[status];
 }

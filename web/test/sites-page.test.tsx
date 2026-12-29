@@ -1,6 +1,6 @@
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { api } from "../src/api/client";
+import { api, queryClient } from "../src/api/client";
 import { SitesPage } from "../src/pages/sites-page";
 import { renderInRouter } from "./admin-render";
 
@@ -47,4 +47,33 @@ it("cancels unsent website searches on reset and keeps catalog shares separate f
     { range: 7, sort_by: "amount", limit: 50 },
   ]);
   expect(screen.getByText(/本页合计/)).toHaveTextContent("¥250.00");
+});
+
+it("keeps an open settings menu with the same site through sorting and removes it with its owner", async () => {
+  const row = (client_id: string) => ({
+    client_id, name: "同名网站", accepting_orders: true, notifications_enabled: true,
+    confirmed_amount_cents: 100, confirmed_count: 1, pending_orders: 0, work_items: 0,
+  });
+  const list = vi.spyOn(api, "listSiteOverview");
+  let ids = ["first", "second"];
+  list.mockImplementation(async () => ({
+    data: { data: ids.map(row), page: { next_cursor: null } },
+    error: undefined,
+    response: Response.json({}),
+  }));
+  renderInRouter(<SitesPage />, { initialEntries: ["/sites"] });
+  const [first] = await screen.findAllByRole("button", { name: "同名网站 配置菜单" });
+  fireEvent.keyDown(first!, { key: "ArrowDown" });
+  expect(await screen.findByRole("menuitem", { name: "接口接入" })).toBeVisible();
+
+  async function refresh(next: string[]) {
+    ids = next;
+    await act(async () => queryClient.refetchQueries({ queryKey: ["sites-overview-page"] }));
+  }
+  await refresh(["second", "first"]);
+  await waitFor(() => expect(screen.getAllByRole("button", { name: "同名网站 配置菜单" })[1]).toBe(first));
+  expect(first).toHaveAttribute("aria-expanded", "true");
+  await refresh(["second", "new"]);
+  expect(await screen.findByTitle("new")).toBeVisible();
+  expect(screen.queryByRole("menu")).toBeNull();
 });
