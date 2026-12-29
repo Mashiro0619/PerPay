@@ -515,6 +515,20 @@ const parsedSiteConfigurationCache = new WeakMap<
   Map<string, { readonly revision: number; readonly raw: string; readonly configuration: SiteConfiguration }>
 >();
 
+// Validated site configurations are JSON trees. Copy mutable containers, keeping
+// primitive values such as embedded logos and custom CSS out of the clone buffer.
+function configurationDraft<T>(value: T): T {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(configurationDraft) as T;
+  const copy = { ...value };
+  for (const key in copy) {
+    if (!Object.hasOwn(copy, key)) continue;
+    const child = copy[key];
+    if (child && typeof child === "object") copy[key] = configurationDraft(child);
+  }
+  return copy;
+}
+
 function mapSite(row: SiteRow, connection: DatabaseSync): SiteSnapshot {
   let cache = parsedSiteConfigurationCache.get(connection);
   if (!cache) {
@@ -536,7 +550,7 @@ function mapSite(row: SiteRow, connection: DatabaseSync): SiteSnapshot {
     apiClientId,
     revision,
     // Callers can edit returned drafts. Only this private cache owns the parsed value.
-    configuration: structuredClone(entry.configuration),
+    configuration: configurationDraft(entry.configuration),
     secrets: { api_secret: Boolean(row.has_api_secret), webhook_secret: Boolean(row.has_webhook_secret) },
     webhookKeyId: typeof row.webhook_key_id === "string" ? row.webhook_key_id : null,
     apiKeyId: row.api_fingerprint ? apiKeyId(row.api_fingerprint) : null,

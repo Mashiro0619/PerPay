@@ -16,6 +16,29 @@ function prepared() {
   return { ...f, store, input };
 }
 describe("website transactional store", () => {
+  it("isolates nested drafts returned from the same validated website configuration", () => {
+    const f = prepared();
+    try {
+      const input = f.input();
+      input.configuration.policy.display.checkout_faq = [{ q: "如何付款？", a: "请按页面金额付款。" }];
+      input.configuration.policy.display.checkout_confirmed_guide = {
+        title: "付款成功", body: null, cta_label: null, cta_url: null,
+      };
+      const created = f.store.create(input, audit);
+      const expected = structuredClone(created.configuration);
+      const { policy, collection } = created.configuration;
+      policy.display.checkout_faq[0]!.q = "改动";
+      policy.display.checkout_confirmed_guide!.title = "改动";
+      policy.orders.order_ttl_seconds = 60;
+      collection!.accounts[0]!.weight = 99;
+      const listed = f.store.list()[0]!;
+      assert.deepEqual(listed.configuration, expected);
+      listed.configuration.policy.display.checkout_faq.length = 0;
+      listed.configuration.collection!.accounts.length = 0;
+      assert.deepEqual(f.store.get(created.clientId)!.configuration, expected);
+    } finally { f.close(); }
+  });
+
   it("forgets the uncommitted grace table after a v55 upgrade rolls back", () => {
     const db = new DatabaseSync(":memory:");
     try {
