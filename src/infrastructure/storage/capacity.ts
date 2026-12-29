@@ -24,12 +24,25 @@ export class StorageCapacityError extends Error {
     this.requiredBytes = requiredBytes;
   }
 }
+const fileLabels = {
+  "": "database",
+  "-wal": "database WAL",
+  "-journal": "database rollback journal",
+};
+
+/** The main file must exist. Only absent SQLite sidecars count as zero bytes. */
+export function sqliteFileSize(path: string, suffix: keyof typeof fileLabels, invalidFile?: string): bigint {
+  const stats = lstatSync(path + suffix, { bigint: true, throwIfNoEntry: suffix === "" });
+  if (!stats) return 0n;
+  if (!stats.isFile() || stats.isSymbolicLink() || stats.nlink !== 1n || stats.size < 0n) {
+    throw new Error(invalidFile ?? `${fileLabels[suffix]} must be an ordinary file with one link`);
+  }
+  return stats.size;
+}
 
 export function databaseStorageFootprintBytes(databasePath: string): bigint {
   const path = resolve(databasePath);
-  return ordinaryFileSize(path, "database") +
-    optionalOrdinaryFileSize(`${path}-wal`, "database WAL") +
-    optionalOrdinaryFileSize(`${path}-journal`, "database rollback journal");
+  return sqliteFileSize(path, "") + sqliteFileSize(path, "-wal") + sqliteFileSize(path, "-journal");
 }
 
 export function inspectDatabaseStorageHeadroom(databasePath: string): StorageHeadroom {
@@ -40,9 +53,9 @@ export function inspectDatabaseStorageHeadroom(databasePath: string): StorageHea
 }
 
 export function assertBackupStorageHeadroom(sourcePath: string, targetDirectory: string): void {
-  const sourceBytes = databaseStorageFootprintBytes(resolve(sourcePath));
+  const sourceBytes = databaseStorageFootprintBytes(sourcePath);
   const headroom = inspectStorageHeadroom(
-    resolve(targetDirectory),
+    targetDirectory,
     sourceBytes + BACKUP_WRITE_RESERVE_BYTES,
   );
   if (!headroom.sufficient) {
@@ -51,7 +64,7 @@ export function assertBackupStorageHeadroom(sourcePath: string, targetDirectory:
 }
 
 export function inspectStorageHeadroom(path: string, requiredBytes: bigint): StorageHeadroom {
-  requireNonNegative(requiredBytes, "required storage");
+  if (requiredBytes < 0n) throw new RangeError("required storage must not be negative");
   const stats = statfsSync(resolve(path), { bigint: true });
   if (stats.bsize <= 0n || stats.bavail < 0n) {
     throw new Error("filesystem capacity information is invalid");
@@ -62,29 +75,4 @@ export function inspectStorageHeadroom(path: string, requiredBytes: bigint): Sto
     requiredBytes,
     sufficient: availableBytes >= requiredBytes,
   });
-}
-
-function ordinaryFileSize(path: string, label: string): bigint {
-  const stats = lstatSync(path, { bigint: true });
-  if (!stats.isFile() || stats.isSymbolicLink() || stats.nlink !== 1n || stats.size < 0n) {
-    throw new Error(`${label} must be an ordinary file with one link`);
-  }
-  return stats.size;
-}
-
-function optionalOrdinaryFileSize(path: string, label: string): bigint {
-  try {
-    return ordinaryFileSize(path, label);
-  } catch (error) {
-    if (isFileSystemError(error, "ENOENT")) return 0n;
-    throw error;
-  }
-}
-
-function isFileSystemError(error: unknown, code: string): boolean {
-  return error instanceof Error && "code" in error && error.code === code;
-}
-
-function requireNonNegative(value: bigint, label: string): void {
-  if (value < 0n) throw new RangeError(`${label} must not be negative`);
 }
