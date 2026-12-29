@@ -648,7 +648,7 @@ export class CheckoutThemeStore {
       return {
         ...mapAssetMeta(row),
         sha256: row.sha256,
-        content: new Uint8Array(row.content),
+        content: row.content,
       };
     });
   }

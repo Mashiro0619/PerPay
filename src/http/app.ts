@@ -810,7 +810,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     context.header("cross-origin-resource-policy", "same-origin");
     context.header("content-disposition", `inline; filename=checkout-${kind}.${ext}`);
     context.header("cache-control", context.req.query("v") === image.version ? "private, max-age=300" : "no-store");
-    return context.body(Buffer.from(image.content));
+    const { buffer, byteOffset, byteLength } = image.content;
+    return context.body(buffer instanceof ArrayBuffer
+      ? Buffer.from(buffer, byteOffset, byteLength)
+      : Buffer.from(image.content));
   }
 
   app.get("/api/public/v1/checkouts/:token/logo.png", checkoutAdmission, context =>

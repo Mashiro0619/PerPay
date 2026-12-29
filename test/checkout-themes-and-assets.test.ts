@@ -548,7 +548,12 @@ describe("CheckoutThemeStore lifecycle, syncing, and site->theme asset fallback"
       assert.equal(listed?.assets.support_qr_version, themeSupportQr.version);
       assert.equal(resolvedVersions.support_qr_version, null);
       assert.equal(store.resolveSiteAsset(site.clientId, theme.theme_id, "support_qr"), null);
-      assert.equal(store.resolveSiteAsset(site.clientId, theme.theme_id, "banner")?.owner_type, "theme");
+      const inherited = store.resolveSiteAsset(site.clientId, theme.theme_id, "banner");
+      assert.equal(inherited?.owner_type, "theme");
+      const other = store.getAsset("theme", theme.theme_id, "banner")!;
+      inherited.content.fill(0);
+      assert.deepEqual(other.content, new Uint8Array(bannerPng));
+      assert.deepEqual(store.resolveSiteAsset(site.clientId, theme.theme_id, "banner")?.content, other.content);
 
       // Stale revision fails with theme_revision_conflict.
       assert.throws(
