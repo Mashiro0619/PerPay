@@ -2,6 +2,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { z } from "zod";
+import { statementFor } from "../database/statement.ts";
 import { ALIPAY_CHANNEL, type OrderProjection } from "./model.ts";
 
 const id = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
@@ -71,14 +72,34 @@ interface PaymentEventRow extends PaymentEvidence {
 
 // Never join the latest match to an earlier confirmation. Every event is tied to
 // its own financial operation and original evidence, including after reversal.
-const eventSelect = `SELECT log.sequence, log.event_id, log.client_id, log.order_id,
+const eventFields = `log.sequence, log.event_id, log.client_id, log.order_id,
     e.event_type, e.aggregate_version, e.created_at, e.payload_json, o.metadata_json,
-    op.financial_operation_id, op.reverses_operation_id, l.occurred_at, l.occurred_at_precision_ms, l.alipay_order_no
-  FROM native_event_log log
-  JOIN outbox_events e ON e.outbox_event_id = log.event_id AND e.aggregate_id = log.order_id
-  JOIN payment_orders o ON o.order_id = log.order_id AND o.api_client_id = log.client_id AND o.order_origin = 'NATIVE'
-  JOIN financial_operations op ON op.financial_operation_id = e.financial_operation_id AND op.order_id = o.order_id
-  LEFT JOIN ledger_entries l ON l.ledger_entry_id = op.ledger_entry_id`;
+    op.financial_operation_id, op.reverses_operation_id, l.occurred_at, l.occurred_at_precision_ms, l.alipay_order_no`;
+
+function eventEvidence(join: "JOIN" | "LEFT JOIN") {
+  return `${join} outbox_events e ON e.outbox_event_id = log.event_id AND e.aggregate_id = log.order_id
+    ${join} payment_orders o ON o.order_id = log.order_id AND o.api_client_id = log.client_id AND o.order_origin = 'NATIVE'
+    ${join} financial_operations op ON op.financial_operation_id = e.financial_operation_id AND op.order_id = o.order_id
+    LEFT JOIN ledger_entries l ON l.ledger_entry_id = op.ledger_entry_id`;
+}
+
+const eventSelect = `SELECT ${eventFields} FROM native_event_log log ${eventEvidence("JOIN")}`;
+
+// Drive inspection from distinct posted bodies. Missing evidence must stay
+// visible as a failed lookup, even if the log itself is missing.
+export function postedWebhookEventsV2(db: DatabaseSync) {
+  const rows = db.prepare(`
+    SELECT posted.request_body_fingerprint, ${eventFields}
+      FROM (
+        SELECT DISTINCT t.api_client_id, d.outbox_event_id, a.request_body_fingerprint
+          FROM webhook_attempts a JOIN webhook_deliveries d ON d.delivery_id = a.delivery_id
+          JOIN webhook_targets t ON t.target_id = d.target_id WHERE a.native_version = 2
+      ) posted
+      LEFT JOIN native_event_log log ON log.event_id = posted.outbox_event_id AND log.client_id = posted.api_client_id
+      ${eventEvidence("LEFT JOIN")}`);
+  return rows.iterate() as Iterable<{ request_body_fingerprint: string } &
+    (PaymentEventRow | { financial_operation_id: null })>;
+}
 
 function evidenceV2(row: PaymentEvidence | undefined, confirmed: boolean) {
   if (confirmed && (!row || row.reverses_operation_id)) throw new Error("missing active payment evidence");
@@ -122,24 +143,23 @@ function projectEventV2(row: PaymentEventRow) {
   };
 }
 
-const oneEvent = eventSelect + " WHERE log.client_id = ? AND log.event_id = ?";
+const oneEvent = statementFor(eventSelect + " WHERE log.client_id = ? AND log.event_id = ?");
+
+function readEvent(db: DatabaseSync, siteId: string, eventId: string) {
+  return oneEvent(db).get(siteId, eventId) as unknown as PaymentEventRow | undefined;
+}
 
 export function serializeWebhookBodyV2(row: PaymentEventRow) {
   return JSON.stringify(projectEventV2(row));
 }
 
-// Reuse the statement across a whole backup inspection. Delivery and inspection
-// must serialize the same revision, independent of the live /events response.
-export function prepareWebhookBodyV2(db: DatabaseSync) {
-  const statement = db.prepare(oneEvent);
-  return (siteId: string, eventId: string) => {
-    const row = statement.get(siteId, eventId) as unknown as PaymentEventRow | undefined;
-    return row ? serializeWebhookBodyV2(row) : null;
-  };
+export function webhookBodyV2(db: DatabaseSync, siteId: string, eventId: string) {
+  const row = readEvent(db, siteId, eventId);
+  return row ? serializeWebhookBodyV2(row) : null;
 }
 
 export function nativeEvent(db: DatabaseSync, siteId: string, eventId: string) {
-  const row = db.prepare(oneEvent).get(siteId, eventId) as unknown as PaymentEventRow | undefined;
+  const row = readEvent(db, siteId, eventId);
   return row ? projectEventV2(row) : null;
 }
 

@@ -1,6 +1,6 @@
 import { encodeEvidence } from "../infrastructure/evidence.ts";
 import { HealthProbeCache } from "../infrastructure/health-probe-cache.ts";
-import { prepareWebhookBodyV2 } from "../orders/native.ts";
+import { postedWebhookEventsV2, serializeWebhookBodyV2 } from "../orders/native.ts";
 import { webhookBodyFingerprint } from "../notifications/model.ts";
 import { inspectAdminAccess } from "../settings/admin-access.ts";
 import { withinCodePointLimit } from "../shared/text.ts";
@@ -2976,13 +2976,11 @@ function countWebhookCryptographicDomainViolations(connection: DatabaseSync): nu
   }
   let violations = 0;
   if (tableExists(connection, "native_event_log")) {
-    const bodyV2 = prepareWebhookBodyV2(connection);
-    const posted = connection.prepare(`SELECT DISTINCT t.api_client_id, d.outbox_event_id, a.request_body_fingerprint
-      FROM webhook_attempts a JOIN webhook_deliveries d ON d.delivery_id = a.delivery_id
-      JOIN webhook_targets t ON t.target_id = d.target_id WHERE a.native_version = 2`).iterate();
-    for (const attempt of posted) {
-      const body = bodyV2(String(attempt.api_client_id), String(attempt.outbox_event_id));
-      if (!body || webhookBodyFingerprint(Buffer.from(body)) !== attempt.request_body_fingerprint) violations++;
+    for (const event of postedWebhookEventsV2(connection)) {
+      if (event.financial_operation_id === null ||
+          webhookBodyFingerprint(Buffer.from(serializeWebhookBodyV2(event))) !== event.request_body_fingerprint) {
+        violations++;
+      }
     }
   }
   const attempts = connection.prepare(`SELECT attempt.request_url, attempt.request_fingerprint, attempt.epay_key_id,
