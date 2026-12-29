@@ -10,7 +10,7 @@ import {
   Trash2Icon,
   RotateCcwIcon,
 } from "lucide-react";
-import { queryClient } from "@/api/client";
+import { queryClient, type Site } from "@/api/client";
 import { saveSiteDefaults, siteDefaultsQuery } from "@/lib/site-api";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
@@ -77,12 +77,11 @@ const MODAL_COPY = {
 
 type TemplateModal = keyof typeof MODAL_COPY;
 type ImportDraft = { text: string; error?: string; reading?: boolean };
-const initialDialog = {
-  kind: "copy-site" as TemplateModal,
-  open: false,
-  sourceSiteId: "",
-  includeLogo: false,
-  includeIdentity: false,
+
+type TemplateFormProps = {
+  currentDisplay: SiteCheckoutDisplay;
+  onApply: (next: SiteCheckoutDisplay) => void;
+  closeModal: () => void;
 };
 
 function mergeDisplayTemplate(
@@ -126,14 +125,14 @@ function DisplaySummaryBadges({ display }: { display: SiteCheckoutDisplay }) {
   );
 }
 
-/**
- * Multi-site Checkout Studio theme & template actions:
- * - Open Theme Library
- * - Copy appearance from another site
- * - Apply / Save global new-site default template
- * - Export / Import theme JSON
- * - Reset to system defaults
- */
+// A pending read must survive closing the form and reopening it for another action.
+function useTemplateDefaults(kind: TemplateModal, open: boolean) {
+  return useQuery({
+    ...siteDefaultsQuery,
+    enabled: open && (kind === "save-defaults" || kind === "apply-defaults"),
+  });
+}
+
 export function CheckoutTemplateMenu({
   currentSiteId,
   currentDisplay,
@@ -151,32 +150,20 @@ export function CheckoutTemplateMenu({
   resetDisabled?: boolean;
   onDiscard?: () => void;
 }) {
-  const idPrefix = useId();
-  const importFileRef = useRef<HTMLInputElement>(null);
   const { sites } = useWorkspace();
   const otherSites = useMemo(
     () => (currentSiteId ? sites.filter((s) => s.client_id !== currentSiteId) : sites),
     [sites, currentSiteId],
   );
-
-  const [dialog, setDialog] = useState(initialDialog);
+  const [dialog, setDialog] = useState({ kind: "copy-site" as TemplateModal, open: false, id: 0 });
   const [savingDefaults, setSavingDefaults] = useState(false);
-  const [json, setJson] = useState<ImportDraft>({ text: "" });
-  const { kind, open, sourceSiteId } = dialog;
+  const { kind, open } = dialog;
   const copy = MODAL_COPY[kind];
-  const saveDefaults = kind === "save-defaults";
-  const usesDefaults = saveDefaults || kind === "apply-defaults";
-  const defaultsQuery = useQuery({ ...siteDefaultsQuery, enabled: open && usesDefaults });
-  const defaults = defaultsQuery.data?.data;
-  const selected = otherSites.find((s) => s.client_id === sourceSiteId) ?? otherSites[0];
-  const raw = kind === "copy-site" ? selected?.configuration.policy.display : defaults?.policy.display;
-  const template = useMemo(() => raw && normalizeSiteDisplay(raw), [raw]);
-  const source = saveDefaults ? currentDisplay : template;
-  const target = saveDefaults ? template : currentDisplay;
+  const defaultsQuery = useTemplateDefaults(kind, open);
 
   function openModal(kind: TemplateModal) {
-    setJson({ text: "" });
-    setDialog({ ...initialDialog, open: true, kind, sourceSiteId: otherSites[0]?.client_id ?? "" });
+    // Reopening during the exit animation must start a fresh form.
+    setDialog((current) => ({ kind, open: true, id: current.id + 1 }));
   }
 
   function closeModal() {
@@ -194,107 +181,7 @@ export function CheckoutTemplateMenu({
     toast.add({ title: "已导出外观设置，不含图片、文案和链接", type: "success" });
   };
 
-  async function readImport(file: File | undefined) {
-    if (!file) return;
-    if (file.size > 128 * 1024) {
-      setJson({ text: json.text, error: "请选择不超过 128 KB 的主题文件。" });
-      return;
-    }
-    // A new selection, a paste or reopening the dialog supersedes this read.
-    const pending = { text: json.text, reading: true };
-    setJson(pending);
-    let next: ImportDraft;
-    try {
-      next = { text: await file.text() };
-    } catch {
-      next = { text: pending.text, error: "无法读取主题文件，请重新选择或粘贴 JSON。" };
-    }
-    setJson((current) => current === pending ? next : current);
-  }
-
-  function applyImport() {
-    const parsed = parseCheckoutThemeJson(json.text);
-    if (!parsed.ok) {
-      setJson({ text: json.text, error: parsed.error });
-      return;
-    }
-    onApply(applyCheckoutThemeConfigToDisplay(currentDisplay, parsed.config));
-    toast.add({
-      title: parsed.name ? `已导入主题「${parsed.name}」` : "已导入主题外观",
-      type: "success",
-    });
-    closeModal();
-  }
-
-  async function applyTemplate() {
-    if (!source || !target) return;
-    const display = mergeDisplayTemplate(target, source, dialog);
-    if (!saveDefaults) {
-      onApply(display);
-      const title = kind === "copy-site" && selected
-        ? `已从「${selected.configuration.name}」套用外观`
-        : "已载入默认外观";
-      toast.add({ title, type: "success" });
-      closeModal();
-      return;
-    }
-    if (!defaults) return;
-    setSavingDefaults(true);
-    try {
-      await saveSiteDefaults(defaults.revision, { ...defaults.policy, display });
-      toast.add({ title: "已保存为新站点默认外观", type: "success" });
-      closeModal();
-    } catch (err) {
-      void queryClient.invalidateQueries({ queryKey: siteDefaultsQuery.queryKey });
-      toast.add({
-        title: "保存默认模板失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setSavingDefaults(false);
-    }
-  }
-
-  const willClearTargetLogo = dialog.includeLogo && !source?.checkout_logo_png_base64 &&
-    Boolean(target?.checkout_logo_png_base64);
-  const optionVerb = saveDefaults ? "保存" : "复制";
-  const optionFields = (
-    <FieldGroup>
-      <Field orientation="horizontal" className="items-start gap-2.5">
-        <Checkbox
-          id={`${idPrefix}-logo`}
-          checked={dialog.includeLogo}
-          disabled={savingDefaults}
-          onCheckedChange={(c) => setDialog((prev) => ({ ...prev, includeLogo: Boolean(c) }))}
-        />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <FieldLabel htmlFor={`${idPrefix}-logo`} className="cursor-pointer text-[13px]">
-            同时{optionVerb}商户 Logo
-          </FieldLabel>
-          {willClearTargetLogo && (
-            <p className="text-xs text-warning-foreground">
-              来源没有 Logo，继续将清空原有 Logo。
-            </p>
-          )}
-        </div>
-      </Field>
-      <Field orientation="horizontal" className="items-start gap-2.5">
-        <Checkbox
-          id={`${idPrefix}-identity`}
-          checked={dialog.includeIdentity}
-          disabled={savingDefaults}
-          onCheckedChange={(c) => setDialog((prev) => ({ ...prev, includeIdentity: Boolean(c) }))}
-        />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <FieldLabel htmlFor={`${idPrefix}-identity`} className="cursor-pointer text-[13px]">
-            同时{optionVerb}收银台名称与帮助链接
-          </FieldLabel>
-        </div>
-      </Field>
-    </FieldGroup>
-  );
-
+  const form = { currentDisplay, onApply, closeModal };
   return (
     <>
       <DropdownMenu>
@@ -377,134 +264,286 @@ export function CheckoutTemplateMenu({
             <DialogTitle className="leading-snug">{copy.title}</DialogTitle>
             <DialogDescription>{copy.description}</DialogDescription>
           </DialogHeader>
-
-          {kind === "import-json" && (
-            <div className="flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2">
-                <Input
-                  ref={importFileRef}
-                  type="file"
-                  tabIndex={-1}
-                  aria-label="选择 JSON 主题文件"
-                  accept="application/json,.json"
-                  className="sr-only"
-                  onChange={(event) => {
-                    void readImport(event.currentTarget.files?.[0]);
-                    event.currentTarget.value = "";
-                  }}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => importFileRef.current?.click()}
-                >
-                  <FileUpIcon data-icon="inline-start" aria-hidden="true" />
-                  选择 JSON 文件
-                </Button>
-                <span className="text-[11px] text-muted-foreground">支持 perpay.checkout.theme.v1</span>
-              </div>
-              <Textarea
-                rows={7}
-                aria-label="主题 JSON 内容"
-                value={json.text}
-                placeholder='{"schema":"perpay.checkout.theme.v1","config":{...}}'
-                className="font-mono text-xs"
-                onChange={(event) => setJson({ text: event.target.value })}
-              />
-              {json.error && <FieldError>{json.error}</FieldError>}
-            </div>
+          {kind === "import-json" ? (
+            <JsonImport key={dialog.id} {...form} />
+          ) : (
+            <TemplateTransfer
+              key={dialog.id}
+              {...form}
+              kind={kind}
+              defaultsQuery={defaultsQuery}
+              otherSites={otherSites}
+              savingDefaults={savingDefaults}
+              setSavingDefaults={setSavingDefaults}
+            />
           )}
-
-          {kind === "copy-site" && (
-            <div className="flex flex-col gap-4">
-              <Field>
-                <FieldLabel htmlFor={`${idPrefix}-source-site`}>来源网站</FieldLabel>
-                <Select
-                  value={selected?.client_id ?? ""}
-                  items={otherSites.map((s) => ({
-                    value: s.client_id,
-                    label: s.configuration.name,
-                  }))}
-                  onValueChange={(v) => {
-                    if (typeof v === "string") setDialog((prev) => ({ ...prev, sourceSiteId: v }));
-                  }}
-                >
-                  <SelectTrigger id={`${idPrefix}-source-site`} className="w-full">
-                    <SelectValue placeholder="选择来源网站" />
-                  </SelectTrigger>
-                  <SelectContent align="start" alignItemWithTrigger={false}>
-                    <SelectGroup>
-                      {otherSites.map((s) => (
-                        <SelectItem key={s.client_id} value={s.client_id}>
-                          {s.configuration.name}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </Field>
-              {template && <DisplaySummaryBadges display={template} />}
-              {optionFields}
-            </div>
-          )}
-
-          {usesDefaults && (
-            <div className="flex min-h-40 flex-col gap-4">
-              {defaultsQuery.isPending ? (
-                <div className="flex flex-col gap-3">
-                  <Skeleton className="h-16 w-full rounded-lg" />
-                  <Skeleton className="h-20 w-full rounded-lg" />
-                </div>
-              ) : defaultsQuery.error || !defaultsQuery.data?.data ? (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-danger-foreground/25 bg-danger/20 px-3 py-2.5 text-xs text-danger-foreground">
-                  <span>读取新站点默认模板失败，请重试。</span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    disabled={defaultsQuery.isFetching}
-                    onClick={() => void defaultsQuery.refetch()}
-                  >
-                    重试
-                  </Button>
-                </div>
-              ) : (
-                <>
-                  {source && <DisplaySummaryBadges display={source} />}
-                  {optionFields}
-                </>
-              )}
-            </div>
-          )}
-
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={savingDefaults}
-              onClick={closeModal}
-            >
-              取消
-            </Button>
-            {kind === "import-json" ? (
-              <Button type="button" disabled={json.reading || !json.text.trim()} onClick={applyImport}>
-                导入到草稿
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                disabled={savingDefaults || !template || (usesDefaults && defaultsQuery.isFetching)}
-                onClick={() => void applyTemplate()}
-              >
-                {saveDefaults ? (
-                  <ButtonBusyContent pending={savingDefaults}>保存为默认</ButtonBusyContent>
-                ) : "套用到草稿"}
-              </Button>
-            )}
-          </DialogFooter>
         </DialogContent>
       </Dialog>
+    </>
+  );
+}
+
+function JsonImport({ currentDisplay, onApply, closeModal }: TemplateFormProps) {
+  const importFileRef = useRef<HTMLInputElement>(null);
+  const [json, setJson] = useState<ImportDraft>({ text: "" });
+
+  async function readImport(file: File | undefined) {
+    if (!file) return;
+    if (file.size > 128 * 1024) {
+      setJson({ text: json.text, error: "请选择不超过 128 KB 的主题文件。" });
+      return;
+    }
+    // A new selection or paste supersedes this read.
+    const pending = { text: json.text, reading: true };
+    setJson(pending);
+    let next: ImportDraft;
+    try {
+      next = { text: await file.text() };
+    } catch {
+      next = { text: pending.text, error: "无法读取主题文件，请重新选择或粘贴 JSON。" };
+    }
+    setJson((current) => current === pending ? next : current);
+  }
+
+  function applyImport() {
+    const parsed = parseCheckoutThemeJson(json.text);
+    if (!parsed.ok) {
+      setJson({ text: json.text, error: parsed.error });
+      return;
+    }
+    onApply(applyCheckoutThemeConfigToDisplay(currentDisplay, parsed.config));
+    toast.add({
+      title: parsed.name ? `已导入主题「${parsed.name}」` : "已导入主题外观",
+      type: "success",
+    });
+    closeModal();
+  }
+
+  return (
+    <>
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <Input
+            ref={importFileRef}
+            type="file"
+            tabIndex={-1}
+            aria-label="选择 JSON 主题文件"
+            accept="application/json,.json"
+            className="sr-only"
+            onChange={(event) => {
+              void readImport(event.currentTarget.files?.[0]);
+              event.currentTarget.value = "";
+            }}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => importFileRef.current?.click()}
+          >
+            <FileUpIcon data-icon="inline-start" aria-hidden="true" />
+            选择 JSON 文件
+          </Button>
+          <span className="text-[11px] text-muted-foreground">支持 perpay.checkout.theme.v1</span>
+        </div>
+        <Textarea
+          rows={7}
+          aria-label="主题 JSON 内容"
+          value={json.text}
+          placeholder='{"schema":"perpay.checkout.theme.v1","config":{...}}'
+          className="font-mono text-xs"
+          onChange={(event) => setJson({ text: event.target.value })}
+        />
+        {json.error && <FieldError>{json.error}</FieldError>}
+      </div>
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={closeModal}>
+          取消
+        </Button>
+        <Button type="button" disabled={json.reading || !json.text.trim()} onClick={applyImport}>
+          导入到草稿
+        </Button>
+      </DialogFooter>
+    </>
+  );
+}
+
+function TemplateTransfer({
+  kind,
+  defaultsQuery,
+  otherSites,
+  currentDisplay,
+  onApply,
+  closeModal,
+  savingDefaults,
+  setSavingDefaults,
+}: TemplateFormProps & {
+  kind: Exclude<TemplateModal, "import-json">;
+  defaultsQuery: ReturnType<typeof useTemplateDefaults>;
+  otherSites: readonly Site[];
+  savingDefaults: boolean;
+  setSavingDefaults: (busy: boolean) => void;
+}) {
+  const idPrefix = useId();
+  const [sourceSiteId, setSourceSiteId] = useState(otherSites[0]?.client_id);
+  const [includeLogo, setIncludeLogo] = useState(false);
+  const [includeIdentity, setIncludeIdentity] = useState(false);
+  const saveDefaults = kind === "save-defaults";
+  const usesDefaults = saveDefaults || kind === "apply-defaults";
+  const defaults = defaultsQuery.data?.data;
+  const selected = otherSites.find((s) => s.client_id === sourceSiteId) ?? otherSites[0];
+  const raw = kind === "copy-site" ? selected?.configuration.policy.display : defaults?.policy.display;
+  const template = useMemo(() => raw && normalizeSiteDisplay(raw), [raw]);
+  const source = saveDefaults ? currentDisplay : template;
+  const target = saveDefaults ? template : currentDisplay;
+
+  async function applyTemplate() {
+    if (!source || !target) return;
+    const display = mergeDisplayTemplate(target, source, { includeLogo, includeIdentity });
+    if (!saveDefaults) {
+      onApply(display);
+      const title = kind === "copy-site" && selected
+        ? `已从「${selected.configuration.name}」套用外观`
+        : "已载入默认外观";
+      toast.add({ title, type: "success" });
+      closeModal();
+      return;
+    }
+    if (!defaults) return;
+    setSavingDefaults(true);
+    try {
+      await saveSiteDefaults(defaults.revision, { ...defaults.policy, display });
+      toast.add({ title: "已保存为新站点默认外观", type: "success" });
+      closeModal();
+    } catch (err) {
+      void queryClient.invalidateQueries({ queryKey: siteDefaultsQuery.queryKey });
+      toast.add({
+        title: "保存默认模板失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setSavingDefaults(false);
+    }
+  }
+
+  const willClearTargetLogo = includeLogo && !source?.checkout_logo_png_base64 &&
+    Boolean(target?.checkout_logo_png_base64);
+  const optionVerb = saveDefaults ? "保存" : "复制";
+  const optionFields = (
+    <FieldGroup>
+      <Field orientation="horizontal" className="items-start gap-2.5">
+        <Checkbox
+          id={`${idPrefix}-logo`}
+          checked={includeLogo}
+          disabled={savingDefaults}
+          onCheckedChange={(c) => setIncludeLogo(Boolean(c))}
+        />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <FieldLabel htmlFor={`${idPrefix}-logo`} className="cursor-pointer text-[13px]">
+            同时{optionVerb}商户 Logo
+          </FieldLabel>
+          {willClearTargetLogo && (
+            <p className="text-xs text-warning-foreground">
+              来源没有 Logo，继续将清空原有 Logo。
+            </p>
+          )}
+        </div>
+      </Field>
+      <Field orientation="horizontal" className="items-start gap-2.5">
+        <Checkbox
+          id={`${idPrefix}-identity`}
+          checked={includeIdentity}
+          disabled={savingDefaults}
+          onCheckedChange={(c) => setIncludeIdentity(Boolean(c))}
+        />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <FieldLabel htmlFor={`${idPrefix}-identity`} className="cursor-pointer text-[13px]">
+            同时{optionVerb}收银台名称与帮助链接
+          </FieldLabel>
+        </div>
+      </Field>
+    </FieldGroup>
+  );
+
+  return (
+    <>
+      {kind === "copy-site" && (
+        <div className="flex flex-col gap-4">
+          <Field>
+            <FieldLabel htmlFor={`${idPrefix}-source-site`}>来源网站</FieldLabel>
+            <Select
+              value={selected?.client_id ?? ""}
+              items={otherSites.map((s) => ({
+                value: s.client_id,
+                label: s.configuration.name,
+              }))}
+              onValueChange={(v) => {
+                if (typeof v === "string") setSourceSiteId(v);
+              }}
+            >
+              <SelectTrigger id={`${idPrefix}-source-site`} className="w-full">
+                <SelectValue placeholder="选择来源网站" />
+              </SelectTrigger>
+              <SelectContent align="start" alignItemWithTrigger={false}>
+                <SelectGroup>
+                  {otherSites.map((s) => (
+                    <SelectItem key={s.client_id} value={s.client_id}>
+                      {s.configuration.name}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </Field>
+          {template && <DisplaySummaryBadges display={template} />}
+          {optionFields}
+        </div>
+      )}
+
+      {usesDefaults && (
+        <div className="flex min-h-40 flex-col gap-4">
+          {defaultsQuery.isPending ? (
+            <div className="flex flex-col gap-3">
+              <Skeleton className="h-16 w-full rounded-lg" />
+              <Skeleton className="h-20 w-full rounded-lg" />
+            </div>
+          ) : defaultsQuery.error || !defaultsQuery.data?.data ? (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-danger-foreground/25 bg-danger/20 px-3 py-2.5 text-xs text-danger-foreground">
+              <span>读取新站点默认模板失败，请重试。</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={defaultsQuery.isFetching}
+                onClick={() => void defaultsQuery.refetch()}
+              >
+                重试
+              </Button>
+            </div>
+          ) : (
+            <>
+              {source && <DisplaySummaryBadges display={source} />}
+              {optionFields}
+            </>
+          )}
+        </div>
+      )}
+
+      <DialogFooter>
+        <Button type="button" variant="outline" disabled={savingDefaults} onClick={closeModal}>
+          取消
+        </Button>
+        <Button
+          type="button"
+          disabled={savingDefaults || !template || (usesDefaults && defaultsQuery.isFetching)}
+          onClick={() => void applyTemplate()}
+        >
+          {saveDefaults ? (
+            <ButtonBusyContent pending={savingDefaults}>保存为默认</ButtonBusyContent>
+          ) : "套用到草稿"}
+        </Button>
+      </DialogFooter>
     </>
   );
 }

@@ -691,7 +691,8 @@ describe("CheckoutTemplateMenu safety, JSON import & 409 recovery", () => {
     };
 
     let defaultsRevision = 3;
-    vi.spyOn(api, "getSiteDefaults").mockImplementation(async () => ({
+    const firstRead = Promise.withResolvers<never>();
+    const readDefaults = vi.spyOn(api, "getSiteDefaults").mockImplementation(async () => ({
       data: {
         data: {
           revision: defaultsRevision,
@@ -706,6 +707,7 @@ describe("CheckoutTemplateMenu safety, JSON import & 409 recovery", () => {
       }),
     }) as never);
 
+    readDefaults.mockReturnValueOnce(firstRead.promise);
     let updateCalls = 0;
     const updateSpy = vi.spyOn(api, "updateSiteDefaults").mockImplementation(async (args) => {
       updateCalls += 1;
@@ -748,6 +750,14 @@ describe("CheckoutTemplateMenu safety, JSON import & 409 recovery", () => {
     // 1. Applying logo-less defaults preserves the site's custom logo by default.
     await user.click(screen.getByRole("button", { name: "更多操作" }));
     await user.click(await screen.findByRole("menuitem", { name: "套用新站点默认模板" }));
+    const loading = await screen.findByRole("dialog");
+    await user.click(within(loading).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(loading).not.toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: "更多操作" }));
+    await user.click(await screen.findByRole("menuitem", { name: "套用新站点默认模板" }));
+    expect(readDefaults).toHaveBeenCalledOnce();
+    const initial = { data: { revision: defaultsRevision, policy: basePolicy } };
+    await act(async () => firstRead.resolve({ data: initial, response: Response.json(initial) } as never));
     const logoCheckbox = await screen.findByRole("checkbox", { name: /同时复制商户 Logo/ });
     expect(logoCheckbox).not.toBeChecked();
     await user.click(screen.getByRole("button", { name: "套用到草稿" }));
