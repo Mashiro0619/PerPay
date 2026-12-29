@@ -27,7 +27,7 @@ function ToastViewport({ className, ...props }: ToastPrimitive.Viewport.Props) {
       data-slot="toast-viewport"
       aria-label="提示"
       className={cn(
-        "pointer-events-none fixed right-4 bottom-[calc(1rem+env(safe-area-inset-bottom)+var(--admin-mobile-nav-height,0px)+var(--admin-bottom-bar-height,0px)+var(--admin-dirty-bar-offset,0px))] left-4 z-60 mx-auto flex w-auto max-w-sm flex-col transition-[bottom] duration-200 outline-none md:left-auto md:mx-0 md:w-full",
+        "admin-bar-offsets pointer-events-none fixed right-4 bottom-[calc(1rem+env(safe-area-inset-bottom)+var(--admin-mobile-nav-height,0px)+var(--admin-bottom-bar-height,0px)+var(--admin-dirty-bar-offset,0px))] left-4 z-60 mx-auto flex w-auto max-w-sm flex-col transition-[bottom] duration-200 outline-none md:left-auto md:mx-0 md:w-full",
         className
       )}
       {...props}

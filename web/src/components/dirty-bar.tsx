@@ -68,7 +68,7 @@ export function DirtyBar({
   const shortcut = shortcutLabel("S");
 
   return createPortal(
-    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(0.75rem+var(--admin-mobile-nav-height)+var(--admin-bottom-bar-height)+env(safe-area-inset-bottom))] z-40 flex justify-center px-3 sm:px-4 md:bottom-[calc(1rem+var(--admin-bottom-bar-height)+env(safe-area-inset-bottom))] md:pl-[calc(1rem+var(--admin-sidebar-offset))]">
+    <div className="admin-bar-offsets pointer-events-none fixed inset-x-0 bottom-[calc(0.75rem+var(--admin-mobile-nav-height)+var(--admin-bottom-bar-height)+env(safe-area-inset-bottom))] z-40 flex justify-center px-3 sm:px-4 md:bottom-[calc(1rem+var(--admin-bottom-bar-height)+env(safe-area-inset-bottom))] md:pl-[calc(1rem+var(--admin-sidebar-offset))]">
       <div
         role="region"
         aria-label="未保存更改操作栏"

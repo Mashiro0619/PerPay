@@ -190,13 +190,26 @@ html:has([data-admin-auth], [data-checkout-studio]) {
 }
 
 /* ── CSP-safe CSS variables & bottom bar coordination ────────────────────── */
+/* Changing an inherited offset on html restyles every row. Keep the two
+   offsets local to the content area, toast viewport and floating controls. */
+@property --admin-dirty-bar-offset {
+  syntax: "*";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --admin-bottom-bar-height {
+  syntax: "*";
+  inherits: false;
+  initial-value: 0px;
+}
+
 :root {
   --admin-sidebar-width: min(50vw, calc(var(--spacing) * 64));
   --admin-sidebar-icon-width: 3rem;
   --admin-mobile-nav-height: 0px;
   --admin-sidebar-offset: 0px;
-  --admin-dirty-bar-offset: 0px;
-  --admin-bottom-bar-height: 0px;
+  --admin-scroll-gap: calc(1.25rem + var(--admin-mobile-nav-height) + env(safe-area-inset-bottom, 0px));
 }
 
 @media (width >= 90rem) {
@@ -213,10 +226,25 @@ html:has([data-admin-auth], [data-checkout-studio]) {
 
 html:has(#root) {
   scroll-padding-top: calc(var(--header-height, 3rem) + 0.75rem);
-  scroll-padding-bottom: calc(
-    1.25rem + var(--admin-mobile-nav-height) + var(--admin-bottom-bar-height) +
-      var(--admin-dirty-bar-offset) + env(safe-area-inset-bottom, 0px)
-  );
+  scroll-padding-bottom: var(--admin-scroll-gap);
+
+  &[data-dirty-bar="true"] {
+    scroll-padding-bottom: calc(var(--admin-scroll-gap) + 5.5rem);
+  }
+
+  &[data-selection-bar="true"] {
+    scroll-padding-bottom: calc(var(--admin-scroll-gap) + 6.5rem);
+    @media (width >= 40rem) {
+      scroll-padding-bottom: calc(var(--admin-scroll-gap) + 4.75rem);
+    }
+  }
+
+  &[data-dirty-bar="true"][data-selection-bar="true"] {
+    scroll-padding-bottom: calc(var(--admin-scroll-gap) + 5.5rem + 6.5rem);
+    @media (width >= 40rem) {
+      scroll-padding-bottom: calc(var(--admin-scroll-gap) + 5.5rem + 4.75rem);
+    }
+  }
 }
 
 @media (width < 48rem) {
@@ -237,16 +265,18 @@ html:has(#root) {
   }
 }
 
-:root[data-dirty-bar="true"] {
+.admin-bar-offsets {
+  --admin-dirty-bar-offset: 0px;
+  --admin-bottom-bar-height: 0px;
+}
+
+:root[data-dirty-bar="true"] .admin-bar-offsets {
   --admin-dirty-bar-offset: 5.5rem;
 }
 
-:root[data-selection-bar="true"] {
+:root[data-selection-bar="true"] .admin-bar-offsets {
   --admin-bottom-bar-height: 6.5rem;
-}
-
-@media (width >= 40rem) {
-  :root[data-selection-bar="true"] {
+  @media (width >= 40rem) {
     --admin-bottom-bar-height: 4.75rem;
   }
 }

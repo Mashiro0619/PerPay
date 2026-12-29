@@ -827,7 +827,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               className={
                 studio
                   ? undefined
-                  : "pt-4 pb-[calc(5.5rem+var(--admin-mobile-nav-height)+var(--admin-dirty-bar-offset)+var(--admin-bottom-bar-height)+env(safe-area-inset-bottom))] md:pt-6 md:pb-[calc(6rem+var(--admin-dirty-bar-offset)+var(--admin-bottom-bar-height))]"
+                  : "admin-bar-offsets pt-4 pb-[calc(5.5rem+var(--admin-mobile-nav-height)+var(--admin-dirty-bar-offset)+var(--admin-bottom-bar-height)+env(safe-area-inset-bottom))] md:pt-6 md:pb-[calc(6rem+var(--admin-dirty-bar-offset)+var(--admin-bottom-bar-height))]"
               }
             >
               {children}
