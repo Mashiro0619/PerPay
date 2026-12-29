@@ -3,7 +3,27 @@ const CHECKOUT_CUSTOM_CSS_MAX_OUTPUT_LENGTH = 8192;
 const CHECKOUT_CUSTOM_CSS_MAX_RULES = 48;
 const CHECKOUT_CUSTOM_CSS_MAX_SELECTORS_PER_RULE = 8;
 
+// These are allowed for decoration, but can obscure critical payment details.
+const DECORATIVE_ONLY_PROPERTIES = new Set([
+  "opacity",
+  "filter",
+  "transform",
+  "font-size",
+  "margin",
+  "margin-block",
+  "margin-inline",
+  "margin-top",
+  "margin-bottom",
+  "margin-left",
+  "margin-right",
+]);
+const QR_PROPERTIES = new Set([
+  "border-radius",
+  "box-shadow",
+]);
 const ALLOWED_CSS_PROPERTIES = new Set([
+  ...DECORATIVE_ONLY_PROPERTIES,
+  ...QR_PROPERTIES,
   "accent-color",
   "align-items",
   "align-self",
@@ -28,7 +48,6 @@ const ALLOWED_CSS_PROPERTIES = new Set([
   "border-left-color",
   "border-left-style",
   "border-left-width",
-  "border-radius",
   "border-right",
   "border-right-color",
   "border-right-style",
@@ -41,13 +60,10 @@ const ALLOWED_CSS_PROPERTIES = new Set([
   "border-top-style",
   "border-top-width",
   "border-width",
-  "box-shadow",
   "color",
   "column-gap",
-  "filter",
   "font-family",
   "font-feature-settings",
-  "font-size",
   "font-style",
   "font-variant-numeric",
   "font-weight",
@@ -55,16 +71,8 @@ const ALLOWED_CSS_PROPERTIES = new Set([
   "justify-content",
   "letter-spacing",
   "line-height",
-  "margin",
-  "margin-block",
-  "margin-bottom",
-  "margin-inline",
-  "margin-left",
-  "margin-right",
-  "margin-top",
   "max-width",
   "min-height",
-  "opacity",
   "outline",
   "outline-color",
   "outline-offset",
@@ -82,24 +90,8 @@ const ALLOWED_CSS_PROPERTIES = new Set([
   "text-decoration",
   "text-shadow",
   "text-transform",
-  "transform",
   "transition",
   "-webkit-backdrop-filter",
-]);
-
-/** Properties that could hide, distort, or spoof critical payment elements. */
-const PAYMENT_INTEGRITY_DISALLOWED_PROPS = new Set([
-  "opacity",
-  "filter",
-  "transform",
-  "font-size",
-  "margin",
-  "margin-block",
-  "margin-inline",
-  "margin-top",
-  "margin-bottom",
-  "margin-left",
-  "margin-right",
 ]);
 
 const AMOUNT_SELECTOR_PATTERN = /(?:data-payable-amount|data-checkout-amount)/i;
@@ -135,7 +127,12 @@ export interface CustomCssSanitizeError {
   readonly error: string;
 }
 
+function cssError(error: string): CustomCssSanitizeError {
+  return { ok: false, error };
+}
+
 function stripCssComments(input: string): string | null {
+  if (!/["']|\/\*|\*\//.test(input)) return input;
   let start = 0;
   let out = "";
   for (let i = 0; i < input.length; i += 1) {
@@ -213,173 +210,143 @@ function scopeSingleSelector(rawSelector: string): string | null {
   return /^\s*[+~]/.test(suffix) ? null : prefix + CHECKOUT_ROOT + suffix;
 }
 
-function parseDeclarations(
-  body: string,
-  selectors: readonly string[],
-): { readonly ok: true; readonly decls: string[] } | CustomCssSanitizeError {
+function compileRule(prelude: string, body: string): string | CustomCssSanitizeError {
+  const selectors = scanCssList(prelude, ",");
+  if (!Array.isArray(selectors) || selectors.includes("")) {
+    return cssError("CSS 选择器格式无效或括号/引号未闭合。");
+  }
+  if (selectors.length > CHECKOUT_CUSTOM_CSS_MAX_SELECTORS_PER_RULE) {
+    return cssError(`单条规则的选择器不能超过 ${CHECKOUT_CUSTOM_CSS_MAX_SELECTORS_PER_RULE} 个。`);
+  }
+  const scopedSelectors: string[] = [];
+  for (const sel of selectors) {
+    const scoped = scopeSingleSelector(sel);
+    if (!scoped) {
+      return cssError(`不支持的 CSS 选择器「${sel.slice(0, 36)}」。`);
+    }
+    scopedSelectors.push(scoped);
+  }
+  const selector = scopedSelectors.join(", ");
   const decls: string[] = [];
   const rawItems = scanCssList(body, ";");
   if (rawItems === "extra-paren") {
-    return { ok: false, error: "CSS 属性值中存在多余的右括号。" };
+    return cssError("CSS 属性值中存在多余的右括号。");
   }
   if (rawItems === "unbalanced") {
-    return { ok: false, error: "CSS 属性值引号或括号未闭合。" };
+    return cssError("CSS 属性值引号或括号未闭合。");
   }
 
-  const targetsQrCritical = selectors.some((s) => QR_CRITICAL_SELECTOR_PATTERN.test(s));
-  const targetsPaymentCritical = targetsQrCritical || selectors.some((s) => AMOUNT_SELECTOR_PATTERN.test(s));
-  const targetsPaymentDetails = selectors.some((s) => PAYMENT_DETAIL_SELECTOR_PATTERN.test(s));
-  if (targetsPaymentCritical && selectors.some((s) => PSEUDO_ELEMENT_PATTERN.test(s))) {
-    return {
-      ok: false,
-      error: "出于支付安全限制，禁止对金额或二维码元素使用 ::before / ::after 伪元素。",
-    };
+  const qr = QR_CRITICAL_SELECTOR_PATTERN.test(selector);
+  const critical = qr || AMOUNT_SELECTOR_PATTERN.test(selector);
+  const details = PAYMENT_DETAIL_SELECTOR_PATTERN.test(selector);
+  if (critical && PSEUDO_ELEMENT_PATTERN.test(selector)) {
+    return cssError("出于支付安全限制，禁止对金额或二维码元素使用 ::before / ::after 伪元素。");
   }
 
   for (const item of rawItems) {
     if (!item) continue;
     const colonIndex = item.indexOf(":");
     if (colonIndex === -1) {
-      return { ok: false, error: `无效的 CSS 声明：「${item.slice(0, 32)}」` };
+      return cssError(`无效的 CSS 声明：「${item.slice(0, 32)}」`);
     }
     const prop = item.slice(0, colonIndex).trim().toLowerCase();
     const val = item.slice(colonIndex + 1).trim();
     if (!prop || !val) {
-      return { ok: false, error: `CSS 属性或取值为空：「${item.slice(0, 32)}」` };
+      return cssError(`CSS 属性或取值为空：「${item.slice(0, 32)}」`);
     }
-    const isCustomProp = ALLOWED_CUSTOM_PROPERTY_PATTERN.test(prop);
     if (
-      !isCustomProp &&
+      !ALLOWED_CUSTOM_PROPERTY_PATTERN.test(prop) &&
       (!SAFE_PROPERTY_NAME_PATTERN.test(prop) || !ALLOWED_CSS_PROPERTIES.has(prop))
     ) {
-      return {
-        ok: false,
-        error: `不支持的 CSS 属性「${prop}」（仅允许安全视觉样式与 --checkout-* 变量）。`,
-      };
+      return cssError(`不支持的 CSS 属性「${prop}」（仅允许安全视觉样式与 --checkout-* 变量）。`);
     }
     if (FORBIDDEN_GLOBAL_PATTERN.test(val) || /[{}<>]/.test(val)) {
-      return { ok: false, error: `属性「${prop}」包含不允许的外部链接、!important 或表达式。` };
+      return cssError(`属性「${prop}」包含不允许的外部链接、!important 或表达式。`);
     }
     if (!Array.isArray(scanCssList(val, null))) {
-      return { ok: false, error: `属性「${prop}」括号或引号未闭合。` };
+      return cssError(`属性「${prop}」括号或引号未闭合。`);
     }
     if (prop === "background-image" && !SAFE_BG_IMAGE_PATTERN.test(val)) {
-      return {
-        ok: false,
-        error: "background-image 仅允许使用 none 或安全 CSS 渐变函数。",
-      };
+      return cssError("background-image 仅允许使用 none 或安全 CSS 渐变函数。");
     }
-    if (targetsQrCritical && prop !== "border-radius" && prop !== "box-shadow") {
-      return {
-        ok: false,
-        error: `出于扫码安全限制，二维码图像元素不支持修改「${prop}」属性。`,
-      };
+    if (qr && !QR_PROPERTIES.has(prop)) {
+      return cssError(`出于扫码安全限制，二维码图像元素不支持修改「${prop}」属性。`);
     }
-    const obscuresPayment = PAYMENT_INTEGRITY_DISALLOWED_PROPS.has(prop);
+    const obscuresPayment = DECORATIVE_ONLY_PROPERTIES.has(prop);
     const transparent = prop === "color" && TRANSPARENT_COLOR_PATTERN.test(val);
-    if (targetsPaymentCritical && obscuresPayment) {
-      return {
-        ok: false,
-        error: `出于支付完整性限制，金额或二维码元素不支持修改「${prop}」属性。`,
-      };
+    if (critical && obscuresPayment) {
+      return cssError(`出于支付完整性限制，金额或二维码元素不支持修改「${prop}」属性。`);
     }
-    if (targetsPaymentCritical && transparent) {
-      return { ok: false, error: "出于支付完整性限制，禁止将应付金额颜色设为透明。" };
+    if (critical && transparent) {
+      return cssError("出于支付完整性限制，禁止将应付金额颜色设为透明。");
     }
     if (val.length > 260) {
-      return { ok: false, error: `属性「${prop}」取值过长。` };
+      return cssError(`属性「${prop}」取值过长。`);
     }
     // Existing sites may have saved these declarations before payment details became mandatory.
     // Drop them from the rendered CSS without invalidating the site's stored configuration.
-    if (targetsPaymentDetails && (obscuresPayment || transparent)) continue;
+    if (details && (obscuresPayment || transparent)) continue;
     decls.push(`${prop}: ${val};`);
   }
 
-  return { ok: true, decls };
+  return decls.length ? `${selector} { ${decls.join(" ")} }` : "";
 }
 
-function parseRuleList(
-  css: string,
-  allowMedia: boolean,
-  counter: { total: number },
-): { readonly ok: true; readonly rules: string[] } | CustomCssSanitizeError {
+function compileRules(css: string, parent?: { count: number }): string | CustomCssSanitizeError {
+  const budget = parent ?? { count: 0 };
   const rules: string[] = [];
   let start = 0;
   let depth = 0;
   let prelude = "";
-  for (let i = 0; i < css.length; i += 1) {
-    const ch = css[i]!;
+  // Ignore braces in quoted text. Leave nested blocks intact until @media is admitted.
+  const tokens = /["'{}]/g;
+  let token: RegExpExecArray | null;
+  while ((token = tokens.exec(css))) {
+    const ch = token[0];
+    const i = token.index;
     if (ch === '"' || ch === "'") {
-      i = css.indexOf(ch, i + 1);
-      if (i === -1) return { ok: false, error: "CSS 选择器中存在未闭合的引号。" };
+      const end = css.indexOf(ch, i + 1);
+      if (end === -1) return cssError("CSS 选择器中存在未闭合的引号。");
+      tokens.lastIndex = end + 1;
       continue;
     }
     if (ch === "{") {
       if (!depth) {
         prelude = css.slice(start, i).trim();
-        if (!prelude) return { ok: false, error: "存在缺少选择器的 CSS 规则。" };
+        if (!prelude) return cssError("存在缺少选择器的 CSS 规则。");
         start = i + 1;
       }
       depth += 1;
       continue;
     }
-    if (ch !== "}") continue;
-    if (!depth) return { ok: false, error: "存在多余的闭合大括号 }。" };
+    if (!depth) return cssError("存在多余的闭合大括号 }。");
     depth -= 1;
     if (depth) continue;
     const inner = css.slice(start, i).trim();
     start = i + 1;
 
     if (prelude.startsWith("@")) {
-      if (!allowMedia || !SAFE_MEDIA_CONDITION_PATTERN.test(prelude)) {
-        return {
-          ok: false,
-          error: `不支持的 @ 规则「${prelude.slice(0, 36)}」（仅允许基础响应式与明暗 @media）。`,
-        };
+      if (parent || !SAFE_MEDIA_CONDITION_PATTERN.test(prelude)) {
+        return cssError(`不支持的 @ 规则「${prelude.slice(0, 36)}」（仅允许基础响应式与明暗 @media）。`);
       }
-      const nested = parseRuleList(inner, false, counter);
-      if (!nested.ok) return nested;
-      if (nested.rules.length > 0) {
-        rules.push(`${prelude} {\n${nested.rules.join("\n")}\n}`);
-      }
+      const nested = compileRules(inner, budget);
+      if (typeof nested !== "string") return nested;
+      if (nested) rules.push(`${prelude} {\n${nested}\n}`);
       continue;
     }
 
-    const selectors = scanCssList(prelude, ",");
-    if (!Array.isArray(selectors) || selectors.includes("")) {
-      return { ok: false, error: "CSS 选择器格式无效或括号/引号未闭合。" };
+    const rule = compileRule(prelude, inner);
+    if (typeof rule !== "string") return rule;
+    if (!rule) continue;
+    budget.count += 1;
+    if (budget.count > CHECKOUT_CUSTOM_CSS_MAX_RULES) {
+      return cssError(`自定义 CSS 规则数量不能超过 ${CHECKOUT_CUSTOM_CSS_MAX_RULES} 条。`);
     }
-    if (selectors.length > CHECKOUT_CUSTOM_CSS_MAX_SELECTORS_PER_RULE) {
-      return {
-        ok: false,
-        error: `单条规则的选择器不能超过 ${CHECKOUT_CUSTOM_CSS_MAX_SELECTORS_PER_RULE} 个。`,
-      };
-    }
-    const scopedSelectors: string[] = [];
-    for (const sel of selectors) {
-      const scoped = scopeSingleSelector(sel);
-      if (!scoped) {
-        return { ok: false, error: `不支持的 CSS 选择器「${sel.slice(0, 36)}」。` };
-      }
-      scopedSelectors.push(scoped);
-    }
-
-    const parsedDecls = parseDeclarations(inner, scopedSelectors);
-    if (!parsedDecls.ok) return parsedDecls;
-    if (parsedDecls.decls.length > 0) {
-      counter.total += 1;
-      if (counter.total > CHECKOUT_CUSTOM_CSS_MAX_RULES) {
-        return {
-          ok: false,
-          error: `自定义 CSS 规则数量不能超过 ${CHECKOUT_CUSTOM_CSS_MAX_RULES} 条。`,
-        };
-      }
-      rules.push(`${scopedSelectors.join(", ")} { ${parsedDecls.decls.join(" ")} }`);
-    }
+    rules.push(rule);
   }
-  if (depth) return { ok: false, error: "CSS 大括号或引号未正确闭合。" };
-  if (css.slice(start).trim()) return { ok: false, error: "存在缺少大括号的 CSS 规则。" };
-  return { ok: true, rules };
+  if (depth) return cssError("CSS 大括号或引号未正确闭合。");
+  if (css.slice(start).trim()) return cssError("存在缺少大括号的 CSS 规则。");
+  return rules.join("\n");
 }
 
 /** Validate and scope each rule before embedding it in the checkout stylesheet. */
@@ -390,44 +357,35 @@ export function sanitizeCheckoutCustomCss(
     return { ok: true, css: "" };
   }
   if (typeof raw !== "string") {
-    return { ok: false, error: "自定义 CSS 必须为文本。" };
+    return cssError("自定义 CSS 必须为文本。");
   }
   const trimmed = raw.trim();
   if (!trimmed) {
     return { ok: true, css: "" };
   }
   if (trimmed.length > CHECKOUT_CUSTOM_CSS_MAX_LENGTH) {
-    return {
-      ok: false,
-      error: `自定义 CSS 不能超过 ${CHECKOUT_CUSTOM_CSS_MAX_LENGTH} 字符。`,
-    };
+    return cssError(`自定义 CSS 不能超过 ${CHECKOUT_CUSTOM_CSS_MAX_LENGTH} 字符。`);
   }
   // Reject control characters except \t, \n, \r
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(trimmed)) {
-    return { ok: false, error: "自定义 CSS 包含非法控制字符。" };
+    return cssError("自定义 CSS 包含非法控制字符。");
   }
 
   const stripped = stripCssComments(trimmed);
   if (stripped === null) {
-    return { ok: false, error: "CSS 注释 /* ... */ 或引号未闭合，或包含非法注释嵌套。" };
+    return cssError("CSS 注释 /* ... */ 或引号未闭合，或包含非法注释嵌套。");
   }
   if (FORBIDDEN_GLOBAL_PATTERN.test(stripped)) {
-    return {
-      ok: false,
-      error:
-        "出于安全限制，自定义 CSS 禁止使用 url()、image()、@import、@font-face、!important、data: 或反斜杠转义。",
-    };
+    return cssError("出于安全限制，自定义 CSS 禁止使用 url()、image()、@import、@font-face、!important、data: 或反斜杠转义。");
   }
 
-  const counter = { total: 0 };
-  const parsed = parseRuleList(stripped, true, counter);
-  if (!parsed.ok) return parsed;
-  const output = parsed.rules.join("\n");
+  const output = compileRules(stripped);
+  if (typeof output !== "string") return output;
   if (output.length > CHECKOUT_CUSTOM_CSS_MAX_OUTPUT_LENGTH) {
-    return { ok: false, error: "编译后的自定义 CSS 体积超过安全上限。" };
+    return cssError("编译后的自定义 CSS 体积超过安全上限。");
   }
   if (output.includes("/*") || output.includes("*/") || output.includes("<")) {
-    return { ok: false, error: "自定义 CSS 包含不安全标记。" };
+    return cssError("自定义 CSS 包含不安全标记。");
   }
   return { ok: true, css: output };
 }

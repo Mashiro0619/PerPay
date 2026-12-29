@@ -875,6 +875,23 @@ describe("Checkout Studio preview route, Theme Library & Asset HTTP endpoints", 
 });
 
 describe("safe scoped custom CSS, calibrated QR foreground colors & Studio v2 tokens", () => {
+  it("applies the strictest target to a selector list and counts emitted rules across media blocks", () => {
+    const grouped = sanitizeCheckoutCustomCss(".card, [data-qr-image] { color: red; }");
+    assert.equal(grouped.ok, false);
+    const hidden = "[data-countdown], .card { opacity: 0; }";
+    const rule = ".card { color: red; }";
+    const media = `@media (min-width: 600px) { ${hidden}${rule} }`;
+    const atLimit = rule.repeat(47) + media;
+    const allowed = sanitizeCheckoutCustomCss(atLimit);
+    assert.ok(allowed.ok);
+    assert.equal(allowed.css.match(/color: red;/g)?.length, 48);
+    assert.doesNotMatch(allowed.css, /opacity/);
+    assert.deepEqual(sanitizeCheckoutCustomCss(atLimit + media), {
+      ok: false,
+      error: "自定义 CSS 规则数量不能超过 48 条。",
+    });
+  });
+
   it("sanitizes, scopes, and strictly rejects unsafe CSS exfiltration vectors", () => {
     const valid = sanitizeCheckoutCustomCss(`
       .checkout-card { border-width: 2px; box-shadow: 0 18px 40px -16px rgba(0,0,0,0.2); }
