@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getSystemHealthBadges } from "@/lib/system-health";
+import { serviceFacts } from "@/lib/system-health";
 import { Link, useNavigate } from "react-router";
 import {
   AlertTriangleIcon,
@@ -27,6 +27,7 @@ import {
   type MaintenanceKind,
   type MaintenanceRequest,
   type MaintenanceState,
+  type SystemStatus,
 } from "@/api/client";
 import {
   downloadManagedBackupFile,
@@ -70,6 +71,7 @@ import {
   formatBytes,
   formatRelativeAge,
   HEALTH_STATE_META,
+  type LabelSpec,
   MAINTENANCE_KIND_LABEL,
   MAINTENANCE_STATUS_META,
   OFFICIAL_UPDATE_DISABLED_LABEL,
@@ -273,6 +275,206 @@ function useMaintenanceJobs(restoreHold: string | null) {
   return { maintenanceQuery, activeJob, unknownJob, pollId, submitted };
 }
 
+function serviceReport(status: SystemStatus) {
+  const { ledger, reconciliation, webhook, backup, backup_policy: policy } = status;
+  const { waitingFirstBackup, backupReady, failedAccountsCount } = serviceFacts(status);
+  const dbMeta: LabelSpec = !status.database.ok
+    ? { label: "数据库异常", tone: "danger" }
+    : backupReady
+      ? { label: "正常", tone: "success" }
+      : waitingFirstBackup
+        ? { label: "待首次备份", tone: "muted" }
+        : { label: "备份异常", tone: "warning" };
+
+  const warnings: string[] = [];
+  const critical: string[] = [];
+  function addAlert(summary: string, instruction: string) {
+    warnings.push(summary);
+    critical.push(instruction);
+  }
+  if (backup.status === "unavailable" || backup.last_error_stage === "state") {
+    warnings.push("无法读取备份状态，请检查备份卷、状态文件和备份服务日志");
+  }
+  const source = backup.source_status;
+  if (source && source !== "ready") warnings.push(BACKUP_SOURCE_ALERT[source]);
+  if (backup.recovery_required) addAlert("需要恢复检查", "请检查数据库恢复结果。");
+  if (backup.clock_moved_backwards) addAlert("检测到系统时钟回拨", "服务器时间曾回拨，请检查时间同步。");
+  if (backup.configuration_mismatch) addAlert("备份配置与容器不一致", "备份服务与主服务的配置不一致。");
+  const dbOk = status.database.ok && (backupReady || waitingFirstBackup) && warnings.length === 0;
+  const stage = backup.last_error_stage;
+  if (stage) warnings.push(`失败阶段：${BACKUP_ERROR_STAGE_LABEL[stage] ?? stage}`);
+
+  const databaseSummary = [status.database.ok ? "数据库正常" : "数据库连接失败"];
+  if (backup.last_success_at) databaseSummary.push(`最近备份 ${dateTime(backup.last_success_at)}`);
+  if (backup.content_verified_at) databaseSummary.push(`内容核验 ${dateTime(backup.content_verified_at)}`);
+  if (backup.status === "disabled") databaseSummary.push("自动备份未启用");
+  else if (policy) databaseSummary.push(backupIntervalLabel(policy.interval_seconds), `保留 ${policy.keep_count} 份`);
+  if (backup.retained_count !== null) databaseSummary.push(`现存 ${backup.retained_count} 份`);
+
+  const ledgerMeta = healthMeta(ledger.state);
+  const reconMeta = healthMeta(reconciliation.state);
+  const webhookMeta = healthMeta(webhook.state);
+  const failure = ledger.diagnostics?.latest_failure;
+  const ledgerConflicts = status.work_items?.ledger_conflicts ?? 0;
+  const financialExceptions = status.work_items?.financial_exceptions ?? 0;
+  const rows = [
+    {
+      id: "ledger",
+      name: "支付宝流水同步",
+      icon: RefreshCwIcon,
+      meta: ledgerMeta,
+      ok: ledgerMeta.tone === "success",
+      summaryItems: [
+        `最近同步 ${formatRelativeAge(ledger.last_success_age_milliseconds)}`,
+        ...(ledger.consecutive_failures > 0 ? [`连续失败 ${ledger.consecutive_failures} 次`] : []),
+      ],
+      link:
+        ledgerConflicts > 0
+          ? { to: "/work-items?type=LEDGER_CONFLICT", label: `待处理冲突 ${count(ledgerConflicts)}` }
+          : { to: "/ledger", label: "查看流水" },
+      error: failure
+        ? `${SCAN_KIND_LABEL[failure.scan_kind] ?? failure.scan_kind} · ${failure.reason}`
+        : errorCodeText(ledger.last_error_code),
+    },
+    {
+      id: "recon",
+      name: "自动对账",
+      icon: ScaleIcon,
+      meta: reconMeta,
+      ok: reconMeta.tone === "success",
+      summaryItems: [
+        `最近运行 ${formatRelativeAge(reconciliation.last_success_age_milliseconds)}`,
+        `待付订单 ${count(reconciliation.unpaid_orders ?? 0)}`,
+        ...(reconciliation.pending_orders > 0 ? [`待对账 ${count(reconciliation.pending_orders)}`] : []),
+      ],
+      link:
+        financialExceptions > 0
+          ? { to: "/work-items?type=FINANCIAL_EXCEPTION", label: `待处理异常 ${count(financialExceptions)}` }
+          : { to: "/orders?tab=unpaid", label: "查看订单" },
+      error: errorCodeText(reconciliation.last_error_code),
+    },
+    {
+      id: "webhook",
+      name: "回调通知",
+      icon: SendIcon,
+      meta: webhookMeta,
+      ok: webhookMeta.tone === "success",
+      summaryItems: [
+        `待投递 ${count(webhook.pending_deliveries)}`,
+        ...(webhook.consecutive_failures > 0 ? [`连续失败 ${webhook.consecutive_failures} 次`] : []),
+      ],
+      link:
+        webhook.dead_letters > 0
+          ? {
+              to: "/notifications?status=DEAD_LETTER",
+              label: `失败通知 ${count(webhook.dead_letters)}`,
+            }
+          : { to: "/notifications", label: "通知队列" },
+      error: errorCodeText(webhook.last_error_code),
+    },
+    {
+      id: "db",
+      name: "数据库与自动备份",
+      icon: DatabaseIcon,
+      meta: dbMeta,
+      ok: dbOk,
+      summaryItems: databaseSummary,
+      link: { to: "/settings/backup", label: "备份策略" },
+      error: warnings.join(" · ") || null,
+    },
+  ];
+
+  const healthy = rows.filter(row => row.ok).length;
+  const total = status.work_items?.total ?? 0;
+  const pending = total > 0;
+  let label = `${healthy}/${rows.length} 项服务正常`;
+  if (!status.database.ok) label = "数据库异常";
+  else if (!status.configured) label = "等待配置收款账号";
+  else if (healthy === rows.length) {
+    if (failedAccountsCount) label = `收款账号连接异常 (${failedAccountsCount})`;
+    else if (pending) label = `服务正常 · ${count(total)} 项待处理`;
+  }
+  const tone: LabelSpec["tone"] = !status.database.ok || failedAccountsCount > 0 ? "danger"
+    : !status.configured ? "muted"
+    : healthy === rows.length && !pending ? "success" : "warning";
+  return { rows, summary: { label, tone }, critical: critical.join(" ") };
+}
+
+const ServiceRows = memo(function ServiceRows({ rows }: { rows: ReturnType<typeof serviceReport>["rows"] }) {
+  return (
+    <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
+      {rows.map((svc) => {
+        const Icon = svc.icon;
+        return (
+          <div
+            key={svc.id}
+            className="flex flex-col gap-2 px-4 py-3.5 sm:px-5"
+          >
+            <div className="@container/service flex flex-wrap items-start justify-between gap-x-3 gap-y-2 sm:items-center">
+              <div className="flex min-w-0 flex-1 items-start gap-3 @max-[15rem]/service:basis-full">
+                <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground @max-[15rem]/service:hidden">
+                  <Icon className="size-4" aria-hidden="true" />
+                </span>
+                <div className="flex min-w-0 flex-col gap-1">
+                  <span className="text-sm font-medium text-foreground">{svc.name}</span>
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground tabular-nums sm:gap-x-1.5">
+                    {svc.summaryItems.map((part, partIdx) => (
+                      <span
+                        key={`${svc.id}-p-${partIdx}`}
+                        className="inline-flex max-w-full items-center gap-1.5"
+                      >
+                        {partIdx > 0 && (
+                          <span aria-hidden="true" className="hidden text-muted-foreground/50 sm:inline">
+                            ·
+                          </span>
+                        )}
+                        <span>{part}</span>
+                      </span>
+                    ))}
+                    <span className="hidden items-center gap-1.5 sm:inline-flex">
+                      <span
+                        aria-hidden="true"
+                        className="size-0.5 shrink-0 rounded-full bg-muted-foreground/60"
+                      />
+                      <Link
+                        to={svc.link.to}
+                        className="whitespace-nowrap text-foreground/80 underline-offset-4 hover:text-foreground hover:underline"
+                      >
+                        {svc.link.label}
+                      </Link>
+                    </span>
+                  </div>
+                  <div className="pt-0.5 sm:hidden">
+                    <Link
+                      to={svc.link.to}
+                      className="inline-flex items-center gap-0.5 text-xs font-medium text-foreground/85 underline decoration-border underline-offset-4 hover:text-foreground hover:decoration-foreground/50"
+                    >
+                      {svc.link.label}
+                    </Link>
+                  </div>
+                </div>
+              </div>
+              <StatusPill spec={svc.meta} size="xs" className="shrink-0" />
+            </div>
+            {svc.error && (
+              <p
+                className={cn(
+                  "rounded-md px-2.5 py-1.5 text-xs wrap-anywhere sm:ml-11",
+                  svc.meta.tone === "warning"
+                    ? "bg-warning/45 text-warning-foreground"
+                    : "bg-danger/45 text-danger-foreground",
+                )}
+              >
+                {svc.error}
+              </p>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+});
+
 export function SystemPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -382,142 +584,8 @@ export function SystemPage() {
 
   const official = officialUpdateQuery.data?.data;
 
-  const serviceRows = useMemo(() => {
-    if (!status) return [];
-    const ledgerMeta = healthMeta(status.ledger.state);
-    const reconMeta = healthMeta(status.reconciliation.state);
-    const webhookMeta = healthMeta(status.webhook.state);
-    const waitingFirstBackup = getSystemHealthBadges(status).waitingFirstBackup;
-    const dbBackupOk =
-      status.database.ok &&
-      (status.backup.status === "healthy" ||
-        status.backup.status === "disabled" ||
-        waitingFirstBackup);
-    const dbMeta = !status.database.ok
-      ? { label: "数据库异常", tone: "danger" as const }
-      : status.backup.status === "healthy" || status.backup.status === "disabled"
-        ? { label: "正常", tone: "success" as const }
-        : waitingFirstBackup
-          ? { label: "待首次备份", tone: "muted" as const }
-          : { label: "备份异常", tone: "warning" as const };
-
-    const backupFlags: string[] = [];
-    if (status.backup.status === "unavailable" || status.backup.last_error_stage === "state") {
-      backupFlags.push("无法读取备份状态，请检查备份卷、状态文件和备份服务日志");
-    }
-    const source = status.backup.source_status;
-    if (source && source !== "ready") backupFlags.push(BACKUP_SOURCE_ALERT[source]);
-    if (status.backup.recovery_required) backupFlags.push("需要恢复检查");
-    if (status.backup.clock_moved_backwards) backupFlags.push("检测到系统时钟回拨");
-    if (status.backup.configuration_mismatch) backupFlags.push("备份配置与容器不一致");
-    const backupErrorParts: string[] = [...backupFlags];
-    if (status.backup.last_error_stage) {
-      backupErrorParts.push(
-        `失败阶段：${BACKUP_ERROR_STAGE_LABEL[status.backup.last_error_stage] ?? status.backup.last_error_stage}`,
-      );
-    }
-
-    const ledgerConflicts = status.work_items?.ledger_conflicts ?? 0;
-    const financialExceptions = status.work_items?.financial_exceptions ?? 0;
-
-    return [
-      {
-        id: "ledger",
-        name: "支付宝流水同步",
-        icon: RefreshCwIcon,
-        meta: ledgerMeta,
-        ok: ledgerMeta.tone === "success",
-        summaryItems: [
-          `最近同步 ${formatRelativeAge(status.ledger.last_success_age_milliseconds)}`,
-          ...(status.ledger.consecutive_failures > 0 ? [`连续失败 ${status.ledger.consecutive_failures} 次`] : []),
-        ],
-        link:
-          ledgerConflicts > 0
-            ? { to: "/work-items?type=LEDGER_CONFLICT", label: `待处理冲突 ${count(ledgerConflicts)}` }
-            : { to: "/ledger", label: "查看流水" },
-        error: status.ledger.diagnostics?.latest_failure
-          ? `${SCAN_KIND_LABEL[status.ledger.diagnostics.latest_failure.scan_kind] ?? status.ledger.diagnostics.latest_failure.scan_kind} · ${status.ledger.diagnostics.latest_failure.reason}`
-          : errorCodeText(status.ledger.last_error_code),
-      },
-      {
-        id: "recon",
-        name: "自动对账",
-        icon: ScaleIcon,
-        meta: reconMeta,
-        ok: reconMeta.tone === "success",
-        summaryItems: [
-          `最近运行 ${formatRelativeAge(status.reconciliation.last_success_age_milliseconds)}`,
-          `待付订单 ${count(status.reconciliation.unpaid_orders ?? 0)}`,
-          ...(status.reconciliation.pending_orders > 0 ? [`待对账 ${count(status.reconciliation.pending_orders)}`] : []),
-        ],
-        link:
-          financialExceptions > 0
-            ? { to: "/work-items?type=FINANCIAL_EXCEPTION", label: `待处理异常 ${count(financialExceptions)}` }
-            : { to: "/orders?tab=unpaid", label: "查看订单" },
-        error: errorCodeText(status.reconciliation.last_error_code),
-      },
-      {
-        id: "webhook",
-        name: "回调通知",
-        icon: SendIcon,
-        meta: webhookMeta,
-        ok: webhookMeta.tone === "success",
-        summaryItems: [
-          `待投递 ${count(status.webhook.pending_deliveries)}`,
-          ...(status.webhook.consecutive_failures > 0 ? [`连续失败 ${status.webhook.consecutive_failures} 次`] : []),
-        ],
-        link:
-          status.webhook.dead_letters > 0
-            ? {
-                to: "/notifications?status=DEAD_LETTER",
-                label: `失败通知 ${count(status.webhook.dead_letters)}`,
-              }
-            : { to: "/notifications", label: "通知队列" },
-        error: errorCodeText(status.webhook.last_error_code),
-      },
-      {
-        id: "db",
-        name: "数据库与自动备份",
-        icon: DatabaseIcon,
-        meta: dbMeta,
-        ok: dbBackupOk && backupFlags.length === 0,
-        summaryItems: [
-          status.database.ok ? "数据库正常" : "数据库连接失败",
-          ...(status.backup.last_success_at ? [`最近备份 ${dateTime(status.backup.last_success_at)}`] : []),
-          ...(status.backup.content_verified_at ? [`内容核验 ${dateTime(status.backup.content_verified_at)}`] : []),
-          ...(status.backup.status === "disabled"
-            ? ["自动备份未启用"]
-            : status.backup_policy
-              ? [
-                  `${backupIntervalLabel(status.backup_policy.interval_seconds)}`,
-                  `保留 ${status.backup_policy.keep_count} 份`,
-                ]
-              : []),
-          ...(status.backup.retained_count !== null
-            ? [`现存 ${status.backup.retained_count} 份`]
-            : []),
-        ],
-        link: { to: "/settings/backup", label: "备份策略" },
-        error: backupErrorParts.length > 0 ? backupErrorParts.join(" · ") : null,
-      },
-    ];
-  }, [status]);
-
-  const failedAccountsCount = (status?.alipay_accounts ?? []).filter(
-    (a) => a.enabled && a.configured && a.last_check && !a.last_check.ok,
-  ).length;
-  const openWorkItemsTotal = status?.work_items?.total ?? 0;
-  const healthyCount = serviceRows.filter((s) => s.ok).length;
-  const hasAttention = failedAccountsCount > 0 || openWorkItemsTotal > 0;
-
+  const report = useMemo(() => status && serviceReport(status), [status]);
   const backupItems = backupsQuery.data?.data.items ?? [];
-  const criticalBackupMessages = status
-    ? [
-        status.backup.recovery_required && "请检查数据库恢复结果。",
-        status.backup.clock_moved_backwards && "服务器时间曾回拨，请检查时间同步。",
-        status.backup.configuration_mismatch && "备份服务与主服务的配置不一致。",
-      ].filter((msg): msg is string => Boolean(msg))
-    : [];
 
   if (activeJob?.stage === "recovery_required") {
     return (
@@ -538,33 +606,11 @@ export function SystemPage() {
 
   return (
     <PageShell width="xl">
-      {/* Compact health hero summary strip */}
-      {status && (
+      {status && report && (
         <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 rounded-lg border bg-card px-4 py-3 shadow-xs sm:items-center sm:px-5">
           <div className="flex min-w-0 flex-col items-start gap-1.5 text-xs sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-4">
             <StatusPill
-              label={
-                !status.database.ok
-                  ? "数据库异常"
-                  : !status.configured
-                    ? "等待配置收款账号"
-                    : healthyCount < serviceRows.length
-                      ? `${healthyCount}/${serviceRows.length} 项服务正常`
-                      : failedAccountsCount > 0
-                        ? `收款账号连接异常 (${failedAccountsCount})`
-                        : openWorkItemsTotal > 0
-                          ? `服务正常 · ${count(openWorkItemsTotal)} 项待处理`
-                          : `${healthyCount}/${serviceRows.length} 项服务正常`
-              }
-              tone={
-                !status.database.ok || failedAccountsCount > 0
-                  ? "danger"
-                  : !status.configured
-                    ? "muted"
-                    : healthyCount === serviceRows.length && !hasAttention
-                      ? "success"
-                      : "warning"
-              }
+              spec={report.summary}
               size="xs"
               className="h-auto min-h-5 max-w-full leading-snug whitespace-normal"
             />
@@ -590,11 +636,11 @@ export function SystemPage() {
         </div>
       )}
 
-      {criticalBackupMessages.length > 0 && (
+      {report?.critical && (
         <Alert variant="destructive">
           <AlertTriangleIcon aria-hidden="true" />
           <AlertTitle>检测到关键备份告警</AlertTitle>
-          <AlertDescription>{criticalBackupMessages.join(" ")}</AlertDescription>
+          <AlertDescription>{report.critical}</AlertDescription>
         </Alert>
       )}
       {unknownJob && (
@@ -674,85 +720,12 @@ export function SystemPage() {
 
       <div className="grid grid-cols-1 items-start gap-6 @5xl/main:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] @5xl/main:grid-rows-[auto_1fr]">
         <SectionBlock title="后台服务状态">
-          {!status && statusError ? (
+          {!report && statusError ? (
             <ErrorState error={statusError} onRetry={refetchStatus} />
-          ) : !status ? (
+          ) : !report ? (
             <Skeleton className="h-60 w-full rounded-lg" />
           ) : (
-            <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
-              {serviceRows.map((svc) => {
-                const Icon = svc.icon;
-                return (
-                  <div
-                    key={svc.id}
-                    className="flex flex-col gap-2 px-4 py-3.5 sm:px-5"
-                  >
-                    <div className="@container/service flex flex-wrap items-start justify-between gap-x-3 gap-y-2 sm:items-center">
-                      <div className="flex min-w-0 flex-1 items-start gap-3 @max-[15rem]/service:basis-full">
-                        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground @max-[15rem]/service:hidden">
-                          <Icon className="size-4" aria-hidden="true" />
-                        </span>
-                        <div className="flex min-w-0 flex-col gap-1">
-                          <span className="text-sm font-medium text-foreground">{svc.name}</span>
-                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground tabular-nums sm:gap-x-1.5">
-                            {svc.summaryItems.map((part, partIdx) => (
-                              <span
-                                key={`${svc.id}-p-${partIdx}`}
-                                className="inline-flex max-w-full items-center gap-1.5"
-                              >
-                                {partIdx > 0 && (
-                                  <span aria-hidden="true" className="hidden text-muted-foreground/50 sm:inline">
-                                    ·
-                                  </span>
-                                )}
-                                <span>{part}</span>
-                              </span>
-                            ))}
-                            {svc.link && (
-                              <span className="hidden items-center gap-1.5 sm:inline-flex">
-                                <span
-                                  aria-hidden="true"
-                                  className="size-0.5 shrink-0 rounded-full bg-muted-foreground/60"
-                                />
-                                <Link
-                                  to={svc.link.to}
-                                  className="whitespace-nowrap text-foreground/80 underline-offset-4 hover:text-foreground hover:underline"
-                                >
-                                  {svc.link.label}
-                                </Link>
-                              </span>
-                            )}
-                          </div>
-                          {svc.link && (
-                            <div className="pt-0.5 sm:hidden">
-                              <Link
-                                to={svc.link.to}
-                                className="inline-flex items-center gap-0.5 text-xs font-medium text-foreground/85 underline decoration-border underline-offset-4 hover:text-foreground hover:decoration-foreground/50"
-                              >
-                                {svc.link.label}
-                              </Link>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      <StatusPill spec={svc.meta} size="xs" className="shrink-0" />
-                    </div>
-                    {svc.error && (
-                      <p
-                        className={cn(
-                          "rounded-md px-2.5 py-1.5 text-xs wrap-anywhere sm:ml-11",
-                          svc.meta.tone === "warning"
-                            ? "bg-warning/45 text-warning-foreground"
-                            : "bg-danger/45 text-danger-foreground",
-                        )}
-                      >
-                        {svc.error}
-                      </p>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+            <ServiceRows rows={report.rows} />
           )}
         </SectionBlock>
 
