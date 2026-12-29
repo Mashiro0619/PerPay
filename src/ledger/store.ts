@@ -193,7 +193,7 @@ interface LatestPageObservationRow extends RawPageRow {
   readonly ingest_segment_id: string;
 }
 
-interface LedgerEntryRow {
+export interface LedgerEntryRow {
   readonly ledger_entry_id: string;
   readonly provider_account_key: string;
   readonly raw_event_id: string;

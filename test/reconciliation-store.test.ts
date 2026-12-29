@@ -930,6 +930,11 @@ describe("automatic reconciliation settlement", () => {
       const page = reconciliation.paymentMatchHistoryPage("SETTLED");
       assert.equal(page.matches.length, 1);
       assert.equal(page.matches[0]?.paymentMatch.paymentMatchId, result.paymentMatchId);
+      assert.deepEqual(page.matches[0], detail);
+      assert.deepEqual(detail?.ledgerEntry, reconciliation.ledgerEntry(entry.ledgerEntryId));
+      assert.equal(detail?.ledgerEntry.occurredAtIntervalEndExclusive, EVENT_TIME + 1_000);
+      assert.equal(detail?.order.merchantOrderNo, order.order.merchantOrderNo);
+      assert.equal(detail?.order.receivedAmountCents, order.order.payableAmountCents);
       assert.throws(
         () => reconciliation.paymentMatchHistoryPage("PROPOSED" as never),
         /payment match history status is invalid/,

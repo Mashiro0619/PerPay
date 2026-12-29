@@ -21,6 +21,7 @@ import { appendAuditEvent } from "../database/identity-store.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
+import type { LedgerEntryRow as StoredEntry } from "../ledger/store.ts";
 import { queueIndex } from "../database/index-build.ts";
 import {
   advanceOrderTime,
@@ -117,47 +118,12 @@ export interface FinancialExceptionSummary {
   readonly total: number;
 }
 
-export interface ReconciliationLedgerProjection {
+export type ReconciliationLedgerProjection = ReturnType<typeof mapReviewLedger> & {
   readonly alipayAccountId?: string | null;
   readonly alipayAccountName?: string | null;
-  readonly ledgerEntryId: string;
-  readonly externalEventId: string;
-  readonly semanticFingerprint: string;
-  readonly occurredAt: number;
-  readonly occurredAtPrecisionMilliseconds: 1 | 10 | 100 | 1_000;
-  readonly occurredAtIntervalEndExclusive: number;
-  readonly amountCents: number;
-  readonly direction: "CREDIT" | "DEBIT";
-  readonly currency: "CNY";
-  readonly alipayOrderNo: string | null;
-  readonly merchantOrderNo: string | null;
-  readonly transMemo: string | null;
-  readonly otherAccount: string | null;
-  readonly state: LedgerEntryRow["state"];
-  readonly createdAt: number;
-  readonly updatedAt: number;
-}
+};
 
-export interface ReconciliationOrderProjection {
-  readonly orderId: string;
-  readonly merchantOrderNo: string;
-  readonly requestedAmountCents: number;
-  readonly payableAmountCents: number;
-  readonly receivedAmountCents: number | null;
-  readonly currency: "CNY";
-  readonly productName: string;
-  readonly note: string | null;
-  readonly checkoutStatus: "OPEN" | "EXPIRED" | "CLOSED";
-  readonly paymentStatus: OrderDecisionRow["payment_status"];
-  readonly paymentBasis: OrderDecisionRow["payment_basis"];
-  readonly refundStatus: OrderDecisionRow["refund_status"];
-  readonly eligibleFrom: number;
-  readonly createdAt: number;
-  readonly expiresAt: number;
-  readonly closedAt: number | null;
-  readonly updatedAt: number;
-  readonly version: number;
-}
+export type ReconciliationOrderProjection = ReturnType<typeof mapReviewOrder>;
 
 export interface PaymentMatchDetail {
   readonly paymentMatch: PaymentMatch;
@@ -229,17 +195,18 @@ export class ReconciliationError extends Error {
   }
 }
 
-interface LedgerEntryRow {
-  readonly ledger_entry_id: string;
-  readonly provider_account_key: string;
-  readonly semantic_fingerprint: string;
-  readonly occurred_at: bigint | number;
-  readonly occurred_at_precision_ms: bigint | number;
-  readonly amount_cents: bigint | number;
-  readonly direction: "CREDIT" | "DEBIT";
-  readonly currency: "CNY";
-  readonly state: "UNALLOCATED" | "CANDIDATE" | "ALLOCATED" | "CONFLICT" | "ISOLATED" | "IGNORED";
-}
+// Decisions need the provider key. The review screens need the receipt details instead.
+const ledgerFacts = [
+  "ledger_entry_id", "semantic_fingerprint", "occurred_at", "occurred_at_precision_ms",
+  "amount_cents", "direction", "currency", "state",
+] as const;
+const decisionLedgerFields = [...ledgerFacts, "provider_account_key"] as const;
+const reviewLedgerFields = [
+  ...ledgerFacts, "external_event_id", "alipay_order_no", "merchant_order_no",
+  "trans_memo", "other_account", "created_at", "updated_at",
+] as const;
+type LedgerEntryRow = Pick<StoredEntry, typeof decisionLedgerFields[number]>;
+type ReviewLedgerRow = Pick<StoredEntry, typeof reviewLedgerFields[number]>;
 
 interface CandidateFactRow {
   readonly order_id: string;
@@ -336,43 +303,12 @@ interface OrderDecisionRow {
   readonly version: bigint | number;
 }
 
-interface ReviewLedgerRow {
-  readonly ledger_entry_id: string;
-  readonly external_event_id: string;
-  readonly semantic_fingerprint: string;
-  readonly occurred_at: bigint | number;
-  readonly occurred_at_precision_ms: bigint | number;
-  readonly amount_cents: bigint | number;
-  readonly direction: "CREDIT" | "DEBIT";
-  readonly currency: "CNY";
-  readonly alipay_order_no: string | null;
-  readonly merchant_order_no: string | null;
-  readonly trans_memo: string | null;
-  readonly other_account: string | null;
-  readonly state: LedgerEntryRow["state"];
-  readonly created_at: bigint | number;
-  readonly updated_at: bigint | number;
-}
-
-interface ReviewOrderRow {
-  readonly order_id: string;
-  readonly merchant_order_no: string;
-  readonly requested_amount_cents: bigint | number;
-  readonly payable_amount_cents: bigint | number;
-  readonly received_amount_cents: bigint | number | null;
-  readonly currency: "CNY";
-  readonly product_name: string;
-  readonly note: string | null;
+interface ReviewOrderRow extends OrderDecisionRow {
   readonly checkout_status: "OPEN" | "EXPIRED" | "CLOSED";
-  readonly payment_status: OrderDecisionRow["payment_status"];
-  readonly payment_basis: OrderDecisionRow["payment_basis"];
-  readonly refund_status: OrderDecisionRow["refund_status"];
   readonly eligible_from: bigint | number;
   readonly created_at: bigint | number;
   readonly expires_at: bigint | number;
   readonly closed_at: bigint | number | null;
-  readonly updated_at: bigint | number;
-  readonly version: bigint | number;
 }
 
 // All three half-open intervals must overlap. In particular, a timestamp
@@ -1051,19 +987,15 @@ const PAYMENT_MATCH_COLUMNS = `
          resolved_by_operation_id, created_at, updated_at, resolved_at
     FROM payment_matches`;
 
-const REVIEW_LEDGER_COLUMNS = `
-  SELECT ledger_entry_id, external_event_id, semantic_fingerprint,
-         occurred_at, occurred_at_precision_ms, amount_cents, direction, currency,
-         alipay_order_no, merchant_order_no, trans_memo, other_account,
-         state, created_at, updated_at
-    FROM ledger_entries`;
+const REVIEW_LEDGER_COLUMNS = `SELECT ${reviewLedgerFields.join(", ")} FROM ledger_entries`;
+
+const DECISION_ORDER_FIELDS = `
+  order_id, merchant_order_no, product_name, note, requested_amount_cents,
+  payable_amount_cents, received_amount_cents, currency, payment_status,
+  payment_basis, refund_status, updated_at, version`;
 
 const REVIEW_ORDER_COLUMNS = `
-  SELECT order_id, merchant_order_no, requested_amount_cents,
-         payable_amount_cents, received_amount_cents, currency,
-         product_name, note, checkout_status, payment_status, payment_basis,
-         refund_status, eligible_from, created_at, expires_at,
-         closed_at, updated_at, version
+  SELECT ${DECISION_ORDER_FIELDS}, checkout_status, eligible_from, created_at, expires_at, closed_at
     FROM payment_orders`;
 
 const OPERATION_COLUMNS = `
@@ -1080,8 +1012,7 @@ const EXCEPTION_COLUMNS = `
     FROM financial_exceptions`;
 
 const ledgerById = statementFor(`
-  SELECT ledger_entry_id, provider_account_key, semantic_fingerprint,
-         occurred_at, occurred_at_precision_ms, amount_cents, direction, currency, state
+  SELECT ${decisionLedgerFields.join(", ")}
     FROM ledger_entries WHERE ledger_entry_id = ?
 `);
 const sandboxSource = statementFor(`
@@ -1167,7 +1098,8 @@ const { one: readReviewLedgerEntry, many: readReviewEntries } =
   byIds(REVIEW_LEDGER_COLUMNS, "ledger_entry_id", mapReviewLedger);
 const { one: readOperation, many: readOperations } = byIds(OPERATION_COLUMNS, "financial_operation_id", mapOperation);
 const readAccountLedgerEntries = byIds(`
-  SELECT entry.*, generation.account_id, account.name AS account_name
+  SELECT ${reviewLedgerFields.map(field => "entry." + field).join(", ")},
+         generation.account_id, account.name AS account_name
     FROM ledger_entries entry
     LEFT JOIN alipay_account_generations generation USING (provider_account_key)
     LEFT JOIN alipay_accounts account ON account.account_id = generation.account_id
@@ -1187,7 +1119,7 @@ const candidatesForEntry = statementFor(`
   ${CANDIDATE_COLUMNS} WHERE ledger_entry_id = ? ORDER BY created_at, candidate_id
 `);
 
-function mapReviewLedger(row: ReviewLedgerRow): ReconciliationLedgerProjection {
+function mapReviewLedger(row: ReviewLedgerRow) {
   const occurredAt = toSafeInteger(row.occurred_at, "ledger occurrence time");
   const occurredAtPrecisionMilliseconds = toTimestampPrecision(
     row.occurred_at_precision_ms,
@@ -1268,7 +1200,7 @@ function readPaymentMatchDetails(
   }));
 }
 
-function mapReviewOrder(row: ReviewOrderRow): ReconciliationOrderProjection {
+function mapReviewOrder(row: ReviewOrderRow) {
   return Object.freeze({
     orderId: row.order_id,
     merchantOrderNo: row.merchant_order_no,
@@ -1895,10 +1827,7 @@ function latestMatchContext(connection: DatabaseSync, ledgerEntryId: string): st
 }
 
 const decisionOrder = statementFor(`
-  SELECT order_id, merchant_order_no, product_name, note, requested_amount_cents,
-         payable_amount_cents, received_amount_cents, currency, payment_status,
-         payment_basis, refund_status, updated_at, version
-    FROM payment_orders WHERE order_id = ?
+  SELECT ${DECISION_ORDER_FIELDS} FROM payment_orders WHERE order_id = ?
 `);
 
 function requireOrderDecision(connection: DatabaseSync, orderId: string): OrderDecisionRow {
