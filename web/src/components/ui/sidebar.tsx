@@ -286,27 +286,34 @@ const SidebarInset = styledSlot(
   "relative flex min-w-0 flex-1 flex-col bg-background transition-[margin] duration-200 ease-linear md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-sm md:peer-data-[variant=inset]:peer-data-[collapsible=offcanvas]:ml-2 dark:md:peer-data-[variant=inset]:ring-1 dark:md:peer-data-[variant=inset]:ring-border"
 )
 
-function SidebarHeader({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="sidebar-header"
-      data-sidebar="header"
-      className={cn("flex flex-col gap-2 p-2", className)}
-      {...props}
-    />
-  )
+type SidebarElement = "div" | "ul" | "li"
+
+function sidebarSlot<T extends SidebarElement>(
+  tag: T,
+  part: string,
+  classes: string
+): (props: React.ComponentProps<T>) => React.JSX.Element
+/* @__NO_SIDE_EFFECTS__ */
+function sidebarSlot(Tag: SidebarElement, part: string, classes: string) {
+  const slot = `sidebar-${part}`
+  function Part({ className, ...props }: { className?: string }) {
+    return <Tag data-slot={slot} data-sidebar={part} className={cn(classes, className)} {...props} />
+  }
+  Part.displayName = slot
+  return Part
 }
 
-function SidebarFooter({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="sidebar-footer"
-      data-sidebar="footer"
-      className={cn("flex flex-col gap-2 p-2", className)}
-      {...props}
-    />
-  )
-}
+const SidebarHeader = sidebarSlot(
+  "div",
+  "header",
+  "flex flex-col gap-2 p-2"
+)
+
+const SidebarFooter = sidebarSlot(
+  "div",
+  "footer",
+  "flex flex-col gap-2 p-2"
+)
 
 function SidebarSeparator({
   className,
@@ -322,30 +329,17 @@ function SidebarSeparator({
   )
 }
 
-function SidebarContent({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="sidebar-content"
-      data-sidebar="content"
-      className={cn(
-        "no-scrollbar flex min-h-0 flex-1 flex-col gap-0 overflow-auto group-data-[collapsible=icon]:overflow-x-hidden",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const SidebarContent = sidebarSlot(
+  "div",
+  "content",
+  "no-scrollbar flex min-h-0 flex-1 flex-col gap-0 overflow-auto group-data-[collapsible=icon]:overflow-x-hidden"
+)
 
-function SidebarGroup({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="sidebar-group"
-      data-sidebar="group"
-      className={cn("relative flex w-full min-w-0 flex-col p-2", className)}
-      {...props}
-    />
-  )
-}
+const SidebarGroup = sidebarSlot(
+  "div",
+  "group",
+  "relative flex w-full min-w-0 flex-col p-2"
+)
 
 function SidebarGroupLabel({
   className,
@@ -371,41 +365,23 @@ function SidebarGroupLabel({
   })
 }
 
-function SidebarGroupContent({
-  className,
-  ...props
-}: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="sidebar-group-content"
-      data-sidebar="group-content"
-      className={cn("w-full text-sm", className)}
-      {...props}
-    />
-  )
-}
+const SidebarGroupContent = sidebarSlot(
+  "div",
+  "group-content",
+  "w-full text-sm"
+)
 
-function SidebarMenu({ className, ...props }: React.ComponentProps<"ul">) {
-  return (
-    <ul
-      data-slot="sidebar-menu"
-      data-sidebar="menu"
-      className={cn("flex w-full min-w-0 flex-col gap-0.5 group-data-[collapsible=icon]:gap-1", className)}
-      {...props}
-    />
-  )
-}
+const SidebarMenu = sidebarSlot(
+  "ul",
+  "menu",
+  "flex w-full min-w-0 flex-col gap-0.5 group-data-[collapsible=icon]:gap-1"
+)
 
-function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
-  return (
-    <li
-      data-slot="sidebar-menu-item"
-      data-sidebar="menu-item"
-      className={cn("group/menu-item relative", className)}
-      {...props}
-    />
-  )
-}
+const SidebarMenuItem = sidebarSlot(
+  "li",
+  "menu-item",
+  "group/menu-item relative"
+)
 
 const sidebarMenuButtonVariants = cva(
   "peer/menu-button group/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm ring-sidebar-ring outline-hidden transition-[color,background-color,width,height,padding] duration-(--motion-instant) group-has-data-[sidebar=menu-action]/menu-item:pr-8 group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2! hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-open:hover:bg-sidebar-accent data-open:hover:text-sidebar-accent-foreground data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate",
@@ -483,22 +459,11 @@ function SidebarMenuButton({
   )
 }
 
-function SidebarMenuBadge({
-  className,
-  ...props
-}: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="sidebar-menu-badge"
-      data-sidebar="menu-badge"
-      className={cn(
-        "pointer-events-none absolute right-1 flex h-5 min-w-5 items-center justify-center rounded-md px-1 text-xs font-medium text-sidebar-foreground tabular-nums select-none group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-accent-foreground peer-data-[size=default]/menu-button:top-1.5 peer-data-[size=lg]/menu-button:top-2.5 peer-data-[size=sm]/menu-button:top-1 peer-data-active/menu-button:text-sidebar-accent-foreground",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const SidebarMenuBadge = sidebarSlot(
+  "div",
+  "menu-badge",
+  "pointer-events-none absolute right-1 flex h-5 min-w-5 items-center justify-center rounded-md px-1 text-xs font-medium text-sidebar-foreground tabular-nums select-none group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-accent-foreground peer-data-[size=default]/menu-button:top-1.5 peer-data-[size=lg]/menu-button:top-2.5 peer-data-[size=sm]/menu-button:top-1 peer-data-active/menu-button:text-sidebar-accent-foreground"
+)
 
 export {
   Sidebar,
