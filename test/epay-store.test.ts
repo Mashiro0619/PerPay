@@ -161,6 +161,13 @@ test("compatibility metadata commits with the core order and is preserved in ver
     assert.equal(store.findOrder(site.clientId, { outTradeNo: request.merchant_order_no })!.orderId, created.order.orderId);
     assert.equal(store.findOrder(site.clientId, { tradeNo: stored.tradeNo, outTradeNo: "ignored" })!.orderId, created.order.orderId);
     assert.equal(store.findOrder("default", { tradeNo: stored.tradeNo }), null);
+    const sameNumber = f.orders.forSite("default").create({ ...request, amount_cents: 2400 }, undefined, {
+      ...metadata, siteId: "default", configurationRevision: store.get("default").revision,
+    });
+    const lookup = { outTradeNo: request.merchant_order_no };
+    assert.equal(store.findOrder("default", lookup)?.orderId, sameNumber.order.orderId);
+    assert.equal(store.findOrder(site.clientId, lookup)?.orderId, created.order.orderId);
+    assert.equal(store.findOrder(site.clientId, { ...lookup, tradeNo: "00" }), null);
     assert.equal(store.stats(site.clientId).total, 1);
     assert.equal(store.orders(site.clientId).length, 1);
     assert.equal(f.orders.forSite(site.clientId).create(request, undefined, metadata).created, false);

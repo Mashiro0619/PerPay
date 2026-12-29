@@ -3,7 +3,7 @@ import { createHash, createPublicKey, generateKeyPairSync, randomBytes, randomUU
 import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
-import { assertChangedOnce, statementFor } from "../database/statement.ts";
+import { assertChangedOnce, readByKey, statementFor } from "../database/statement.ts";
 import { auditSiteContext, redactedAuditChange } from "../audit/context.ts";
 import { RuntimeSecretCipher } from "../settings/crypto.ts";
 import { ensureRuntimeMasterKeyGuard } from "../settings/master-key-guard.ts";
@@ -371,21 +371,22 @@ export function insertEpayOrder(connection: DatabaseSync, input: InsertEpayOrder
   return mapOrder(row);
 }
 
-export function readEpayOrder(connection: DatabaseSync, orderId: string): EpayOrderMetadata | null {
-  const row = connection.prepare("SELECT * FROM epay_orders WHERE order_id = ?").get(orderId) as unknown as OrderRow | undefined;
-  return row ? mapOrder(row) : null;
-}
+export const readEpayOrder = readByKey("SELECT * FROM epay_orders WHERE order_id = ?", mapOrder);
+const byTradeNo = statementFor("SELECT * FROM epay_orders WHERE site_id = ? AND trade_no = ?");
+const byMerchantNo = statementFor(`
+  SELECT epay.* FROM payment_orders AS orders
+  JOIN epay_orders AS epay ON epay.order_id = orders.order_id AND epay.site_id = orders.api_client_id
+  WHERE orders.api_client_id = ? AND orders.merchant_order_no = ?
+`);
 
 export function findEpayOrder(connection: DatabaseSync, siteId: string, query: { tradeNo?: string; outTradeNo?: string }): EpayOrderMetadata | null {
   siteClientIdSchema.parse(siteId);
-  let row: OrderRow | undefined;
-  if (query.tradeNo !== undefined) {
-    if (!canonicalNumber(query.tradeNo)) return null;
-    row = connection.prepare("SELECT * FROM epay_orders WHERE site_id = ? AND trade_no = ?").get(siteId, query.tradeNo) as unknown as OrderRow | undefined;
-  } else if (query.outTradeNo !== undefined) {
-    row = connection.prepare(`SELECT epay.* FROM epay_orders AS epay JOIN payment_orders AS orders ON orders.order_id = epay.order_id
-      WHERE epay.site_id = ? AND orders.merchant_order_no = ?`).get(siteId, query.outTradeNo) as unknown as OrderRow | undefined;
-  }
+  const { tradeNo, outTradeNo } = query;
+  if (tradeNo !== undefined && !canonicalNumber(tradeNo)) return null;
+  const identifier = tradeNo ?? outTradeNo;
+  if (identifier === undefined) return null;
+  const lookup = tradeNo === undefined ? byMerchantNo : byTradeNo;
+  const row = lookup(connection).get(siteId, identifier) as OrderRow | undefined;
   return row ? mapOrder(row) : null;
 }
 
