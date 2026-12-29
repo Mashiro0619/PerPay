@@ -2343,6 +2343,17 @@ function countCryptographicDomainViolations(connection: DatabaseSync, mode: Inte
     countWebhookCryptographicDomainViolations(connection);
 }
 
+function inspectionFingerprint<T extends string | null>(compute: (value: T) => string) {
+  const values = new Map<T, string>();
+  return (value: T) => {
+    const hit = values.get(value);
+    if (hit !== undefined) return hit;
+    const expected = compute(value);
+    if (values.size < 64 && (value === null || value.length <= 2048)) values.set(value, expected);
+    return expected;
+  };
+}
+
 function countOrderCryptographicDomainViolations(connection: DatabaseSync, mode: IntegrityMode): number {
   if (
     !tableExists(connection, "collection_profiles") ||
@@ -2353,78 +2364,48 @@ function countOrderCryptographicDomainViolations(connection: DatabaseSync, mode:
   }
 
   let violations = 0;
-  for (const row of connection
-    .prepare(
-      "SELECT product_name, note, note_fingerprint, note_fingerprint_version, return_url, return_url_fingerprint, return_url_fingerprint_version FROM payment_orders",
-    )
-    .iterate() as Iterable<{
-      product_name: string | null;
-      note: string | null;
-      note_fingerprint: string | null;
-      note_fingerprint_version: bigint | number | null;
-      return_url: string | null;
-      return_url_fingerprint: string | null;
-      return_url_fingerprint_version: bigint | number | null;
-    }>) {
+  // The same note, merchant URL and event details recur across orders. Keep
+  // computed values local to this inspection. Always check the stored value.
+  const noteFingerprint = inspectionFingerprint(fingerprintOrderNote);
+  const urlFingerprint = inspectionFingerprint(fingerprintOrderReturnUrl);
+  const eventFingerprint = inspectionFingerprint(orderEventDetailsFingerprint);
+  type Text = string | null;
+  type Version = number | bigint | null;
+  const orders = inspectionRows<[Text, Text, Text, Version, Text, Text, Version]>(connection, `
+    SELECT product_name, note, note_fingerprint, note_fingerprint_version,
+           return_url, return_url_fingerprint, return_url_fingerprint_version
+      FROM payment_orders`);
+  for (const [name, note, noteHash, noteVersion, url, urlHash, urlVersion] of orders) {
     if (
-      row.product_name === null ||
-      row.product_name.trim() === "" ||
-      !withinCodePointLimit(row.product_name, MAX_ORDER_PRODUCT_NAME_CHARACTERS) ||
-      Buffer.byteLength(row.product_name, "utf8") > MAX_ORDER_PRODUCT_NAME_BYTES ||
-      (row.note !== null && row.note !== row.note.trim()) ||
-      row.note_fingerprint === null ||
-      Number(row.note_fingerprint_version) !== 1 ||
-      row.note_fingerprint !== fingerprintOrderNote(row.note) ||
-      row.return_url_fingerprint === null ||
-      Number(row.return_url_fingerprint_version) !== 1 ||
-      row.return_url_fingerprint !== fingerprintOrderReturnUrl(row.return_url) ||
-      (row.return_url !== null && (
-        row.return_url !== row.return_url.trim() ||
-        row.return_url.length === 0 ||
-        Buffer.byteLength(row.return_url, "utf8") > MAX_RETURN_URL_BYTES ||
-        /\p{Cc}/u.test(row.return_url)
+      name === null || name.trim() === "" ||
+      !withinCodePointLimit(name, MAX_ORDER_PRODUCT_NAME_CHARACTERS) ||
+      Buffer.byteLength(name, "utf8") > MAX_ORDER_PRODUCT_NAME_BYTES ||
+      (note !== null && note !== note.trim()) ||
+      noteHash === null || Number(noteVersion) !== 1 || noteHash !== noteFingerprint(note) ||
+      urlHash === null || Number(urlVersion) !== 1 || urlHash !== urlFingerprint(url) ||
+      (url !== null && (
+        url !== url.trim() || url.length === 0 ||
+        Buffer.byteLength(url, "utf8") > MAX_RETURN_URL_BYTES ||
+        /\p{Cc}/u.test(url)
       ))
     ) {
-      violations += 1;
-    }
-  }
-  for (const row of connection
-    .prepare(
-      `SELECT profile.code_payload, profile.payload_fingerprint,
-              profile.profile_fingerprint,
-              COALESCE(link.provider_account_key, profile.provider_account_key)
-                AS provider_account_key
-         FROM collection_profiles AS profile
-         LEFT JOIN collection_profile_provider_accounts AS link
-           ON link.profile_id = profile.profile_id`,
-    )
-    .iterate() as Iterable<{
-      code_payload: string;
-      payload_fingerprint: string;
-      profile_fingerprint: string;
-      provider_account_key: string;
-    }>) {
-    const expected = fingerprintCollectionCodeProfile(
-      row.code_payload,
-      row.provider_account_key,
-    );
-    if (
-      row.payload_fingerprint !== expected.payloadFingerprint ||
-      row.profile_fingerprint !== expected.profileFingerprint
-    ) {
-      violations += 1;
+      violations++;
     }
   }
 
-  for (const row of connection
-    .prepare("SELECT details_json, details_fingerprint FROM order_events")
-    .iterate() as Iterable<{ details_json: string; details_fingerprint: string | null }>) {
-    if (
-      row.details_fingerprint === null ||
-      row.details_fingerprint !== orderEventDetailsFingerprint(row.details_json)
-    ) {
-      violations += 1;
-    }
+  const profiles = inspectionRows<[string, string, string, string]>(connection, `
+    SELECT profile.code_payload, profile.payload_fingerprint, profile.profile_fingerprint,
+           COALESCE(link.provider_account_key, profile.provider_account_key)
+      FROM collection_profiles AS profile
+      LEFT JOIN collection_profile_provider_accounts AS link ON link.profile_id = profile.profile_id`);
+  for (const [code, payloadHash, profileHash, provider] of profiles) {
+    const expected = fingerprintCollectionCodeProfile(code, provider);
+    if (payloadHash !== expected.payloadFingerprint || profileHash !== expected.profileFingerprint) violations++;
+  }
+
+  const events = inspectionRows<[string, Text]>(connection, "SELECT details_json, details_fingerprint FROM order_events");
+  for (const [details, hash] of events) {
+    if (hash === null || hash !== eventFingerprint(details)) violations++;
   }
 
   if (mode !== "startup") {
@@ -3120,12 +3101,14 @@ function assertCheckoutTokens(connection: DatabaseSync): void {
   }
   if (previousRetirement !== null) throw new Error("checkout token key history has no unique active key");
 
-  const sessions = connection.prepare("SELECT checkout_id, token_digest, token_key_version FROM checkout_sessions");
-  for (const row of sessions.iterate()) {
-    const key = keys[Number(row.token_key_version) - 1];
+  const sessions = inspectionRows<[string, string, bigint | number]>(
+    connection, "SELECT checkout_id, token_digest, token_key_version FROM checkout_sessions",
+  );
+  for (const [checkoutId, digest, version] of sessions) {
+    const key = keys[Number(version) - 1];
     try {
-      if (key && typeof row.checkout_id === "string" &&
-          digestCheckoutToken(deriveCheckoutToken(key.key_material, row.checkout_id)) === row.token_digest) {
+      if (key && typeof checkoutId === "string" &&
+          digestCheckoutToken(deriveCheckoutToken(key.key_material, checkoutId)) === digest) {
         continue;
       }
     } catch {
