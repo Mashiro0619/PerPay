@@ -79,7 +79,7 @@ export async function exportOrders(
         orders.received_amount_cents - orders.payable_amount_cents AS difference_cents,
         orders.currency, orders.payment_status, ${checkout} AS checkout_status, orders.created_at`,
     });
-    return readOrderCsv(db, sql, [now, ...parameters, MAX_EXPORT_ORDERS + 1], signal, {
+    return readOrderCsv(db, sql, [now, ...parameters, MAX_EXPORT_ORDERS + 1, MAX_EXPORT_ORDERS], signal, {
       includeWebsite, includeAccount, limit: MAX_EXPORT_ORDERS,
     });
   });

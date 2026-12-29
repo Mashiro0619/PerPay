@@ -390,6 +390,10 @@ describe("creation dates and order CSV", () => {
       assert.ok(
         (await exportOrders(owner, { ...input, q: "商品" }, day)).includes("商品"),
       );
+      db.prepare("DELETE FROM payment_orders WHERE order_id = ?").run("10000");
+      const full = await exportOrders(owner, input, day);
+      assert.equal(full.split("\r\n").length, 10_002);
+      assert.ok(full.includes("2026-10-02 00:00:01"));
     } finally {
       db.close();
       unlinkSync(path);

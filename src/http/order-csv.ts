@@ -37,7 +37,9 @@ export function renderOrderCsv(
   rows: readonly Record<string, unknown>[],
   { includeWebsite, includeAccount, limit }: OrderCsvOptions,
 ): string | null {
-  if (rows.length > limit) return null;
+  const count = Number(rows[0]?.export_count ?? rows.length);
+  if (count > limit) return null;
+  if (count !== rows.length) throw new Error("incomplete order export");
   const header = [
     "商户订单号（业务网站）",
     "内部订单编号（PerPay）",

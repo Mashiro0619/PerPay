@@ -44,23 +44,28 @@ export function orderReport(
       SELECT client_id, json_extract(configuration, '$.name') AS name
         FROM sites WHERE client_id IN (SELECT api_client_id FROM selected)
     )` : "";
+  // An export either returns the entire selection or just its count. Limit
+  // before sorting and enriching: the overflow row is never rendered.
+  const source = csv
+    ? "(SELECT COUNT(*) AS total FROM selected) AS page LEFT JOIN selected AS orders ON page.total <= ?"
+    : "selected AS orders";
   const sql = `WITH selected AS MATERIALIZED (
     SELECT orders.order_id, orders.api_client_id, orders.merchant_order_no, orders.product_name,
            orders.requested_amount_cents, orders.payable_amount_cents, orders.received_amount_cents,
            ${includeAccount ? "orders.alipay_account_id" : "NULL"} AS alipay_account_id
            ${csv ? ", " + csv.columns : ""}
       FROM payment_orders AS orders WHERE ${where}
-      ${csv ? "ORDER BY " + csv.orderBy + " LIMIT ?" : ""}
+      ${csv ? "LIMIT ?" : ""}
   )${siteNames}
-  SELECT orders.*,
+  SELECT orders.*, ${csv ? "page.total AS export_count," : ""}
          ${includeWebsite ? "s.name" : "NULL"} AS site_name,
          ${includeAccount ? "a.name" : "NULL"} AS alipay_account_name,
          (SELECT MAX(e.occurred_at) FROM order_events e
            WHERE e.order_id = orders.order_id AND e.event_type = 'PAYMENT_CONFIRMED') AS confirmed_at
-    FROM selected AS orders
+    FROM ${source}
     ${includeWebsite ? "LEFT JOIN names s ON s.client_id = orders.api_client_id" : ""}
     ${includeAccount ? "LEFT JOIN alipay_accounts a ON a.account_id = orders.alipay_account_id" : ""}
-    ${csv ? "ORDER BY " + csv.orderBy : ""}`;
+    ${csv ? "WHERE page.total > 0 ORDER BY " + csv.orderBy : ""}`;
   return { sql, includeWebsite, includeAccount };
 }
 
