@@ -2,9 +2,7 @@ import { createHash } from "node:crypto";
 import {
   validateHeaderName,
   validateHeaderValue,
-  type ClientRequest,
   type IncomingHttpHeaders,
-  type IncomingMessage,
 } from "node:http";
 import { BlockList, isIP } from "node:net";
 
@@ -17,6 +15,7 @@ import type {
 } from "../infrastructure/network/cancellable-dns.ts";
 import {
   pinnedHttpsOptions,
+  requestPinned,
   transportDependencies,
   type ResolvedAddress,
   type TransportDependencies,
@@ -311,57 +310,70 @@ function requestPinnedAddresses(input: {
   readonly signal?: AbortSignal | undefined;
   readonly dependencies: TransportDependencies;
 }): Promise<WebhookTransportResponse> {
-  return new Promise<WebhookTransportResponse>((resolve, reject) => {
-    let settled = false;
-    let requestDispatched = false;
-    let request: ClientRequest | null = null;
-    let response: IncomingMessage | null = null;
-    let deadlineTimer: NodeJS.Timeout | null = null;
-    const settle = () => {
-      settled = true;
-      if (deadlineTimer) input.dependencies.cancelTimeout(deadlineTimer);
-      deadlineTimer = null;
-      input.signal?.removeEventListener("abort", onAbort);
-    };
-    const finishError = (error: WebhookTransportError) => {
-      if (settled) return;
-      settle();
-      response?.destroy();
-      request?.destroy(error);
-      reject(error);
-    };
-    const onAbort = () => finishError(cancelledError(input.addressesFingerprint, !requestDispatched));
-
-    if (input.signal?.aborted) {
-      onAbort();
-      return;
-    }
-    input.signal?.addEventListener("abort", onAbort, { once: true });
-    const remaining = Math.floor(input.deadline - input.dependencies.now());
-    if (remaining < 1) {
-      finishError(timeoutError(input.addressesFingerprint));
-      return;
-    }
-    deadlineTimer = input.dependencies.scheduleTimeout(
-      () => finishError(timeoutError(input.addressesFingerprint)),
-      remaining,
-    );
-    deadlineTimer.unref();
-
-    const onResponse = (incoming: IncomingMessage) => {
-      if (settled) {
-        incoming.destroy();
-        return;
-      }
-      response = incoming;
+  const { addressesFingerprint, deadline, dependencies, signal } = input;
+  return requestPinned<WebhookTransportResponse>({
+    dependencies,
+    deadline,
+    signal,
+    body: input.body,
+    destroyUnsent: request => request.destroy(),
+    options() {
+      const headers: Record<string, string> = {
+        ...normalizeExtensionHeaders(input.headers, addressesFingerprint),
+        host: input.endpoint.host,
+        ...(input.method === "POST"
+          ? { "content-length": String(input.body.byteLength), "content-type": "application/json" }
+          : {}),
+        accept: input.method === "POST" ? "application/json" : "text/plain",
+        "accept-encoding": "identity",
+        "user-agent": ALLOWED_USER_AGENT,
+        connection: "close",
+      };
+      return {
+        ...pinnedHttpsOptions(input.endpoint, input.addresses),
+        path: `${input.endpoint.pathname}${input.endpoint.search}`,
+        method: input.method,
+        headers,
+        rejectUnauthorized: true,
+        minVersion: "TLSv1.2",
+      };
+    },
+    cancelled: beforeSend => cancelledError(addressesFingerprint, beforeSend),
+    timedOut: () => timeoutError(addressesFingerprint),
+    setupError: cause => cause instanceof WebhookTransportError
+      ? cause
+      : new WebhookTransportError({
+          code: "transport_network",
+          message: "通知请求无法建立",
+          retryable: true,
+          resolvedAddressesFingerprint: addressesFingerprint,
+          cause,
+        }),
+    upgradeError: () => new WebhookTransportError({
+      code: "response_headers_invalid",
+      message: "通知响应不允许协议升级",
+      retryable: false,
+      resolvedAddressesFingerprint: addressesFingerprint,
+    }),
+    connectionError(cause, exchange) {
+      const certificate = isTlsCertificateErrorCode(cause.code);
+      exchange.stop(new WebhookTransportError({
+        code: certificate ? "tls_verification_failed" : "transport_network",
+        message: certificate ? "通知 TLS 证书校验失败" : "通知连接失败",
+        retryable: true,
+        resolvedAddressesFingerprint: addressesFingerprint,
+        cause,
+      }));
+    },
+    receive(incoming, exchange) {
       const connectedAddress = incoming.socket?.remoteAddress;
       const failResponse = (code: WebhookTransportErrorCode, message: string, cause?: unknown) => {
-        if (settled) return;
-        finishError(new WebhookTransportError({
+        if (exchange.settled) return;
+        exchange.stop(new WebhookTransportError({
           code,
           message,
           retryable: code === "transport_network" || code === "response_status_invalid",
-          resolvedAddressesFingerprint: input.addressesFingerprint,
+          resolvedAddressesFingerprint: addressesFingerprint,
           connectedAddress: connectedAddress ?? null,
           cause,
         }));
@@ -382,22 +394,21 @@ function requestPinnedAddresses(input: {
 
       const received = new ResponseBody(MAX_WEBHOOK_RESPONSE_BYTES);
       const complete = () => {
-        if (settled) return;
-        settle();
+        if (exchange.settled) return;
         const body = received.take();
-        resolve({
+        exchange.complete({
           status,
           contentType: headers.contentType,
           contentEncoding: headers.contentEncoding,
           retryAfter: headers.retryAfter,
           body,
           responseFingerprint: fingerprintBytes(body),
-          resolvedAddressesFingerprint: input.addressesFingerprint,
+          resolvedAddressesFingerprint: addressesFingerprint,
           connectedAddress,
         });
       };
       incoming.on("data", (chunk: Buffer | string) => {
-        if (settled) return;
+        if (exchange.settled) return;
         if (received.append(chunk)) return;
         if (canAcknowledge) {
           return failResponse("response_body_too_large", "通知响应体超过上限");
@@ -409,73 +420,10 @@ function requestPinnedAddresses(input: {
       incoming.once("error", (cause) => failResponse("transport_network", "读取通知响应失败", cause));
       incoming.once("aborted", () => failResponse("transport_network", "通知响应被中止"));
       incoming.once("close", () => {
-        if (!settled && !incoming.complete) failResponse("transport_network", "通知响应连接提前关闭");
+        if (!exchange.settled && !incoming.complete) failResponse("transport_network", "通知响应连接提前关闭");
       });
       incoming.once("end", complete);
-    };
-
-    try {
-      const headers: Record<string, string> = {
-        ...normalizeExtensionHeaders(input.headers, input.addressesFingerprint),
-        host: input.endpoint.host,
-        ...(input.method === "POST"
-          ? { "content-length": String(input.body.byteLength), "content-type": "application/json" }
-          : {}),
-        accept: input.method === "POST" ? "application/json" : "text/plain",
-        "accept-encoding": "identity",
-        "user-agent": ALLOWED_USER_AGENT,
-        connection: "close",
-      };
-      request = input.dependencies.request(
-        {
-          ...pinnedHttpsOptions(input.endpoint, input.addresses),
-          path: `${input.endpoint.pathname}${input.endpoint.search}`,
-          method: input.method,
-          headers,
-          rejectUnauthorized: true,
-          minVersion: "TLSv1.2",
-        },
-        onResponse,
-      );
-      request.once("error", (cause: NodeJS.ErrnoException) => {
-        if (settled) return;
-        const certificate = isTlsCertificateErrorCode(cause.code);
-        finishError(new WebhookTransportError({
-          code: certificate ? "tls_verification_failed" : "transport_network",
-          message: certificate ? "通知 TLS 证书校验失败" : "通知连接失败",
-          retryable: true,
-          resolvedAddressesFingerprint: input.addressesFingerprint,
-          cause,
-        }));
-      });
-      request.once("upgrade", (_response, socket) => {
-        socket.destroy();
-        finishError(new WebhookTransportError({
-          code: "response_headers_invalid",
-          message: "通知响应不允许协议升级",
-          retryable: false,
-          resolvedAddressesFingerprint: input.addressesFingerprint,
-        }));
-      });
-      // Cancellation can run synchronously before the request handle is assigned.
-      if (settled) {
-        request.destroy();
-        return;
-      }
-      requestDispatched = true;
-      request.write(input.body);
-      if (!settled) request.end();
-    } catch (cause) {
-      finishError(cause instanceof WebhookTransportError
-        ? cause
-        : new WebhookTransportError({
-            code: "transport_network",
-            message: "通知请求无法建立",
-            retryable: true,
-            resolvedAddressesFingerprint: input.addressesFingerprint,
-            cause,
-          }));
-    }
+    },
   });
 }
 

@@ -1,11 +1,10 @@
-import type { ClientRequest, IncomingMessage } from "node:http";
-
 import { AlipayProviderError } from "./errors.ts";
 import { normalizeV3Headers } from "./headers.ts";
 import type { HostnameResolution, StartHostnameResolution } from "../network/cancellable-dns.ts";
 import { ResponseBody } from "../network/limited-body.ts";
 import {
   pinnedHttpsOptions,
+  requestPinned,
   transportDependencies,
   type ResolvedAddress,
   type TransportDependencies,
@@ -150,209 +149,88 @@ function requestAddresses(
   callerSignal: AbortSignal | undefined,
   dependencies: TransportDependencies,
 ): Promise<RawV3Response> {
-  return new Promise<RawV3Response>((resolveResponse, reject) => {
-    let settled = false;
-    const received = new ResponseBody(MAX_PROVIDER_RESPONSE_BYTES);
-    let deadlineTimer: NodeJS.Timeout | null = null;
-    let requestHandle: ClientRequest | null = null;
-    let responseHandle: IncomingMessage | null = null;
-    let responseStatus: number | null = null;
-    let responseHeaders: V3Headers | null = null;
-    let requestDestroyed = false;
-    let responseDestroyed = false;
-    let pendingRequestDestroyError: Error | null = null;
+  let received: ResponseBody | undefined;
+  let status: number | undefined;
+  let responseHeaders: V3Headers | undefined;
 
-    const cleanup = () => {
-      if (deadlineTimer) dependencies.cancelTimeout(deadlineTimer);
-      deadlineTimer = null;
-      callerSignal?.removeEventListener("abort", abortFromCaller);
-    };
-    const settleError = (error: unknown): boolean => {
-      if (settled) return false;
-      settled = true;
-      cleanup();
-      reject(error);
-      return true;
-    };
-    const settleResponse = (response: RawV3Response): boolean => {
-      if (settled) return false;
-      settled = true;
-      cleanup();
-      resolveResponse(response);
-      return true;
-    };
-    const destroyRequest = (error: Error) => {
-      if (requestDestroyed) return;
-      if (!requestHandle) {
-        pendingRequestDestroyError = error;
-        return;
-      }
-      requestDestroyed = true;
-      requestHandle.destroy(error);
-    };
-    const destroyResponse = () => {
-      if (!responseHandle || responseDestroyed) return;
-      responseDestroyed = true;
-      responseHandle.destroy();
-    };
-    const failAndDestroy = (error: Error) => {
-      if (!settleError(error)) return;
-      destroyResponse();
-      destroyRequest(error);
-    };
-    const responseFailure = (
-      kind: "timeout" | "cancelled" | "network" | "invalid_response",
-      code: "transport_timeout" | "transport_cancelled" | "transport_network" | "response_body_too_large",
-      message: string,
-      cause?: unknown,
-    ) => new AlipayProviderError({
-      kind,
-      code,
-      message,
-      ...(responseStatus === null ? {} : { status: responseStatus }),
-      ...(responseHeaders === null ? {} : { responseHeaders }),
-      ...(responseHandle === null ? {} : { rawBody: received.take() }),
+  function responseFailure(
+    kind: "timeout" | "cancelled" | "network" | "invalid_response",
+    code: "transport_timeout" | "transport_cancelled" | "transport_network" | "response_body_too_large",
+    message: string,
+    cause?: unknown,
+  ) {
+    return new AlipayProviderError({
+      kind, code, message, cause, status, responseHeaders,
+      rawBody: received?.take(),
       signatureVerified: null,
-      ...(cause === undefined ? {} : { cause }),
     });
-    const failResponse = (
-      kind: "timeout" | "cancelled" | "network" | "invalid_response",
-      code: "transport_timeout" | "transport_cancelled" | "transport_network" | "response_body_too_large",
-      message: string,
-      cause?: unknown,
-    ) => {
-      if (settled) return;
-      failAndDestroy(responseFailure(kind, code, message, cause));
-    };
-    const abortFromCaller = () => {
-      if (responseHandle) {
-        failResponse("cancelled", "transport_cancelled", "provider response was cancelled");
-        return;
+  }
+
+  return requestPinned<RawV3Response>({
+    dependencies,
+    deadline,
+    signal: callerSignal,
+    body: prepared.body.byteLength ? prepared.body : undefined,
+    destroyUnsent: (request, reason) => request.destroy(reason),
+    options: () => ({
+      ...pinnedHttpsOptions(endpoint, addresses),
+      path: prepared.path,
+      method: prepared.method,
+      headers: prepared.headers,
+    }),
+    cancelled: () => received
+      ? responseFailure("cancelled", "transport_cancelled", "provider response was cancelled")
+      : abortError(),
+    timedOut: () => received
+      ? responseFailure("timeout", "transport_timeout", "provider response timed out")
+      : timeoutError(),
+    setupError: cause => cause instanceof Error ? cause : new Error("provider request failed"),
+    connectionError(cause, exchange) {
+      if (!received) return exchange.reject(cause);
+      exchange.stop(responseFailure(
+        "network", "transport_network", "provider connection failed while receiving a response", cause,
+      ));
+    },
+    receive(response, exchange) {
+      const bytes = new ResponseBody(MAX_PROVIDER_RESPONSE_BYTES);
+      received = bytes;
+      status = Number.isInteger(response.statusCode) ? response.statusCode : undefined;
+      const streamError = (message: string, cause?: unknown) => {
+        if (!exchange.settled) exchange.stop(responseFailure("network", "transport_network", message, cause));
+      };
+      response.once("error", cause => streamError("provider response stream failed", cause));
+      response.once("aborted", () => streamError("provider response was aborted"));
+
+      let headerError: unknown;
+      try {
+        responseHeaders = normalizeV3Headers(response.headersDistinct);
+      } catch (cause) {
+        headerError = cause;
       }
-      failAndDestroy(abortError());
-    };
-
-    if (callerSignal?.aborted) {
-      abortFromCaller();
-      return;
-    }
-    callerSignal?.addEventListener("abort", abortFromCaller, { once: true });
-
-    const remainingMilliseconds = Math.floor(deadline - dependencies.now());
-    if (remainingMilliseconds < 1) {
-      settleError(timeoutError());
-      return;
-    }
-    deadlineTimer = dependencies.scheduleTimeout(
-      () => {
-        if (responseHandle) {
-          failResponse("timeout", "transport_timeout", "provider response timed out");
-          return;
-        }
-        failAndDestroy(timeoutError());
-      },
-      remainingMilliseconds,
-    );
-    deadlineTimer.unref();
-
-    try {
-      requestHandle = dependencies.request(
-        {
-          ...pinnedHttpsOptions(endpoint, addresses),
-          path: prepared.path,
-          method: prepared.method,
-          headers: prepared.headers,
-        },
-        (response) => {
-          if (settled) {
-            response.destroy();
-            return;
-          }
-          responseHandle = response;
-          responseStatus = Number.isInteger(response.statusCode) ? response.statusCode ?? null : null;
-          response.once("error", (cause) => {
-            failResponse(
-              "network",
-              "transport_network",
-              "provider response stream failed",
-              cause,
-            );
-          });
-          response.once("aborted", () => {
-            failResponse(
-              "network",
-              "transport_network",
-              "provider response was aborted",
-            );
-          });
-
-          let responseHeadersInvalid = false;
-          let responseHeadersError: unknown;
-          try {
-            responseHeaders = normalizeV3Headers(response.headersDistinct);
-          } catch (cause) {
-            responseHeadersInvalid = true;
-            responseHeadersError = cause;
-          }
-          response.on("data", (chunk: Buffer | string) => {
-            if (settled) return;
-            if (!received.append(chunk)) {
-              failResponse(
-                "invalid_response",
-                "response_body_too_large",
-                "provider response body exceeds the configured limit",
-              );
-            }
-          });
-          response.once("end", () => {
-            if (settled) return;
-            const body = received.take();
-            if (responseHeadersInvalid || responseHeaders === null) {
-              settleError(new AlipayProviderError({
-                kind: "invalid_response",
-                code: "response_invalid_shape",
-                message: "provider response headers are invalid",
-                status: response.statusCode ?? 0,
-                rawBody: body,
-                cause: responseHeadersError,
-              }));
-              return;
-            }
-            settleResponse({
-              status: response.statusCode ?? 0,
-              headers: responseHeaders,
-              body,
-            });
-          });
-        },
-      );
-      requestHandle.once("error", (cause) => {
-        if (responseHandle) {
-          failResponse(
-            "network",
-            "transport_network",
-            "provider connection failed while receiving a response",
-            cause,
-          );
-          return;
-        }
-        settleError(cause);
+      response.on("data", (chunk: Buffer | string) => {
+        if (exchange.settled || bytes.append(chunk)) return;
+        exchange.stop(responseFailure(
+          "invalid_response", "response_body_too_large", "provider response body exceeds the configured limit",
+        ));
       });
-      if (pendingRequestDestroyError) {
-        destroyRequest(pendingRequestDestroyError);
-        return;
-      }
-      if (settled) {
-        requestDestroyed = true;
-        requestHandle.destroy();
-        return;
-      }
-      if (prepared.body.byteLength > 0) requestHandle.write(prepared.body);
-      requestHandle.end();
-    } catch (error) {
-      const normalized = error instanceof Error ? error : new Error("provider request failed");
-      failAndDestroy(normalized);
-    }
+      response.once("end", () => {
+        if (exchange.settled) return;
+        const body = bytes.take();
+        const status = response.statusCode ?? 0;
+        if (!responseHeaders) {
+          exchange.reject(new AlipayProviderError({
+            kind: "invalid_response",
+            code: "response_invalid_shape",
+            message: "provider response headers are invalid",
+            status,
+            rawBody: body,
+            cause: headerError,
+          }));
+        } else {
+          exchange.complete({ status, headers: responseHeaders, body });
+        }
+      });
+    },
   });
 }
 

@@ -243,6 +243,27 @@ describe("Node V3 transport network behavior", () => {
     assert.equal(harness.timers.activeCount, 0);
   });
 
+  it("never ends a request cancelled during write", async () => {
+    const harness = createHarness();
+    const controller = new AbortController();
+    harness.client.write = chunk => {
+      harness.client.writes.push(Buffer.from(chunk));
+      controller.abort();
+      return true;
+    };
+    await assert.rejects(
+      harness.transport.request({ ...request, method: "POST", body: "a" }, {
+        timeoutMilliseconds: 1_000,
+        signal: controller.signal,
+      }),
+      { name: "AbortError" },
+    );
+    assert.equal(harness.client.writes.length, 1);
+    assert.equal(harness.client.ended, false);
+    assert.equal(harness.client.destroyErrors.length, 1);
+    assert.equal(harness.timers.activeCount, 0);
+  });
+
   it("keeps a completed response successful when cancellation and deadline arrive later", async () => {
     const harness = createHarness();
     const controller = new AbortController();

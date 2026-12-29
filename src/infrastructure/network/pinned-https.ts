@@ -61,3 +61,110 @@ export function pinnedHttpsOptions(
     },
   };
 }
+
+interface Exchange<T> {
+  readonly settled: boolean;
+  complete(value: T): void;
+  reject(reason: unknown): void;
+  stop(error: Error): void;
+}
+
+interface PinnedExchange<T> {
+  dependencies: TransportDependencies;
+  deadline: number;
+  signal: AbortSignal | undefined;
+  options(): PinnedRequestOptions;
+  body: Buffer | undefined;
+  destroyUnsent(request: ClientRequest, reason: Error | undefined): void;
+  cancelled(beforeSend: boolean): Error;
+  timedOut(): Error;
+  setupError(cause: unknown): Error;
+  connectionError(cause: NodeJS.ErrnoException, exchange: Exchange<T>): void;
+  upgradeError?(): Error;
+  receive(incoming: IncomingMessage, exchange: Exchange<T>): void;
+}
+
+/** Own the clock, abort listener and sockets for exactly one pinned connection.
+ * Protocol handlers decide what a complete response or partial failure means. */
+export function requestPinned<T>(plan: PinnedExchange<T>): Promise<T> {
+  const { dependencies, deadline, signal } = plan;
+  return new Promise<T>((resolve, reject) => {
+    let request: ClientRequest | undefined;
+    let response: IncomingMessage | undefined;
+    let timer: NodeJS.Timeout | undefined;
+    let dispatched = false;
+    let stopped: Error | undefined;
+
+    function finish() {
+      if (exchange.settled) return false;
+      exchange.settled = true;
+      if (timer) dependencies.cancelTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      return true;
+    }
+
+    const exchange = {
+      settled: false,
+      complete(value: T) {
+        if (finish()) resolve(value);
+      },
+      reject(reason: unknown) {
+        if (finish()) reject(reason);
+      },
+      stop(error: Error) {
+        if (!finish()) return;
+        stopped = error;
+        reject(error);
+        response?.destroy();
+        request?.destroy(error);
+      },
+    };
+    function abort() {
+      if (!exchange.settled) exchange.stop(plan.cancelled(!dispatched));
+    }
+    function timeout() {
+      if (!exchange.settled) exchange.stop(plan.timedOut());
+    }
+
+    if (signal?.aborted) return abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    const remaining = Math.floor(deadline - dependencies.now());
+    if (remaining < 1) return timeout();
+    timer = dependencies.scheduleTimeout(timeout, remaining);
+    if (exchange.settled) return dependencies.cancelTimeout(timer);
+    timer.unref();
+
+    try {
+      const options = plan.options();
+      if (exchange.settled) return;
+      request = dependencies.request(options, incoming => {
+        if (exchange.settled) {
+          incoming.destroy();
+          return;
+        }
+        response = incoming;
+        plan.receive(incoming, exchange);
+      });
+      request.once("error", (cause: NodeJS.ErrnoException) => {
+        if (!exchange.settled) plan.connectionError(cause, exchange);
+      });
+      const upgradeError = plan.upgradeError;
+      if (upgradeError) {
+        request.once("upgrade", (_response, socket) => {
+          socket.destroy();
+          if (!exchange.settled) exchange.stop(upgradeError());
+        });
+      }
+      // A synchronous callback can cancel the operation before request() returns.
+      if (exchange.settled) {
+        plan.destroyUnsent(request, stopped);
+        return;
+      }
+      dispatched = true;
+      if (plan.body) request.write(plan.body);
+      if (!exchange.settled) request.end();
+    } catch (cause) {
+      if (!exchange.settled) exchange.stop(plan.setupError(cause));
+    }
+  });
+}
