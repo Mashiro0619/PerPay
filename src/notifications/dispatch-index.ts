@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 import type { DatabaseSync } from "node:sqlite";
+import { statementFor } from "../database/statement.ts";
+import { LIVE_NOTIFICATION_TARGET } from "./live-target.ts";
 
 // Only the single writer schedules deliveries. Index active work on its connection,
 // without copying a site's URL into every historical delivery. Settings and account
@@ -47,4 +49,35 @@ export function prepareDispatchIndex(db: DatabaseSync) {
     if (db.isTransaction) db.exec("ROLLBACK TO prepare_dispatch; RELEASE prepare_dispatch");
     throw error;
   }
+}
+
+// Seek into the ordered site keys at the next queued client. An empty range
+// visits no sites; a site with a large backlog needs only one eligible target.
+const nextSite = statementFor(`
+  SELECT site.client_id FROM sites AS site
+   WHERE site.client_id BETWEEN
+         (SELECT MIN(client_id) FROM temp.pending_dispatch WHERE client_id > $after)
+         AND COALESCE($through, (SELECT MAX(client_id) FROM temp.pending_dispatch))
+     AND site.deleted_at IS NULL
+     AND site.client_id NOT IN (SELECT value FROM json_each($busy))
+     AND json_extract(site.configuration, '$.notifications_enabled') = 1
+     AND EXISTS (
+       SELECT 1 FROM temp.pending_dispatch AS queue
+       CROSS JOIN webhook_targets AS target ON target.target_id = queue.target_id
+        WHERE queue.client_id = site.client_id
+          AND queue.allowed_origin = json_extract(site.configuration, '$.notification_origin')
+          AND queue.due_at <= $now AND ${LIVE_NOTIFICATION_TARGET}
+     )
+   ORDER BY site.client_id LIMIT 1
+`);
+
+export function nextDispatchSite(db: DatabaseSync, after: string | null, now: number, busy: ReadonlySet<string>) {
+  prepareDispatchIndex(db);
+  const query = nextSite(db);
+  const excluded = JSON.stringify([...busy]);
+  const find = (after: string, through: string | null) => {
+    const row = query.get({ after, through, busy: excluded, now }) as { client_id: string } | undefined;
+    return row?.client_id ?? null;
+  };
+  return find(after ?? "", null) ?? (after === null ? null : find("", after));
 }

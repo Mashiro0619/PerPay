@@ -304,6 +304,14 @@ describe("website notification processing", () => {
       createEvent(f, a.clientId, "https://a.example.com/notify");
       createEvent(f, a.clientId, "https://a.example.com/notify");
       createEvent(f, b.clientId, "https://b.example.com/notify");
+      const [first, last] = a.clientId < b.clientId ? [a.clientId, b.clientId] : [b.clientId, a.clientId];
+      const next = (after: string | null, ...busy: string[]) => f.sites.nextNotificationSite(after, f.now(), new Set(busy));
+      assert.equal(next(null), first);
+      assert.equal(next(first), last);
+      assert.equal(next(last), first);
+      assert.equal(next(first, last), first);
+      assert.equal(next(last, first), last);
+      assert.equal(next(first, last, first), null);
       const secrets = new Map([[a.clientId, a.secret], [b.clientId, b.secret]]);
       const requests: string[] = [];
       const webhooks = new WebhookStore(f.database);
