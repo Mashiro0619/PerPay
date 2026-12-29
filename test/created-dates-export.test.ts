@@ -27,7 +27,13 @@ describe("creation dates and order CSV", () => {
       days: 2,
     });
     assert.equal(createdDateRange(), null);
+    assert.deepEqual(createdDateRange("1970-01-01", "1970-01-01"), {
+      start: -28_800_000, end: 57_600_000, days: 1,
+    });
+    assert.equal(createdDateRange("2000-02-28", "2000-03-01")?.days, 3);
     for (const [a, b] of [
+      ["1969-12-31", "1970-01-01"],
+      ["2100-02-29", "2100-03-01"],
       ["2025-02-29", "2025-03-01"],
       ["2026-04-31", "2026-05-01"],
       ["2026-01-02", "2026-01-01"],

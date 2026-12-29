@@ -1,3 +1,5 @@
+import { utcMilliseconds } from "./calendar.ts";
+
 const DAY = 86_400_000;
 const OFFSET = 8 * 3_600_000;
 export class CreatedDateError extends Error {}
@@ -5,14 +7,11 @@ export function beijingDate(now = Date.now()): string {
   return new Date(now + OFFSET).toISOString().slice(0, 10);
 }
 function dayStart(value: string): number {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value < "1970-01-01")
-    throw new CreatedDateError("日期须为有效的 YYYY-MM-DD");
-  const utc = Date.parse(value + "T00:00:00.000Z");
-  if (
-    !Number.isFinite(utc) ||
-    new Date(utc).toISOString().slice(0, 10) !== value
-  )
-    throw new CreatedDateError("日期须为有效的 YYYY-MM-DD");
+  const parts = typeof value === "string" && /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  const utc = parts && value >= "1970-01-01"
+    ? utcMilliseconds(Number(parts[1]), Number(parts[2]), Number(parts[3]))
+    : NaN;
+  if (!Number.isFinite(utc)) throw new CreatedDateError("日期须为有效的 YYYY-MM-DD");
   return utc - OFFSET;
 }
 /** Inclusive Beijing dates become a half-open timestamp interval. */

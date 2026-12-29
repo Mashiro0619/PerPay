@@ -8,6 +8,7 @@ import {
 
 import { z } from "zod";
 
+import { utcMilliseconds } from "../shared/calendar.ts";
 import { characterLimit, noControlCharacters, noOuterWhitespace, wellFormedText } from "../infrastructure/text-checks.ts";
 import { parseStrictJson } from "../http/strict-json.ts";
 import { normalizeMerchantUrl } from "../infrastructure/network/merchant-url.ts";
@@ -374,19 +375,13 @@ function parseHttpDateMilliseconds(value: string, now: number): number | null {
     const latest = new Date(now).getUTCFullYear() + 50;
     year += 100 * Math.floor((latest - year) / 100);
   }
-  const month = HTTP_MONTHS.indexOf(parts[standard ? 2 : 1]!);
+  const month = HTTP_MONTHS.indexOf(parts[standard ? 2 : 1]!) + 1;
   const day = Number(parts[standard ? 1 : 2]);
   const hour = Number(parts[standard ? 4 : 3]);
   const minute = Number(parts[standard ? 5 : 4]);
   const second = Number(parts[standard ? 6 : 5]);
-  if (month < 0 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
-  const timestamp = Date.UTC(year, month, day, hour, minute, second);
-  if (!Number.isFinite(timestamp)) return null;
-  const check = new Date(timestamp);
-  // Reject normalized invalid dates (including the special handling of years 0–99 by Date.UTC).
-  return check.getUTCFullYear() === year && check.getUTCMonth() === month && check.getUTCDate() === day
-    && check.getUTCHours() === hour && check.getUTCMinutes() === minute && check.getUTCSeconds() === second
-    ? timestamp : null;
+  const timestamp = utcMilliseconds(year, month, day, hour, minute, second);
+  return Number.isFinite(timestamp) ? timestamp : null;
 }
 
 export function parseRetryAfterMilliseconds(
