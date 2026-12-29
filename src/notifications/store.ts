@@ -31,6 +31,7 @@ import {
   webhookBodyFingerprint,
   webhookRetryDelayMilliseconds,
   isValidWebhookReason,
+  acceptsAckStatus,
   type WebhookAttempt,
   type WebhookAttemptOutcome,
   type WebhookBatchRedeliverItemResult,
@@ -1243,7 +1244,7 @@ function validateCompleteAttemptEvidence(
   }
   if (input.outcome === "ACKNOWLEDGED") {
     if (
-      (protocol === "native" ? evidence.httpStatus !== 200 : evidence.httpStatus === null || evidence.httpStatus < 200 || evidence.httpStatus >= 300) ||
+      !acceptsAckStatus(evidence.httpStatus, protocol) ||
       evidence.ackCode !== "acknowledged" ||
       evidence.errorCode !== null ||
       evidence.resolvedAddressesFingerprint === null ||

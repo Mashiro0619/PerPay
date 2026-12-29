@@ -32,6 +32,14 @@ test("V1 and V2 keep their PHP SDK empty-value rules and preserve zero", () => {
   assert.equal(verifyEpayV1({ ...fields, zero: "1", sign: expected }, "secret"), false);
 });
 
+test("UTF-8 errors in a callback or form do not affect the next message", () => {
+  const truncated = Uint8Array.of(0xe4, 0xb8);
+  assert.equal(isEpaySuccessAck(200, truncated), false);
+  assert.equal(parseEpayParameters("", Buffer.from("\uFEFFname=测试")).name, "测试");
+  assert.throws(() => parseEpayParameters("", truncated));
+  assert.equal(isEpaySuccessAck(200, Buffer.from("\uFEFFsuccess")), true);
+});
+
 test("EasyPay sorts signed names by UTF-8 bytes including supplementary characters", () => {
   const fields = { "\u{10000}": "a", "\uE000": "b", "中文": "c", "10": "d", "2": "e" };
   for (const version of ["epay_v1", "epay_v2"] as const) {

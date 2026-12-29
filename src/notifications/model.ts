@@ -12,6 +12,7 @@ import { characterLimit, noControlCharacters, noOuterWhitespace, wellFormedText 
 import { parseStrictJson } from "../http/strict-json.ts";
 import { normalizeMerchantUrl } from "../infrastructure/network/merchant-url.ts";
 import { MAX_NOTIFY_URL_BYTES } from "../orders/model.ts";
+import { isEpaySuccessAck } from "../epay/protocol.ts";
 
 export const WEBHOOK_TARGET_FINGERPRINT_VERSION = 1;
 export const WEBHOOK_DELIVERY_REQUEST_FINGERPRINT_VERSION = 1;
@@ -422,25 +423,46 @@ export interface WebhookAckResult {
 
 const webhookAckSchema = z.object({ ack: z.literal(true) }).strict();
 
-export function assessWebhookAck(input: {
+export function acceptsAckStatus(status: number | null, protocol: WebhookAttempt["protocol"]): boolean {
+  return protocol === undefined || protocol === "native"
+    ? status === 200
+    : status !== null && status >= 200 && status < 300;
+}
+
+interface CallbackResponse {
   readonly status: number;
   readonly contentType: string | null;
   readonly contentEncoding: string | null;
   readonly body: Uint8Array;
+}
+
+export function assessWebhookAck(input: CallbackResponse & {
   readonly eventId: string;
   readonly deliveryId: string;
 }): WebhookAckResult {
-  if (input.status !== 200) return { acknowledged: false, code: "http_status_not_ack" };
-  if (!isJsonUtf8ContentType(input.contentType)) {
+  return assessDeliveryAck(input, "native");
+}
+
+export function assessDeliveryAck(input: CallbackResponse, protocol: WebhookAttempt["protocol"] = "native"): WebhookAckResult {
+  if (!acceptsAckStatus(input.status, protocol)) {
+    return { acknowledged: false, code: protocol === "native" ? "http_status_not_ack" : "ack_text_invalid" };
+  }
+  if (protocol === "native" && !isJsonUtf8ContentType(input.contentType)) {
     return { acknowledged: false, code: "ack_content_type_invalid" };
   }
-  const decoded = decodeWebhookResponseBody(input.body, input.contentEncoding);
-  if (!decoded.ok) {
-    return { acknowledged: false, code: "ack_content_encoding_invalid" };
+  let body = input.body;
+  if (input.contentEncoding !== null) {
+    const decoded = decodeWebhookResponseBody(body, input.contentEncoding);
+    if (!decoded.ok) return { acknowledged: false, code: "ack_content_encoding_invalid" };
+    body = decoded.body;
+  }
+  if (protocol !== "native") {
+    const acknowledged = isEpaySuccessAck(input.status, body);
+    return { acknowledged, code: acknowledged ? "acknowledged" : "ack_text_invalid" };
   }
   let parsed: unknown;
   try {
-    parsed = parseStrictJson(decoded.body);
+    parsed = parseStrictJson(body);
   } catch {
     return { acknowledged: false, code: "ack_json_invalid" };
   }

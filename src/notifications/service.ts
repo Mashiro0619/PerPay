@@ -1,6 +1,7 @@
 import {
-  assessWebhookAck,
-  decodeWebhookResponseBody,
+  assessDeliveryAck,
+  type WebhookAttempt,
+  acceptsAckStatus,
   parseRetryAfterMilliseconds,
   webhookHeaders,
   type WebhookDelivery,
@@ -16,7 +17,6 @@ import {
   type WebhookTransportErrorCode,
 } from "./transport.ts";
 import type { ActivityRecorder } from "../audit/activity.ts";
-import { isEpaySuccessAck } from "../epay/protocol.ts";
 
 export interface WebhookDeliveryConfig {
   readonly secret: string;
@@ -32,7 +32,7 @@ export interface WebhookProcessResult {
   readonly processed: boolean;
   readonly deliveryId: string | null;
   readonly status: WebhookDelivery["status"] | null;
-  readonly outcome: "ACKNOWLEDGED" | "RETRYABLE_FAILURE" | "PERMANENT_FAILURE" | "OUTCOME_UNKNOWN" | null;
+  readonly outcome: CompleteWebhookAttemptInput["outcome"] | null;
   readonly errorCode: string | null;
 }
 
@@ -123,67 +123,55 @@ export class WebhookDeliveryService {
         });
     }
 
-    let outcome: CompleteWebhookAttemptInput["outcome"];
-    let errorCode: string | null;
-    let delay: number | null = null;
-    let acknowledgement;
-    let now: number;
-    if (response instanceof WebhookTransportError) {
-      const cancelled = response.code === "transport_cancelled" && response.beforeSend;
-      if (cancelled) {
-        outcome = "RETRYABLE_FAILURE";
-        errorCode = "transport_cancelled_before_send";
-        delay = 0;
-      } else {
-        outcome = isUncertainTransportOutcome(response.code)
-          ? "OUTCOME_UNKNOWN"
-          : response.retryable ? "RETRYABLE_FAILURE" : "PERMANENT_FAILURE";
-        errorCode = response.code;
-      }
-      now = safeNow(this.#clock());
-    } else {
-      const compatible = claimed.attempt.protocol !== undefined && claimed.attempt.protocol !== "native";
-      const ack = compatible ? assessEpayAck(response) : assessWebhookAck({
-        status: response.status,
-        contentType: response.contentType,
-        contentEncoding: response.contentEncoding,
-        body: response.body,
-        eventId: claimed.event.eventId,
-        deliveryId: claimed.delivery.deliveryId,
-      });
-      const retryable = !ack.acknowledged && isRetryableAckFailure(response.status, compatible);
-      outcome = ack.acknowledged ? "ACKNOWLEDGED" : retryable ? "RETRYABLE_FAILURE" : "PERMANENT_FAILURE";
-      errorCode = ack.acknowledged ? null : ack.code;
-      now = safeNow(this.#clock());
-      if (retryable && (response.status === 429 || response.status === 503 ||
-        (response.status >= 300 && response.status < 400))) {
-        delay = parseRetryAfterMilliseconds(response.retryAfter, now, this.#config.retryMaximumMilliseconds);
-      }
-      acknowledgement = {
-        httpStatus: response.status,
-        responseBytes: response.body.byteLength,
-        responseFingerprint: response.responseFingerprint,
-        ackCode: ack.code,
-      };
-    }
-
+    const decision = this.#outcome(claimed.attempt.protocol, response);
     // A persistence failure must escape without recording a second delivery outcome.
     const delivery = this.#store.completeAttempt({
       deliveryId: claimed.delivery.deliveryId,
       attemptId: claimed.attempt.attemptId,
       leaseToken: claimed.attempt.leaseToken,
-      outcome,
-      now,
       maximumAttempts: this.#config.maximumAttempts,
       retryBaseMilliseconds: this.#config.retryBaseMilliseconds,
       retryMaximumMilliseconds: this.#config.retryMaximumMilliseconds,
       resolvedAddressesFingerprint: response.resolvedAddressesFingerprint,
       connectedAddress: response.connectedAddress,
-      errorCode,
-      ...acknowledgement,
-      ...(delay !== null ? { retryDelayOverrideMilliseconds: delay } : {}),
+      ...decision,
     });
+    const { outcome, errorCode } = decision;
     return { processed: true, deliveryId: delivery.deliveryId, status: delivery.status, outcome, errorCode };
+  }
+
+  #outcome(protocol: WebhookAttempt["protocol"], response: WebhookTransportResponse | WebhookTransportError) {
+    if (response instanceof WebhookTransportError) {
+      const now = safeNow(this.#clock());
+      if (response.code === "transport_cancelled" && response.beforeSend) {
+        return {
+          now, outcome: "RETRYABLE_FAILURE", errorCode: "transport_cancelled_before_send",
+          retryDelayOverrideMilliseconds: 0,
+        } as const;
+      }
+      const outcome = isUncertainTransportOutcome(response.code)
+        ? "OUTCOME_UNKNOWN"
+        : response.retryable ? "RETRYABLE_FAILURE" : "PERMANENT_FAILURE";
+      return { now, outcome, errorCode: response.code } as const;
+    }
+
+    const { status } = response;
+    const ack = assessDeliveryAck(response, protocol);
+    const retryable = !ack.acknowledged && isRetryableAckFailure(status, protocol);
+    const now = safeNow(this.#clock());
+    const delay = retryable && (status === 429 || status === 503 || (status >= 300 && status < 400))
+      ? parseRetryAfterMilliseconds(response.retryAfter, now, this.#config.retryMaximumMilliseconds)
+      : null;
+    return {
+      now,
+      outcome: ack.acknowledged ? "ACKNOWLEDGED" : retryable ? "RETRYABLE_FAILURE" : "PERMANENT_FAILURE",
+      errorCode: ack.acknowledged ? null : ack.code,
+      httpStatus: status,
+      responseBytes: response.body.byteLength,
+      responseFingerprint: response.responseFingerprint,
+      ackCode: ack.code,
+      ...(delay !== null ? { retryDelayOverrideMilliseconds: delay } : {}),
+    } as const;
   }
 
   async #send(claimed: ClaimedWebhookAttempt, signal: AbortSignal | undefined) {
@@ -207,7 +195,7 @@ export class WebhookDeliveryService {
       }
     };
     beforeSend();
-    if (claimed.attempt.protocol && claimed.attempt.protocol !== "native") {
+    if (!native) {
       if (!this.#transport.get || !claimed.attempt.requestUrl) {
         throw new WebhookTransportError({ code: "webhook_target_invalid", message: "易支付通知传输未配置", retryable: false, beforeSend: true });
       }
@@ -235,11 +223,10 @@ function isUncertainTransportOutcome(code: WebhookTransportErrorCode): boolean {
     code === "transport_network";
 }
 
-function isRetryableAckFailure(status: number, compatible: boolean): boolean {
-  if (compatible && status >= 200 && status < 300) return true;
-  if ((status >= 201 && status <= 204) || (status >= 300 && status < 400) || status >= 500) return true;
-  if ([401, 403, 404, 408, 409, 419, 422, 425, 429].includes(status)) return true;
-  return status === 200;
+function isRetryableAckFailure(status: number, protocol: WebhookAttempt["protocol"]): boolean {
+  return acceptsAckStatus(status, protocol) || (status >= 201 && status <= 204) ||
+    (status >= 300 && status < 400) || status >= 500 ||
+    [401, 403, 404, 408, 409, 419, 422, 425, 429].includes(status);
 }
 
 export function idleWebhookResult(): WebhookProcessResult {
@@ -249,16 +236,4 @@ export function idleWebhookResult(): WebhookProcessResult {
 function safeNow(value: number): number {
   if (!Number.isSafeInteger(value) || value < 0) throw new RangeError("webhook clock is invalid");
   return value;
-}
-
-function assessEpayAck(response: WebhookTransportResponse) {
-  if (response.status < 200 || response.status >= 300) {
-    return { acknowledged: false, code: "ack_text_invalid" };
-  }
-  const decoded = decodeWebhookResponseBody(response.body, response.contentEncoding);
-  if (!decoded.ok) {
-    return { acknowledged: false, code: "ack_content_encoding_invalid" };
-  }
-  const acknowledged = isEpaySuccessAck(response.status, decoded.body);
-  return { acknowledged, code: acknowledged ? "acknowledged" : "ack_text_invalid" };
 }

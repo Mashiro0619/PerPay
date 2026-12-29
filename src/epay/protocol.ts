@@ -16,6 +16,7 @@ export class EpayProtocolError extends Error {
   }
 }
 
+const protocolText = new TextDecoder("utf-8", { fatal: true });
 const PHP_EMPTY = /^[\x00\x09\x0a\x0b\x0d\x20]*$/;
 const EPAY_NOTIFICATION_FIELDS = Object.freeze([
   "pid", "trade_no", "out_trade_no", "api_trade_no", "type", "trade_status",
@@ -47,7 +48,7 @@ export interface AppendEpayParametersOptions {
 /** Decode exactly once, before any business field normalization or signature verification. */
 export function parseEpayParameters(query: string, body?: string | Uint8Array, options?: ParseEpayParametersOptions): EpayParameters {
   let form = "";
-  try { form = typeof body === "string" ? body : body ? new TextDecoder("utf-8", { fatal: true }).decode(body) : ""; }
+  try { form = typeof body === "string" ? body : body ? protocolText.decode(body) : ""; }
   catch { throw new EpayProtocolError("invalid_parameters", "表单必须使用有效 UTF-8。"); }
   if (Buffer.byteLength(query) + Buffer.byteLength(form) > 64 * 1024) {
     throw new EpayProtocolError("invalid_parameters", "表单参数过大。");
@@ -341,6 +342,6 @@ export function buildEpayCallbackUrl(
 
 export function isEpaySuccessAck(status: number, body: string | Uint8Array): boolean {
   if (status < 200 || status >= 300) return false;
-  try { return (typeof body === "string" ? body : new TextDecoder("utf-8", { fatal: true }).decode(body)).trim() === "success"; }
+  try { return (typeof body === "string" ? body : protocolText.decode(body)).trim() === "success"; }
   catch { return false; }
 }
