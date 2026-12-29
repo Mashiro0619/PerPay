@@ -200,6 +200,34 @@ test("compatibility metadata commits with the core order and is preserved in ver
   } finally { f.close(); }
 });
 
+test("paginates sparse EasyPay statuses by trade number on tied dates and excludes native payments", () => {
+  const db = new DatabaseSync(":memory:", { readBigInts: true });
+  try {
+    db.exec(`
+      CREATE TABLE payment_orders (order_id TEXT PRIMARY KEY, api_client_id TEXT, payment_status TEXT);
+      WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < 601)
+      INSERT INTO payment_orders
+        SELECT 'order-' || n, 'default', CASE WHEN n IN (5, 28, 601) THEN 'CONFIRMED' ELSE 'UNPAID' END FROM ids;
+      CREATE TABLE epay_orders AS
+        SELECT rowid trade_no, order_id, api_client_id site_id, 1 pid, 'epay_v1' protocol,
+               NULL param, '' request_fingerprint, NULL return_url, 1234 created_at
+        FROM payment_orders WHERE rowid <= 600;
+    `);
+    const store = new EpayStore({
+      read: fn => fn(db), write: () => assert.fail("read only"), instanceId: () => randomUUID(),
+    }, new Uint8Array(32));
+    const page = (status: 0 | 1, offset: number) =>
+      store.orders("default", { status, offset, limit: 1 }).map(order => order.tradeNo);
+    assert.deepEqual(page(1, 0), ["28"]);
+    assert.deepEqual(page(1, 1), ["5"]);
+    assert.deepEqual(page(1, 2), []);
+    db.exec("UPDATE payment_orders SET payment_status = CASE rowid WHEN 1 THEN 'DISPUTED' WHEN 3 THEN 'UNPAID' ELSE 'CONFIRMED' END");
+    assert.deepEqual(page(0, 0), ["3"]);
+    assert.deepEqual(page(0, 1), ["1"]);
+    assert.deepEqual(page(0, 2), []);
+  } finally { db.close(); }
+});
+
 test("payment confirmation time follows the active settlement through checkout closure and reassignment", async () => {
   const f = await createSitePaymentFixture();
   try {

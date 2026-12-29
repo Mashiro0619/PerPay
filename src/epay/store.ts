@@ -52,6 +52,38 @@ const activeKey = statementFor(`
 const currentSigningKey = statementFor(`
   SELECT 1 FROM epay_credentials WHERE credential_id = ? AND site_id = ? AND purpose = ? AND retired_at IS NULL
 `);
+// A status with few candidates is cheaper to sort than to find by walking
+// a long history. Bound the probe and the sort even if all timestamps tie.
+const MAX_SORTED_ORDERS = 256;
+function orderPage(status?: 0 | 1) {
+  const condition = status === undefined ? "" : status === 1
+    ? "AND orders.payment_status = 'CONFIRMED'"
+    : "AND orders.payment_status IN ('UNPAID', 'DISPUTED')";
+  const sort = "ORDER BY epay.created_at DESC, epay.trade_no DESC LIMIT ? OFFSET ?";
+  const recent = statementFor(`
+    SELECT epay.* FROM epay_orders AS epay
+    JOIN payment_orders AS orders ON orders.order_id = epay.order_id
+    WHERE epay.site_id = ? ${condition} ${sort}
+  `);
+  if (status === undefined) return recent;
+  const sparse = statementFor(`
+    SELECT 1 WHERE NOT EXISTS (
+      SELECT 1 FROM payment_orders AS orders WHERE orders.api_client_id = ? ${condition}
+      LIMIT 1 OFFSET ${MAX_SORTED_ORDERS}
+    ) AND EXISTS (SELECT 1 FROM epay_orders WHERE site_id = ? LIMIT 1 OFFSET ${2 * MAX_SORTED_ORDERS})
+  `);
+  const byStatus = statementFor(`
+    SELECT epay.* FROM payment_orders AS orders
+    CROSS JOIN epay_orders AS epay ON epay.order_id = orders.order_id AND epay.site_id = orders.api_client_id
+    WHERE orders.api_client_id = ? ${condition} ${sort}
+  `);
+  return (db: DatabaseSync, siteId: string) =>
+    sparse(db).get(siteId, siteId) ? byStatus(db) : recent(db);
+}
+
+const allOrders = orderPage();
+const filteredPages = [orderPage(0), orderPage(1)] as const;
+
 const settlementTimes = statementFor(`
   SELECT match.order_id, operation.created_at
     FROM json_each(?) AS requested
@@ -256,11 +288,11 @@ export class EpayStore {
     const offset = options.offset ?? 0;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50 || !Number.isSafeInteger(offset) || offset < 0) throw new RangeError("invalid epay pagination");
     if (options.status !== undefined && options.status !== 0 && options.status !== 1) throw new RangeError("invalid epay status");
-    return this.#database.read(connection => (connection.prepare(`SELECT epay.* FROM epay_orders AS epay
-      JOIN payment_orders AS orders ON orders.order_id = epay.order_id
-      WHERE epay.site_id = ? AND (? IS NULL OR (orders.payment_status = 'CONFIRMED') = ?)
-      ORDER BY epay.created_at DESC, epay.trade_no DESC LIMIT ? OFFSET ?`)
-      .all(siteId, options.status ?? null, options.status ?? null, limit, offset) as unknown as OrderRow[]).map(mapOrder));
+    const page = options.status === undefined ? allOrders : filteredPages[options.status];
+    return this.#database.read(db => {
+      const rows = page(db, siteId).all(siteId, limit, offset) as unknown as OrderRow[];
+      return rows.map(mapOrder);
+    });
   }
 
   stats(siteId: string, now = Date.now()): { total: number; today: number; yesterday: number; paid: number; amountCents: number; todayAmountCents: number; yesterdayAmountCents: number } {
