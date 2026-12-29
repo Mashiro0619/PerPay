@@ -140,6 +140,27 @@ function mockTextClipboard(writeText: Clipboard["writeText"] = vi.fn(async () =>
   return writeText;
 }
 
+function mockExecCommand(implementation: Document["execCommand"] = () => true) {
+  const original = Object.getOwnPropertyDescriptor(document, "execCommand");
+  const execCommand = vi.fn<Document["execCommand"]>(implementation);
+  Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });
+  cleanups.push(() => {
+    if (original) Object.defineProperty(document, "execCommand", original);
+    else Reflect.deleteProperty(document, "execCommand");
+  });
+  return execCommand;
+}
+
+function returnToCheckout(cause: "BFCache restore" | "tab switch") {
+  if (cause === "BFCache restore") {
+    act(dispatchPageHide);
+    act(restorePage);
+  } else {
+    act(() => setHidden(true));
+    act(() => setHidden(false));
+  }
+}
+
 function mockQrCanvas(imageSmoothingEnabled: boolean, toBlob: HTMLCanvasElement["toBlob"]) {
   const context = {
     imageSmoothingEnabled,
@@ -1558,6 +1579,50 @@ describe("mobile one-click Alipay launch", () => {
     }
   });
 
+  it.each(["BFCache restore", "tab switch", "unmount", "confirmed", "preempted"] as const)(
+    "cancels a deferred Alipay launch when a slow clipboard write settles after %s",
+    async (cause) => {
+      const navigate = trackSpy(
+        vi.spyOn(alipayLaunch, "navigateToAlipayScheme").mockImplementation(() => {}),
+      );
+      const copy = Promise.withResolvers<void>();
+      mockTextClipboard(() => copy.promise);
+      const orderWithCode = alipayOrder();
+      const pending = pendingFetch();
+      const { container, unmount } = renderCheckout(initial({ alipayLaunchAvailable: true }));
+
+      fireEvent.click(screen.getByRole("button", { name: "打开支付宝" }));
+      await pending.settle(response(orderWithCode));
+      expect(navigate).not.toHaveBeenCalled();
+
+      if (cause === "BFCache restore" || cause === "tab switch") {
+        returnToCheckout(cause);
+        expect(pending.fetch).toHaveBeenCalledTimes(2);
+        await pending.settle(response(orderWithCode));
+      } else if (cause === "unmount") {
+        unmount();
+      } else if (cause === "confirmed") {
+        await advance(2500);
+        expect(pending.fetch).toHaveBeenCalledTimes(2);
+        await pending.settle(response(paidOrder()));
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "我已付款，查询状态" }));
+        expect(pending.fetch).toHaveBeenCalledTimes(2);
+        await pending.settle(response(orderWithCode));
+        fireEvent.click(screen.getByRole("button", { name: "还没付款，返回付款码" }));
+      }
+      await act(async () => copy.resolve());
+      expect(navigate).not.toHaveBeenCalled();
+      if (cause !== "unmount") {
+        expect(container.querySelector("[data-checkout-action-feedback]")?.textContent?.trim() ?? "").toBe("");
+        expect(container.querySelector("[data-save-payment-qr]")).toBeNull();
+      }
+      if (cause === "BFCache restore" || cause === "tab switch" || cause === "preempted") {
+        expect(screen.getByRole("link", { name: "打开支付宝" })).toBeVisible();
+      }
+    },
+  );
+
   it("omits the Alipay launch control when alipayLaunchAvailable is false or after order confirmation", () => {
     renderCheckout(initial({ alipayLaunchAvailable: false }));
     expect(screen.queryByRole("button", { name: "打开支付宝" })).not.toBeInTheDocument();
@@ -1656,6 +1721,90 @@ describe("checkout zero-noise UX upgrades", () => {
     });
     await act(async () => first.resolve());
     expect(container.querySelector("[data-qr-toast]")).toHaveTextContent("已复制商家订单号");
+  });
+
+  it("translates both visible gesture hints without copying again or extending either timer", async () => {
+    const checkout = { ...alipayOrder(), display: orderDisplay({ show_locale_toggle: true }) };
+    stubFetch(() => response(checkout));
+    trackSpy(vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {}));
+    const write = mockTextClipboard();
+    const { container } = renderCheckout(initial({ checkout }));
+    const launch = screen.getByRole("link", { name: "打开支付宝" });
+    launch.addEventListener("click", (event) => event.preventDefault(), { once: true });
+    await act(async () => { fireEvent.click(launch); });
+    await act(async () => { fireEvent.click(container.querySelector("[data-merchant-order-no]")!); });
+    const hint = container.querySelector("[data-checkout-action-feedback]");
+    const toast = container.querySelector("[data-qr-toast-live]");
+    expect(hint).toHaveTextContent("正在打开支付宝");
+    expect(toast).toHaveTextContent("已复制商家订单号");
+    await advance(1000);
+    fireEvent.click(container.querySelector("[data-checkout-locale-control] button")!);
+    await advance(50);
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "English" }));
+    expect(hint).toHaveTextContent("Copied ¥10.01 and opening Alipay");
+    expect(toast).toHaveTextContent("Copied merchant order number");
+    expect(write).toHaveBeenCalledTimes(2);
+    await advance(1350);
+    expect(toast).toBeEmptyDOMElement();
+    expect(hint).toHaveTextContent("opening Alipay");
+    await advance(2600);
+    expect(hint).toBeEmptyDOMElement();
+  });
+
+  it("falls back to execCommand when async clipboard write rejects for an active amount copy", async () => {
+    const first = Promise.withResolvers<void>();
+    mockTextClipboard(() => first.promise);
+    let copiedText: string | undefined;
+    const execCommand = mockExecCommand(() => {
+      copiedText = document.querySelector("textarea")?.value;
+      return true;
+    });
+    const { container } = renderCheckout();
+
+    fireEvent.click(container.querySelector("[data-payable-amount]")!);
+    await act(async () => first.reject(new Error("clipboard denied")));
+
+    expect(execCommand).toHaveBeenCalledExactlyOnceWith("copy");
+    expect(copiedText).toBe("10.01");
+    expect(document.querySelector("textarea")).toBeNull();
+    expect(container.querySelector("[data-qr-toast]")).toHaveTextContent("已复制应付金额 ¥10.01");
+  });
+
+  it.each([
+    ["amount", "newer copy"], ["amount", "BFCache restore"], ["amount", "confirmed"],
+    ["amount", "unmount"], ["orderNo", "tab switch"], ["orderNo", "BFCache restore"],
+  ] as const)("skips a stale %s clipboard fallback after %s", async (field, cause) => {
+    const first = Promise.withResolvers<void>();
+    mockTextClipboard(vi.fn(async () => {}).mockReturnValueOnce(first.promise));
+    const execCommand = mockExecCommand();
+    const pending = pendingFetch();
+    const { container, unmount } = renderCheckout();
+    const orderNo = container.querySelector("[data-merchant-order-no]")!;
+    fireEvent.click(field === "amount" ? container.querySelector("[data-payable-amount]")! : orderNo);
+
+    if (cause === "newer copy") {
+      await act(async () => { fireEvent.click(orderNo); });
+      expect(container.querySelector("[data-qr-toast]")).toHaveTextContent("已复制商家订单号");
+    } else if (cause === "BFCache restore" || cause === "tab switch") {
+      returnToCheckout(cause);
+      expect(pending.fetch).toHaveBeenCalledTimes(1);
+      await pending.settle(response());
+    } else if (cause === "confirmed") {
+      await advance(1500);
+      expect(pending.fetch).toHaveBeenCalledTimes(1);
+      await pending.settle(response(paidOrder()));
+    } else {
+      unmount();
+    }
+
+    await act(async () => first.reject(new Error("clipboard denied")));
+    expect(execCommand).not.toHaveBeenCalled();
+    expect(document.querySelector("textarea")).toBeNull();
+    if (cause === "newer copy") {
+      expect(container.querySelector("[data-qr-toast]")).toHaveTextContent("已复制商家订单号");
+    } else if (cause !== "unmount") {
+      expect(container.querySelector("[data-qr-toast]")).toBeNull();
+    }
   });
 
   it("switches countdown badge to urgent warning under 60 seconds without replacing the badge node", async () => {

@@ -267,6 +267,10 @@ function paymentBlocks(
   });
 }
 
+type LaunchHint =
+  | { status: "wechatBlocked" | "unsupported" | "unavailable"; amount?: never }
+  | { status: "launching" | "launchingCopied"; amount: string };
+
 export function CheckoutApp({
   initial,
   previewActiveTarget = null,
@@ -295,17 +299,15 @@ export function CheckoutApp({
     [qrFailed, setQrFailed] = useState(false),
     [qrRetry, setQrRetry] = useState(0),
     [logoFailed, setLogoFailed] = useState(false),
-    [launchingAlipay, setLaunchingAlipay] = useState(false),
-    [launchAttempted, setLaunchAttempted] = useState(false),
+    [launch, setLaunch] = useState<"idle" | "checking" | "attempted">("idle"),
     [blockedBrowser] = useState(() =>
       !isPreview && typeof navigator !== "undefined" && isAlipaySchemeBlockedBrowser(navigator.userAgent),
     ),
-    [launchHint, setLaunchHint] = useState(""),
+    [launchHint, setLaunchHint] = useState<LaunchHint | null>(null),
     [copyResult, setCopyResult] = useState<{
       field: "amount" | "orderNo";
       copied: boolean;
       value: string;
-      message: string;
     } | null>(null),
     [autoReturnCancelled, setAutoReturnCancelled] = useState(false),
     [manualLocale, setManualLocale] = useState<ResolvedCheckoutLocale | null>(null);
@@ -327,7 +329,10 @@ export function CheckoutApp({
 
   useEffect(() => {
     if (isPreview) return;
-    return controller.start();
+    return controller.start(() => {
+      copyToken.current++;
+      launchToken.current++;
+    });
   }, [controller, isPreview]);
 
   useEffect(() => {
@@ -409,7 +414,8 @@ export function CheckoutApp({
     canPay &&
     (directLaunchUrl !== null || Boolean(initial.alipayLaunchAvailable));
   const canSaveQr = canPay && !isPreviewLoadingQr && !qrFailed;
-  const showMobileSave = canSaveQr && (!canLaunchAlipay || launchAttempted);
+  const launchingAlipay = launch === "checking";
+  const showMobileSave = canSaveQr && (!canLaunchAlipay || launch !== "idle");
   const isInlineQrUri =
     initial.qrUrl.startsWith("blob:") || initial.qrUrl.startsWith("data:");
   const qrSource =
@@ -459,36 +465,29 @@ export function CheckoutApp({
     if (isPreview) return false;
     const token = ++copyToken.current;
     const value = field === "orderNo" ? order?.merchant_order_no : (amount / 100).toFixed(2);
-    const launch = launchToken.current;
+    const attempt = launchToken.current;
     const current = () => {
       if (token !== copyToken.current || document.hidden) return false;
       if (field === "orderNo") return controller.getSnapshot().order?.merchant_order_no === value;
-      return launch === launchToken.current && controller.currentPayment()?.payable_amount_cents === amount;
+      return attempt === launchToken.current && controller.currentPayment()?.payable_amount_cents === amount;
     };
     if (!value || !current()) return false;
     const copied = await copyCheckoutAmount(value, current);
     if (!current()) return false;
     if (field !== "launch") {
       download.clearMessage();
-      const message = field === "amount" ? messages.copyAmountSuccess(formattedAmount) : messages.copyOrderNoSuccess;
-      setCopyResult({ field, copied, value, message: copied ? message : messages.copyUnsupported });
+      setCopyResult({ field, copied, value });
     }
     return copied;
   }
-
-  useEffect(() => () => {
-    copyToken.current++;
-    launchToken.current++;
-  }, []);
 
   useEffect(() => {
     if (!canPay) {
       launchToken.current += 1;
       if (!paymentPaused) setExpanded(false);
       setQrFailed(false);
-      setLaunchingAlipay(false);
-      setLaunchAttempted(false);
-      setLaunchHint("");
+      setLaunch("idle");
+      setLaunchHint(null);
       if (wasExpanded.current && !paymentPaused) heading.current?.focus();
     } else if (qrFailed && wasExpanded.current) {
       qrRetryButton.current?.focus();
@@ -497,21 +496,19 @@ export function CheckoutApp({
   }, [canPay, expanded, paymentPaused, qrFailed, showQrBlock]);
   useEffect(() => {
     if (state.feedback) {
-      setLaunchHint("");
+      setLaunchHint(null);
       copyToken.current++;
       setCopyResult(null);
       download.clearMessage();
     }
   }, [state.feedback, download.clearMessage]);
   useEffect(() => {
-    if (!launchHint) return;
+    if (!launchHint?.status) return;
     setCopyResult(null);
     download.clearMessage();
-    const timer = window.setTimeout(() => {
-      setLaunchHint("");
-    }, 5000);
+    const timer = window.setTimeout(() => setLaunchHint(null), 5000);
     return () => window.clearTimeout(timer);
-  }, [launchHint, download.clearMessage]);
+  }, [launchHint?.status, launchHint?.amount, download.clearMessage]);
   useEffect(() => {
     const img = brandLogoImage.current;
     if (logoUrl && img && img.complete && img.naturalWidth === 0) {
@@ -639,7 +636,11 @@ export function CheckoutApp({
     : canPay ? (cents / 100).toFixed(2) : null;
   const displayedCopy = copyResult?.value === copyValue ? copyResult : null;
   const copiedField = displayedCopy?.copied ? displayedCopy.field : null;
-  const toast = expanded ? "" : displayedCopy?.message ?? download.message;
+  const copyMessage = !displayedCopy
+    ? download.message
+    : !displayedCopy.copied ? messages.copyUnsupported
+    : copiedField === "amount" ? messages.copyAmountSuccess(formattedAmount) : messages.copyOrderNoSuccess;
+  const toast = expanded ? "" : copyMessage;
   useEffect(() => {
     if (!copyResult) return;
     if (!displayedCopy) {
@@ -662,26 +663,24 @@ export function CheckoutApp({
     }
     if (!event && launchingAlipay) return;
     const token = ++launchToken.current;
-    setLaunchAttempted(true);
     // Both paths need the clipboard request inside the user gesture.
     const copying = copyField("launch");
-    const hint = messages.alipayLaunch;
-    if (isAlipaySchemeBlockedBrowser(navigator.userAgent)) {
+    const blocked = isAlipaySchemeBlockedBrowser(navigator.userAgent);
+    setLaunch(event || blocked ? "attempted" : "checking");
+    if (blocked) {
       event?.preventDefault();
-      setLaunchHint(hint.wechatBlocked);
+      setLaunchHint({ status: "wechatBlocked" });
       return;
     }
     if (event) {
       // The browser follows the validated link directly.
-      setLaunchingAlipay(false);
-      setLaunchHint(hint.launching(formattedAmount));
+      setLaunchHint({ status: "launching", amount: formattedAmount });
       if (await copying && launchToken.current === token) {
-        setLaunchHint(hint.launchingCopied(formattedAmount));
+        setLaunchHint({ status: "launchingCopied", amount: formattedAmount });
       }
       return;
     }
 
-    setLaunchingAlipay(true);
     try {
       await controller.ensureLatest();
       if (launchToken.current !== token) return;
@@ -690,7 +689,7 @@ export function CheckoutApp({
       const payload = latest.collection_code_payload;
       const url = payload && alipayQrLaunchUrl(payload);
       if (!url) {
-        setLaunchHint(hint.unsupported);
+        setLaunchHint({ status: "unsupported" });
         return;
       }
       const amount = latest.payable_amount_cents;
@@ -702,15 +701,14 @@ export function CheckoutApp({
         current?.payable_amount_cents !== amount ||
         current.collection_code_payload !== payload
       ) return;
-      const formatted = checkoutMoney(amount);
-      setLaunchHint(copied ? hint.launchingCopied(formatted) : hint.launching(formatted));
+      setLaunchHint({ status: copied ? "launchingCopied" : "launching", amount: checkoutMoney(amount) });
       navigateToAlipayScheme(url);
     } catch {
       if (launchToken.current === token && controller.currentPayment()) {
-        setLaunchHint(hint.unavailable);
+        setLaunchHint({ status: "unavailable" });
       }
     } finally {
-      if (launchToken.current === token) setLaunchingAlipay(false);
+      if (launchToken.current === token) setLaunch("attempted");
     }
   }
 
@@ -773,7 +771,11 @@ export function CheckoutApp({
   const customAdjustmentHint = showAdjustmentDetails && display.adjustment_hint
     ? formatCheckoutTemplate(display.adjustment_hint, templateValues)
     : null;
-  const actionFeedback = launchHint || status.feedback;
+  const actionFeedback = !launchHint
+    ? status.feedback
+    : launchHint.amount === undefined
+      ? messages.alipayLaunch[launchHint.status]
+      : messages.alipayLaunch[launchHint.status](launchHint.amount);
 
   const actionsContent = hasActions && (
     <div
@@ -901,7 +903,7 @@ export function CheckoutApp({
                   aria-busy={download.busy || undefined}
                   onClick={() => {
                     if (isPreview) return;
-                    setLaunchHint("");
+                    setLaunchHint(null);
                     download.save();
                   }}
                 >
@@ -931,8 +933,8 @@ export function CheckoutApp({
                 onClick={() => {
                   if (isPreview) return;
                   launchToken.current += 1;
-                  setLaunchingAlipay(false);
-                  setLaunchHint("");
+                  setLaunch((current) => current === "checking" ? "attempted" : current);
+                  setLaunchHint(null);
                   void controller.refresh(true);
                 }}
               >

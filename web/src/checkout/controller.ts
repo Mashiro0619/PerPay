@@ -184,12 +184,6 @@ export function createCheckoutController(initial: CheckoutInitial) {
     if (!document.hidden) void refresh();
   }
 
-  function hide() {
-    cancelRead();
-    clearInterval(tickTimer);
-    emit({ initialized: false, busy: false, feedback: "" });
-  }
-
   function show(event: PageTransitionEvent) {
     if (!event.persisted) return;
     syncClock(serverNow());
@@ -439,8 +433,14 @@ export function createCheckoutController(initial: CheckoutInitial) {
       manualDeadline = 0;
       emit({ busy: Boolean(pending?.checking), reviewing: false, feedback: "" });
     },
-    start() {
-      if (state.visual === "NOT_FOUND" || !initial.apiUrl) return () => {};
+    start(onLeave: () => void = () => {}) {
+      if (state.visual === "NOT_FOUND" || !initial.apiUrl) return onLeave;
+      const hide = () => {
+        onLeave();
+        cancelRead();
+        clearInterval(tickTimer);
+        emit({ initialized: false, busy: false, feedback: "" });
+      };
       const owner = events ?? new AbortController();
       const stop = () => {
         if (events !== owner) return;
@@ -459,7 +459,10 @@ export function createCheckoutController(initial: CheckoutInitial) {
       const cooldown = Math.min(60, initial.initialError?.retryAfterSeconds ?? 0) * 1000;
 
       const options = { signal: owner.signal };
-      document.addEventListener("visibilitychange", visibility, options);
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) onLeave();
+        visibility();
+      }, options);
       window.addEventListener("offline", () => {
         if (state.initialized) pause("offline");
       }, options);
