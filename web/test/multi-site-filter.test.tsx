@@ -62,6 +62,20 @@ describe("FacetedFilter", () => {
 });
 
 describe("MultiFacetedFilter", () => {
+  it("uses the latest values and handler for an unchanged option in an open popover", async () => {
+    const user = userEvent.setup();
+    const first = vi.fn();
+    const second = vi.fn();
+    const { rerender } = render(
+      <MultiFacetedFilter label="网站" values={[]} options={OPTIONS} onChange={first} />,
+    );
+    await user.click(screen.getByRole("button", { name: /网站/ }));
+    rerender(<MultiFacetedFilter label="网站" values={["hidden"]} options={OPTIONS} onChange={second} />);
+    await user.click(screen.getByText("示例网站 B"));
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledExactlyOnceWith(["hidden", "site_b"]);
+  });
+
   it("keeps the popover open during multi-selection in pill variant and clears cleanly", async () => {
     const user = userEvent.setup();
     const changes: string[][] = [];
