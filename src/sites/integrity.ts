@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { tableExists } from "../database/connection.ts";
 import { siteClientIdSchema, siteConfigurationSchema, sitePolicySchema } from "./model.ts";
 import { countSiteClientIdViolations } from "./client-id-integrity.ts";
 
@@ -11,7 +12,7 @@ function stripLegacyQrTools(display: unknown): void {
 }
 
 function isPreV53Schema(connection: DatabaseSync): boolean {
-  if (!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'schema_migrations'").get()) {
+  if (!tableExists(connection, "schema_migrations")) {
     return false;
   }
   const row = connection.prepare("SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations").get() as { version: number | bigint };
@@ -21,7 +22,7 @@ function isPreV53Schema(connection: DatabaseSync): boolean {
 
 /** Domain validation for sites; accepts legacy checkout_show_qr_tools only on v51/v52 pre-upgrade backups. */
 export function countSiteDomainViolations(connection: DatabaseSync): number {
-  if (!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'").get()) return 0;
+  if (!tableExists(connection, "sites")) return 0;
   const allowLegacyQrTools = isPreV53Schema(connection);
   let violations = 0;
   const templates = connection.prepare("SELECT policy FROM site_defaults").all() as Array<{ policy: string }>;
@@ -35,8 +36,8 @@ export function countSiteDomainViolations(connection: DatabaseSync): number {
     catch { violations++; }
   }
   const sites = connection.prepare("SELECT client_id, configuration, deleted_at FROM sites").all() as Array<{ client_id: string; configuration: string; deleted_at: number | bigint | null }>;
-  const accountsAvailable = !!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'alipay_accounts'").get();
-  const epayAvailable = !!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'epay_credentials'").get();
+  const accountsAvailable = tableExists(connection, "alipay_accounts");
+  const epayAvailable = tableExists(connection, "epay_credentials");
   const accountDeletionAvailable = accountsAvailable && connection.prepare("PRAGMA table_info(alipay_accounts)").all().some(column => column.name === "deleted_at");
   for (const row of sites) {
     if (!siteClientIdSchema.safeParse(row.client_id).success) violations++;
@@ -63,9 +64,7 @@ export function countSiteDomainViolations(connection: DatabaseSync): number {
   violations += count(
     "SELECT count(*) AS total FROM api_client_config AS identity LEFT JOIN sites AS site ON site.client_id = identity.client_id WHERE site.client_id IS NULL OR (site.deleted_at IS NOT NULL AND identity.enabled != 0)",
   );
-  const hasArchivedOrders = connection
-    .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'archived_order_keys'")
-    .get() !== undefined;
+  const hasArchivedOrders = tableExists(connection, "archived_order_keys");
   violations += count(
     `SELECT count(*) AS total FROM sites AS site WHERE site.deleted_at IS NOT NULL AND (
       EXISTS (SELECT 1 FROM payment_orders WHERE api_client_id = site.client_id)

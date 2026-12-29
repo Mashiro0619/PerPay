@@ -100,7 +100,7 @@ import {
 } from "../infrastructure/storage/capacity.ts";
 import { StartupLeaseHeartbeat } from "./startup-lease-heartbeat.ts";
 import { assertChangedOnce } from "./statement.ts";
-import { configureTemporaryStorage, immediateTransaction, openIntegrityDatabase, tableExists } from "./connection.ts";
+import { configureTemporaryStorage, hasTables, immediateTransaction, openIntegrityDatabase, tableExists } from "./connection.ts";
 import {
   acquireLease, ensureLeaseTable, readLease, releaseLease, renewLease,
   LEASE_KEY, LEASE_TTL_MS, LeaseOwnershipChanged,
@@ -1192,19 +1192,11 @@ const PAGE_VARIANTS = `variants AS MATERIALIZED (
 )`;
 
 function countLedgerDomainViolations(connection: DatabaseSync): number {
-  if (
-    !tableExists(connection, "ingest_runs") ||
-    !tableExists(connection, "ingest_segments") ||
-    !tableExists(connection, "ingest_run_page_observations") ||
-    !tableExists(connection, "provider_raw_pages") ||
-    !tableExists(connection, "provider_raw_events") ||
-    !tableExists(connection, "ledger_entries") ||
-    !tableExists(connection, "ledger_conflicts") ||
-    !tableExists(connection, "ingest_errors") ||
-    !tableExists(connection, "ledger_cursors")
-  ) {
-    return 0;
-  }
+  if (!hasTables(connection, [
+    "ingest_runs", "ingest_segments", "ingest_run_page_observations",
+    "provider_raw_pages", "provider_raw_events", "ledger_entries", "ledger_conflicts",
+    "ingest_errors", "ledger_cursors",
+  ])) return 0;
   return readViolationCount(
     connection,
     `WITH ${PAGE_VARIANTS}
@@ -1589,7 +1581,7 @@ function reconfirmedOrderResolutionSql(exception: "exception", operation: "resol
 }
 
 function countReconciliationDomainViolations(connection: DatabaseSync): number {
-  const requiredTables = [
+  if (!hasTables(connection, [
     "financial_operations",
     "match_candidates",
     "payment_matches",
@@ -1598,8 +1590,7 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
     "refund_records",
     "financial_exceptions",
     "outbox_events",
-  ] as const;
-  if (requiredTables.some((table) => !tableExists(connection, table))) return 0;
+  ])) return 0;
 
   const candidateViolations = readViolationCount(
     connection,
@@ -2097,13 +2088,12 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
 }
 
 function countWebhookDomainViolations(connection: DatabaseSync): number {
-  const requiredTables = [
+  if (!hasTables(connection, [
     "webhook_targets",
     "webhook_signing_keys",
     "webhook_deliveries",
     "webhook_attempts",
-  ] as const;
-  if (requiredTables.some((table) => !tableExists(connection, table))) return 0;
+  ])) return 0;
 
   const targetViolations = readViolationCount(
     connection,
@@ -2252,7 +2242,7 @@ function validateSchema(
   connection: DatabaseSync,
   options: { propagateExecutionErrors?: boolean; catalog?: { stamp: string } } = {},
 ): boolean {
-  if (!tableExists(connection, "schema_migrations") || !tableExists(connection, "system_metadata") || !tableExists(connection, "app_lease")) return false;
+  if (!hasTables(connection, ["schema_migrations", "system_metadata", "app_lease"])) return false;
   try {
     const { rows: applied } = readAppliedMigrations(connection);
     validateAppliedMigrationNames(applied);
@@ -2355,13 +2345,7 @@ function inspectionFingerprint<T extends string | null>(compute: (value: T) => s
 }
 
 function countOrderCryptographicDomainViolations(connection: DatabaseSync, mode: IntegrityMode): number {
-  if (
-    !tableExists(connection, "collection_profiles") ||
-    !tableExists(connection, "checkout_sessions") ||
-    !tableExists(connection, "checkout_token_keys")
-  ) {
-    return 0;
-  }
+  if (!hasTables(connection, ["collection_profiles", "checkout_sessions", "checkout_token_keys"])) return 0;
 
   let violations = 0;
   // The same note, merchant URL and event details recur across orders. Keep
@@ -2596,15 +2580,9 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
       }
     }
   }
-  if (
-    !tableExists(connection, "provider_raw_pages") ||
-    !tableExists(connection, "provider_raw_events") ||
-    !tableExists(connection, "ledger_entries") ||
-    !tableExists(connection, "ledger_conflicts") ||
-    !tableExists(connection, "ingest_errors")
-  ) {
-    return violations;
-  }
+  if (!hasTables(connection, [
+    "provider_raw_pages", "provider_raw_events", "ledger_entries", "ledger_conflicts", "ingest_errors",
+  ])) return violations;
   for (const row of connection
     .prepare(
       `SELECT provider_account_key, window_start, window_end, page_no, page_size,
@@ -2794,15 +2772,10 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
 }
 
 function countReconciliationCryptographicDomainViolations(connection: DatabaseSync): number {
-  if (
-    !tableExists(connection, "financial_operations") ||
-    !tableExists(connection, "match_candidates") ||
-    !tableExists(connection, "financial_exceptions") ||
-    !tableExists(connection, "refund_records") ||
-    !tableExists(connection, "outbox_events")
-  ) {
-    return 0;
-  }
+  if (!hasTables(connection, [
+    "financial_operations", "match_candidates", "financial_exceptions", "refund_records",
+    "outbox_events",
+  ])) return 0;
 
   let violations = 0;
   const candidates = connection.prepare(`
@@ -2956,12 +2929,7 @@ function countReconciliationCryptographicDomainViolations(connection: DatabaseSy
 }
 
 function countWebhookCryptographicDomainViolations(connection: DatabaseSync): number {
-  if (
-    !tableExists(connection, "webhook_targets") ||
-    !tableExists(connection, "webhook_deliveries")
-  ) {
-    return 0;
-  }
+  if (!hasTables(connection, ["webhook_targets", "webhook_deliveries"])) return 0;
   let violations = 0;
   if (tableExists(connection, "native_event_log")) {
     for (const event of postedWebhookEventsV2(connection)) {

@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { tableExists } from "../database/connection.ts";
 import { statementFor } from "../database/statement.ts";
 import { normalizeIpAddress } from "../infrastructure/network/ip-policy.ts";
 import type { AuditActorType, AuditChange, AuditJsonValue } from "../shared/audit.ts";
@@ -162,8 +163,8 @@ export function auditContextFingerprint(json: string): string {
   return createHash("sha256").update("perpay-audit-context-v1\0").update(json, "utf8").digest("hex");
 }
 export function inspectAuditContexts(connection: DatabaseSync): number {
-  if (connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'audit_events'").get() === undefined) return 0;
-  if (connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'audit_event_context'").get() === undefined) {
+  if (!tableExists(connection, "audit_events")) return 0;
+  if (!tableExists(connection, "audit_event_context")) {
     return Number(connection.prepare("SELECT COUNT(*) AS count FROM audit_events WHERE json_type(details_json, '$.context_fingerprint') IS NOT NULL").get()?.count ?? 0);
   }
   let violations = 0;

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 import { createHash, createPublicKey } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { tableExists } from "../database/connection.ts";
 
 /** Applies to live databases and offline backup inspection without decrypting secrets. */
 export function countEpayDomainViolations(connection: DatabaseSync): number {
-  if (!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'epay_sites'").get()) return 0;
+  if (!tableExists(connection, "epay_sites")) return 0;
   const count = (sql: string): number => Number(connection.prepare(sql).get()!.total);
   let violations = count(`SELECT count(*) AS total FROM sites AS site
     LEFT JOIN epay_sites AS epay ON epay.site_id = site.client_id WHERE epay.site_id IS NULL`);

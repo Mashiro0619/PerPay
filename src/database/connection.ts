@@ -1,4 +1,5 @@
 import { DatabaseSync, type DatabaseSyncOptions } from "node:sqlite";
+import { statementFor } from "./statement.ts";
 
 /** Keep integrity-query intermediates under the same policy as the application. */
 export function configureTemporaryStorage(connection: DatabaseSync): void {
@@ -18,9 +19,14 @@ export function openIntegrityDatabase(path: string, options: DatabaseSyncOptions
   }
 }
 
+const tableProbe = statementFor("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
+
 export function tableExists(database: DatabaseSync, name: string): boolean {
-  const row = database.prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
-  return Number(row?.present) === 1;
+  return tableProbe(database).get(name) !== undefined;
+}
+
+export function hasTables(database: DatabaseSync, names: readonly string[]): boolean {
+  return names.every(name => tableExists(database, name));
 }
 
 /** Synchronous maintenance and bootstrap writes. AppDatabase.write also

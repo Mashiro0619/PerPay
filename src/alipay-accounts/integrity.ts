@@ -1,11 +1,12 @@
 import type { DatabaseSync } from "node:sqlite";
+import { tableExists } from "../database/connection.ts";
 import { alipayAccountIdSchema } from "./model.ts";
 import { RuntimeSecretCipher, type AlipayCipherSecretName } from "../settings/crypto.ts";
 import { parseProviderApplicationPrivateKey, parsePlatformPublicKey, publicKeyFingerprint } from "../settings/model.ts";
 
 /** Verify encrypted account material before startup or accepting a restore. */
 export function verifyAlipayAccountSecrets(connection: DatabaseSync, cipher: RuntimeSecretCipher): void {
-  if (!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='alipay_accounts'").get()) return;
+  if (!tableExists(connection, "alipay_accounts")) return;
   type Row = {account_id:string;secret_name:string;secret_version:number|bigint;cipher_version:number|bigint;nonce:Uint8Array;ciphertext:Uint8Array;authentication_tag:Uint8Array;secret_fingerprint:string};
   const rows = connection.prepare(`SELECT account_id,secret_name,secret_version,cipher_version,nonce,ciphertext,authentication_tag,secret_fingerprint FROM alipay_account_secrets
     UNION ALL SELECT account_id,'key_change:'||change_id,1,cipher_version,nonce,ciphertext,authentication_tag,new_fingerprint FROM alipay_application_key_changes WHERE state='PENDING'`).all() as unknown as Row[];
@@ -22,7 +23,7 @@ export function verifyAlipayAccountSecrets(connection: DatabaseSync, cipher: Run
 }
 
 export function countAlipayAccountDomainViolations(connection: DatabaseSync): number {
-  if (!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='alipay_accounts'").get()) return 0;
+  if (!tableExists(connection, "alipay_accounts")) return 0;
   let violations = 0;
   for (const account of connection.prepare("SELECT account_id,code_payload FROM alipay_accounts").all() as Array<{account_id:string;code_payload:string|null}>) {
     if (!alipayAccountIdSchema.safeParse(account.account_id).success) violations++;
@@ -41,7 +42,7 @@ export function countAlipayAccountDomainViolations(connection: DatabaseSync): nu
   violations += count(`SELECT count(*) AS total FROM payment_orders AS orders JOIN collection_profiles AS profile ON profile.profile_id=orders.collection_profile_id
     JOIN amount_slots AS slot ON slot.order_id=orders.order_id WHERE orders.alipay_account_id != profile.alipay_account_id OR slot.alipay_account_id != orders.alipay_account_id`);
   if (connection.prepare("PRAGMA table_info(alipay_accounts)").all().some(column => column.name === "deleted_at")) {
-    const hasArchivedLedger = connection.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='archived_ledger_keys'").get() !== undefined;
+    const hasArchivedLedger = tableExists(connection, "archived_ledger_keys");
     violations += count(`SELECT count(*) AS total FROM alipay_accounts AS account WHERE account.deleted_at IS NOT NULL AND (
       EXISTS(SELECT 1 FROM alipay_account_secrets AS secret WHERE secret.account_id=account.account_id)
       OR EXISTS(SELECT 1 FROM alipay_application_key_changes AS change WHERE change.account_id=account.account_id AND change.state='PENDING')
