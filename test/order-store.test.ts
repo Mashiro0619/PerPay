@@ -962,6 +962,24 @@ describe("OrderStore", () => {
     });
   });
 
+  it("expires each distinct checkout once while preserving repeated positions in a requested page", async () => {
+    await withStore(({ store, setNow, database }) => {
+      syncProfile(store, "https://qr.example.test/page-expiry");
+      const keys = ["a", "b"].map(id => createdAggregate(
+        store.createOrder(createInput(requestFor(id, id, 1_000), 2, 60_000)),
+      ).order.orderId);
+      setNow(TEST_START_MS + 60_000);
+      const requested = [keys[1]!, ...keys, ...keys];
+      const page = store.ordersById(API_CLIENT_ID, requested);
+      assert.deepEqual(page.map(row => row.order.orderId), requested);
+      assert.ok(page.every(({ order }) => order.checkoutStatus === "EXPIRED" && order.version === 2));
+      const events = database.read(db => db.prepare(
+        "SELECT order_id FROM order_events WHERE event_type = 'CHECKOUT_EXPIRED' ORDER BY rowid",
+      ).all());
+      assert.deepEqual(events.map(event => event.order_id), [keys[1], keys[0]]);
+    });
+  });
+
   it("resolves a close request at the expiry boundary as EXPIRED", async () => {
     await withStore(async ({ setNow, store }) => {
       syncProfile(store, "https://qr.example.test/profile-a");

@@ -454,7 +454,7 @@ export class OrderStore {
       if (idempotent) {
         if (checkoutDue(idempotent.order, now)) {
           const { orderId } = idempotent.order;
-          expireOrder(connection, orderId, now);
+          finishCheckout(connection, idempotent.order, now, "expiry");
           idempotent = readAggregateById(connection, apiClientId, orderId);
           if (!idempotent) throw new Error("expired idempotent order cannot be read");
         }
@@ -711,9 +711,11 @@ export class OrderStore {
     return this.#database.write(connection => {
       const now = this.#logicalNow(connection);
       const rows = lookup(connection);
-      const due = rows.filter(row => checkoutDue(row.order, now));
-      for (const { order } of due) expireOrder(connection, order.orderId, now);
-      const updated = due.length ? lookup(connection) : rows;
+      // A requested page can contain the same key more than once.
+      const due = new Map<string, PaymentOrder>();
+      for (const { order } of rows) if (checkoutDue(order, now)) due.set(order.orderId, order);
+      for (const order of due.values()) finishCheckout(connection, order, now, "expiry");
+      const updated = due.size ? lookup(connection) : rows;
       if (updated.length !== rows.length) throw new Error("expired order aggregate cannot be read");
       return updated.map(row => project(connection, row, now));
     });
@@ -760,7 +762,11 @@ export class OrderStore {
       let rows = readRows();
       if (canExpire) {
         const due = rows.filter(row => row.checkout_status === "OPEN" && toSafeInteger(row.expires_at, "order expiry") <= now);
-        for (const row of due) expireOrder(connection, row.order_id, now);
+        for (const row of due) {
+          finishCheckout(connection, {
+            orderId: row.order_id, apiClientId: row.api_client_id, version: row.order_version,
+          }, now, "expiry");
+        }
         if (due.length) rows = readRows();
       }
       return buildStoredAdminOrderPage(rows, limit, standard ? undefined : query);
@@ -815,41 +821,14 @@ export class OrderStore {
         ? readAggregateByMerchantOrderNumber(connection, apiClientId, identifier)
         : readAggregateById(connection, apiClientId, identifier);
       if (!aggregate || (nativeOnly && aggregate.order.origin !== "NATIVE")) return undefined;
-      if (nativeOnly && aggregate.order.paymentStatus !== "UNPAID") return withCheckoutToken(connection, aggregate);
-      const orderId = aggregate.order.orderId;
-
-      if (checkoutDue(aggregate.order, now)) {
-        expireOrder(connection, aggregate.order.orderId, now);
-        aggregate = readAggregateById(connection, apiClientId, orderId);
-        if (!aggregate) throw new Error("expired order aggregate cannot be read");
-      }
-
-      if (aggregate.order.checkoutStatus === "OPEN" && aggregate.order.paymentStatus === "UNPAID") {
-        const result = connection
-          .prepare(
-            `UPDATE payment_orders
-                SET checkout_status = 'CLOSED',
-                    closed_at = ?,
-                    updated_at = ?,
-                    version = version + 1
-              WHERE order_id = ?
-                AND api_client_id = ?
-                AND checkout_status = 'OPEN'
-                AND payment_status = 'UNPAID'
-                AND expires_at > ?`,
-          )
-          .run(now, now, orderId, apiClientId, now);
-        assertChangedOnce(result.changes, "checkout close");
-        insertOrderEvent(connection, {
-          orderId,
-          sequence: aggregate.order.version + 1,
-          type: "CHECKOUT_CLOSED",
-          occurredAt: now,
-          details: { reason: "api_request" },
-        });
-        aggregate = readAggregateById(connection, apiClientId, orderId);
-        if (!aggregate) throw new Error("closed order aggregate cannot be read");
-      }
+      const { order } = aggregate;
+      const due = checkoutDue(order, now);
+      if (order.checkoutStatus !== "OPEN") return withCheckoutToken(connection, aggregate);
+      // The native API returns a paid order unchanged, even at its deadline.
+      if (order.paymentStatus !== "UNPAID" && (nativeOnly || !due)) return withCheckoutToken(connection, aggregate);
+      finishCheckout(connection, order, now, due ? "expiry" : "api");
+      aggregate = readAggregateById(connection, apiClientId, order.orderId);
+      if (!aggregate) throw new Error(due ? "expired order aggregate cannot be read" : "closed order aggregate cannot be read");
       return withCheckoutToken(connection, aggregate);
     });
   }
@@ -919,40 +898,12 @@ export class OrderStore {
           "该订单收银台已过期，无需手动关闭",
         );
       }
-      const result = connection
-        .prepare(
-          `UPDATE payment_orders
-              SET checkout_status = 'CLOSED',
-                  closed_at = ?,
-                  updated_at = ?,
-                  version = version + 1
-            WHERE order_id = ?
-              AND checkout_status = 'OPEN'
-              AND payment_status = 'UNPAID'
-              AND expires_at > ?`,
-        )
-        .run(now, now, input.orderId, now);
-      assertChangedOnce(result.changes, "administrator checkout close");
-      const nextVersion = aggregate.order.version + 1;
-      insertOrderEvent(connection, {
-        orderId: input.orderId,
-        sequence: nextVersion,
-        type: "CHECKOUT_CLOSED",
-        occurredAt: now,
-        details: {
-          reason: "admin_request",
-          actor_id: input.actorId,
-          ...(normalizedReason !== null ? { admin_reason: normalizedReason } : {}),
-          operation_id: validated.operation_id,
-        },
-        audit: {
-          actorType: "ADMIN",
-          actorId: input.actorId,
-          requestId: input.requestId,
-          remoteAddressHash: input.remoteAddressHash,
-          operationId: validated.operation_id,
-          reason: normalizedReason,
-        },
+      finishCheckout(connection, aggregate.order, now, {
+        actorId: input.actorId,
+        requestId: input.requestId,
+        remoteAddressHash: input.remoteAddressHash,
+        operationId: validated.operation_id,
+        reason: normalizedReason,
       });
       aggregate = readAggregateByAdminId(connection, input.orderId);
       if (!aggregate) throw new Error("closed administrator order aggregate cannot be read");
@@ -997,7 +948,7 @@ export class OrderStore {
       let aggregate = readAggregateByTokenDigest(connection, tokenDigest);
       if (!aggregate) return undefined;
       if (checkoutDue(aggregate.order, now)) {
-        expireOrder(connection, aggregate.order.orderId, now);
+        finishCheckout(connection, aggregate.order, now, "expiry");
         aggregate = readAggregateByTokenDigest(connection, tokenDigest);
         if (!aggregate) throw new Error("expired checkout aggregate cannot be read");
       }
@@ -1034,7 +985,7 @@ function assertOrderClockIsUsable(logicalNow: number, physicalNow: number): void
 }
 
 const openAmountSlot = statementFor(`
-  SELECT order_id, expires_at, amount_reuse_cooldown_seconds
+  SELECT order_id AS orderId, api_client_id AS apiClientId, version, expires_at, amount_reuse_cooldown_seconds
     FROM payment_orders
    WHERE alipay_account_id = ? AND payable_amount_cents = ? AND checkout_status = 'OPEN'
 `);
@@ -1088,8 +1039,7 @@ function allocateAmountSlot(
         index += Number(gap);
       }
       const payableAmountCents = amounts[index++]!;
-      const open = findOpen.get(alipayAccountId, payableAmountCents) as {
-        order_id: string;
+      const open = findOpen.get(alipayAccountId, payableAmountCents) as CheckoutVersion & {
         expires_at: bigint | number;
         amount_reuse_cooldown_seconds: bigint | number;
       } | undefined;
@@ -1099,7 +1049,7 @@ function allocateAmountSlot(
           earliest = Math.min(earliest, amountReuseAvailableAt(expiresAt, open.amount_reuse_cooldown_seconds));
           continue;
         }
-        expireOrder(connection, open.order_id, now);
+        finishCheckout(connection, open, now, "expiry");
       }
 
       batch = Infinity;
@@ -1160,43 +1110,69 @@ function amountReuseAvailableAt(endedAt: number, cooldown: bigint | number): num
 }
 
 const dueOrders = statementFor(`
-  SELECT order_id FROM payment_orders
+  SELECT order_id AS orderId, api_client_id AS apiClientId, version, expires_at FROM payment_orders
    WHERE checkout_status = 'OPEN' AND expires_at <= ?
    ORDER BY expires_at, order_id LIMIT ?
 `);
 
 function expireDueOrders(connection: DatabaseSync, now: number, limit: number): void {
-  const rows = dueOrders(connection).all(now, limit) as Array<{ order_id: string }>;
-  for (const row of rows) expireOrder(connection, row.order_id, now);
+  const rows = dueOrders(connection).all(now, limit) as Array<CheckoutVersion & { expires_at: bigint | number }>;
+  for (const row of rows) {
+    toSafeInteger(row.expires_at, "order expiry");
+    finishCheckout(connection, row, now, "expiry");
+  }
 }
 
 function checkoutDue(order: PaymentOrder, now: number): boolean {
   return order.checkoutStatus === "OPEN" && order.expiresAt <= now;
 }
 
-const openCheckout = statementFor(`
-  SELECT version, expires_at FROM payment_orders WHERE order_id = ? AND checkout_status = 'OPEN'
-`);
-const expireCheckout = statementFor(`
+type CheckoutVersion = {
+  readonly orderId: string;
+  readonly apiClientId: string;
+  readonly version: bigint | number;
+};
+
+type AdminClosure = Pick<AdminCloseOrderInput, "actorId" | "requestId" | "remoteAddressHash" | "operationId"> & {
+  readonly reason: string | null;
+};
+
+const endCheckout = statementFor(`
   UPDATE payment_orders
-     SET checkout_status = 'EXPIRED', closed_at = ?, updated_at = ?, version = version + 1
-   WHERE order_id = ? AND checkout_status = 'OPEN' AND expires_at <= ?
+     SET checkout_status = $status, closed_at = $now, updated_at = $now, version = version + 1
+   WHERE order_id = $order AND api_client_id = $site AND version = $version AND checkout_status = 'OPEN'
+     AND (($status = 'EXPIRED' AND expires_at <= $now)
+       OR ($status = 'CLOSED' AND expires_at > $now AND payment_status = 'UNPAID'))
 `);
 
-function expireOrder(connection: DatabaseSync, orderId: string, now: number): void {
-  const row = openCheckout(connection).get(orderId) as
-    | { version: bigint | number; expires_at: bigint | number }
-    | undefined;
-  if (!row || toSafeInteger(row.expires_at, "order expiry") > now) return;
-  const sequence = toSafeInteger(row.version, "order version") + 1;
-  const result = expireCheckout(connection).run(now, now, orderId, now);
-  assertChangedOnce(result.changes, "checkout expiry");
+// The caller has checked authorization and replay. Bind the transition to
+// the version just read, and use the same cause in both event histories.
+function finishCheckout(
+  connection: DatabaseSync,
+  order: CheckoutVersion,
+  now: number,
+  cause: "expiry" | "api" | AdminClosure,
+): void {
+  const admin = typeof cause === "object" ? cause : undefined;
+  const expired = cause === "expiry";
+  const version = toSafeInteger(order.version, "order version");
+  const result = endCheckout(connection).run({
+    $status: expired ? "EXPIRED" : "CLOSED", $now: now,
+    $order: order.orderId, $site: order.apiClientId, $version: version,
+  });
+  assertChangedOnce(result.changes, expired ? "checkout expiry" : admin ? "administrator checkout close" : "checkout close");
   insertOrderEvent(connection, {
-    orderId,
-    sequence,
-    type: "CHECKOUT_EXPIRED",
+    orderId: order.orderId,
+    sequence: version + 1,
+    type: expired ? "CHECKOUT_EXPIRED" : "CHECKOUT_CLOSED",
     occurredAt: now,
-    details: { reason: "ttl_elapsed" },
+    details: admin ? {
+      reason: "admin_request",
+      actor_id: admin.actorId,
+      ...(admin.reason !== null ? { admin_reason: admin.reason } : {}),
+      operation_id: admin.operationId,
+    } : { reason: expired ? "ttl_elapsed" : "api_request" },
+    audit: admin,
   });
 }
 
@@ -1214,14 +1190,7 @@ function insertOrderEvent(
     readonly type: "CREATED" | "CHECKOUT_CLOSED" | "CHECKOUT_EXPIRED";
     readonly occurredAt: number;
     readonly details: Readonly<Record<string, unknown>>;
-    readonly audit?: {
-      readonly actorType: "ADMIN";
-      readonly actorId: string;
-      readonly requestId?: string | undefined;
-      readonly remoteAddressHash?: string | undefined;
-      readonly operationId: string;
-      readonly reason: string | null;
-    };
+    readonly audit?: AdminClosure | undefined;
   },
 ): void {
   const detailsJson = JSON.stringify(input.details);
@@ -1241,7 +1210,7 @@ function insertOrderEvent(
   const automatic = input.type === "CHECKOUT_EXPIRED";
   appendAuditEvent(connection, {
     occurredAt: input.occurredAt,
-    actorType: input.audit?.actorType ?? (automatic ? "SYSTEM" : scope?.actorType ?? "SYSTEM"),
+    actorType: input.audit ? "ADMIN" : automatic ? "SYSTEM" : scope?.actorType ?? "SYSTEM",
     actorId: input.audit?.actorId ?? (automatic ? undefined : scope?.actorId ?? undefined),
     requestId: input.audit?.requestId,
     remoteAddressHash: input.audit?.remoteAddressHash,
