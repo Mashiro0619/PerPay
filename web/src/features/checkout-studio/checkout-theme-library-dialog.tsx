@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import {
   CheckIcon,
@@ -103,15 +103,12 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
     return () => { editor.current = null; };
   }, [props]);
 
-  const idPrefix = useId();
   const themesQuery = useQuery({ ...checkoutThemesQuery, enabled: open });
   const themes = themesQuery.data?.data ?? [];
 
-  const [draft, setDraft] = useState<CreateThemeDraft | null>(null);
   const [dialog, setDialog] = useState<ThemeDialog | null>(null);
   const [pending, setPending] = useState<string[]>([]);
   const busy = pending.length > 0;
-  const creating = pending.includes("create");
   const overwriteTheme = dialog?.kind === "overwrite" ? dialog.theme : null;
   const syncPreview = dialog?.kind === "sync" ? dialog : null;
   const changedSites = syncPreview?.data.sites.filter((site) => site.changed_fields.length) ?? [];
@@ -155,8 +152,8 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
     }
   }
 
-  function handleCreate() {
-    if (!draft || disabled) return;
+  function handleCreate(draft: CreateThemeDraft, saved: () => void) {
+    if (disabled) return;
     const name = draft.name.trim();
     if (!name) {
       toast.add({ title: "请输入主题名称", type: "warning" });
@@ -186,7 +183,7 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
         description: bind ? "已载入草稿，保存收银台后生效。" : undefined,
         type: "success",
       });
-      setDraft((current) => current === draft ? null : current);
+      saved();
     });
   }
 
@@ -282,103 +279,12 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl">
-        <DialogHeader className="pr-8">
-          <DialogTitle className="flex items-center gap-2">
-            <LayersIcon className="size-4" aria-hidden="true" />
-            <span>收银台主题库</span>
-          </DialogTitle>
-          <DialogDescription>
-            各网站共用外观，文案、客服和跳转设置各自保留。
-          </DialogDescription>
-        </DialogHeader>
-
-        {!disabled && (
-          <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3">
-            {!draft ? (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="text-xs text-muted-foreground">
-                    网站已有的横幅和背景优先于主题图片。
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => setDraft({ name: "", description: "", cloneAssets: false })}
-                >
-                  <PlusIcon data-icon="inline-start" aria-hidden="true" />
-                  保存为新主题
-                </Button>
-              </div>
-            ) : (
-              <div className="flex flex-col gap-3">
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <Field>
-                    <FieldLabel htmlFor={`${idPrefix}-name`} className="text-xs">
-                      主题名称
-                    </FieldLabel>
-                    <Input
-                      id={`${idPrefix}-name`}
-                      value={draft.name}
-                      maxLength={40}
-                      placeholder="例如：主站极简深蓝"
-                      className="h-8 text-xs"
-                      onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor={`${idPrefix}-desc`} className="text-xs">
-                      备注（可选）
-                    </FieldLabel>
-                    <Input
-                      id={`${idPrefix}-desc`}
-                      value={draft.description}
-                      maxLength={120}
-                      placeholder="适合发卡站 / 会员订阅页"
-                      className="h-8 text-xs"
-                      onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-                    />
-                  </Field>
-                </div>
-                <Field orientation="horizontal" className="items-center gap-2">
-                  <Checkbox
-                    id={`${idPrefix}-clone-assets`}
-                    checked={draft.cloneAssets}
-                    onCheckedChange={(c) => setDraft({ ...draft, cloneAssets: Boolean(c) })}
-                  />
-                  <FieldLabel
-                    htmlFor={`${idPrefix}-clone-assets`}
-                    className="cursor-pointer text-xs font-normal text-muted-foreground"
-                  >
-                    复制预览中的横幅和背景，不含 Logo 和客服码
-                  </FieldLabel>
-                </Field>
-                <div className="flex items-center justify-end gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    disabled={creating}
-                    onClick={() => setDraft(null)}
-                  >
-                    取消
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    disabled={creating || !draft.name.trim()}
-                    onClick={() => void handleCreate()}
-                  >
-                    <SaveIcon data-icon="inline-start" aria-hidden="true" />
-                    <ButtonBusyContent pending={creating}>确认保存</ButtonBusyContent>
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
+      <LibraryContent
+        disabled={disabled}
+        creating={pending.includes("create")}
+        onCreate={handleCreate}
+        onClose={() => setOpen(false)}
+      >
         <div className="min-h-40 flex-1 overflow-y-auto pr-1">
           {themesQuery.isPending ? (
             <div className="flex flex-col gap-2.5">
@@ -403,8 +309,8 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
               <p className="text-sm font-medium text-foreground">暂无主题</p>
             </div>
           ) : (
-            <div className="flex flex-col gap-2.5">
-              {themes.map((theme) => {
+            <ThemeCards themes={themes}>
+              {(theme) => {
                 const cfg = theme.theme_config;
                 const layoutLabel =
                   CHECKOUT_DESKTOP_LAYOUT_LABELS[
@@ -536,17 +442,11 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
                     </div>
                   </div>
                 );
-              })}
-            </div>
+              }}
+            </ThemeCards>
           )}
         </div>
-
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-            关闭
-          </Button>
-        </DialogFooter>
-      </DialogContent>
+      </LibraryContent>
 
       <Dialog
         open={overwriteTheme !== null}
@@ -640,4 +540,136 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
       />
     </Dialog>
   );
+}
+
+// The form lives above the portal so closing the library does not discard a draft.
+// Its edits leave the sibling theme list mounted with the same children.
+function LibraryContent({ disabled, creating, onCreate, onClose, children }: {
+  disabled: boolean | undefined;
+  creating: boolean;
+  onCreate: (draft: CreateThemeDraft, saved: () => void) => void;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const idPrefix = useId();
+  const [draft, setDraft] = useState<CreateThemeDraft | null>(null);
+
+  function save() {
+    if (draft) onCreate(draft, () => setDraft(current => current === draft ? null : current));
+  }
+
+  return (
+    <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl">
+      <DialogHeader className="pr-8">
+        <DialogTitle className="flex items-center gap-2">
+          <LayersIcon className="size-4" aria-hidden="true" />
+          <span>收银台主题库</span>
+        </DialogTitle>
+        <DialogDescription>
+          各网站共用外观，文案、客服和跳转设置各自保留。
+        </DialogDescription>
+      </DialogHeader>
+
+      {!disabled && (
+        <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3">
+          {!draft ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs text-muted-foreground">
+                  网站已有的横幅和背景优先于主题图片。
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setDraft({ name: "", description: "", cloneAssets: false })}
+              >
+                <PlusIcon data-icon="inline-start" aria-hidden="true" />
+                保存为新主题
+              </Button>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor={`${idPrefix}-name`} className="text-xs">
+                    主题名称
+                  </FieldLabel>
+                  <Input
+                    id={`${idPrefix}-name`}
+                    value={draft.name}
+                    maxLength={40}
+                    placeholder="例如：主站极简深蓝"
+                    className="h-8 text-xs"
+                    onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor={`${idPrefix}-desc`} className="text-xs">
+                    备注（可选）
+                  </FieldLabel>
+                  <Input
+                    id={`${idPrefix}-desc`}
+                    value={draft.description}
+                    maxLength={120}
+                    placeholder="适合发卡站 / 会员订阅页"
+                    className="h-8 text-xs"
+                    onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+                  />
+                </Field>
+              </div>
+              <Field orientation="horizontal" className="items-center gap-2">
+                <Checkbox
+                  id={`${idPrefix}-clone-assets`}
+                  checked={draft.cloneAssets}
+                  onCheckedChange={(c) => setDraft({ ...draft, cloneAssets: Boolean(c) })}
+                />
+                <FieldLabel
+                  htmlFor={`${idPrefix}-clone-assets`}
+                  className="cursor-pointer text-xs font-normal text-muted-foreground"
+                >
+                  复制预览中的横幅和背景，不含 Logo 和客服码
+                </FieldLabel>
+              </Field>
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={creating}
+                  onClick={() => setDraft(null)}
+                >
+                  取消
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={creating || !draft.name.trim()}
+                  onClick={save}
+                >
+                  <SaveIcon data-icon="inline-start" aria-hidden="true" />
+                  <ButtonBusyContent pending={creating}>确认保存</ButtonBusyContent>
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {children}
+
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onClose}>
+          关闭
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  );
+}
+
+function ThemeCards({ themes, children }: {
+  themes: readonly CheckoutThemeSnapshot[];
+  children: (theme: CheckoutThemeSnapshot) => ReactNode;
+}) {
+  return <div className="flex flex-col gap-2.5">{themes.map(children)}</div>;
 }
