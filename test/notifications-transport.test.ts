@@ -410,6 +410,28 @@ describe("webhook outbound transport", () => {
     assert.equal(requestCalls, 1);
   });
 
+  it("releases DNS slots cancelled or expired before the resolver starts", async () => {
+    let started = 0;
+    let now = 0;
+    const transport = new NodeWebhookTransport("https://hooks.example.test", {
+      now: () => now,
+      startHostnameResolution: () => {
+        started++;
+        return resolvedResolution([]);
+      },
+    });
+    const controller = new AbortController();
+    const cancelled = transport.post({ ...postInput(), signal: controller.signal });
+    controller.abort();
+    const expired = transport.post({ ...postInput(), timeoutMilliseconds: 100 });
+    now = 101;
+    await assert.rejects(cancelled, { code: "transport_cancelled", beforeSend: true });
+    await assert.rejects(expired, { code: "transport_timeout" });
+    assert.equal(started, 0);
+    await assert.rejects(transport.post(postInput()), { code: "dns_no_addresses" });
+    assert.equal(started, 1);
+  });
+
   it("bounds concurrent DNS work without coalescing independent attempts", async () => {
     let resolverCalls = 0;
     let activeResolvers = 0;
@@ -552,9 +574,11 @@ describe("webhook outbound transport", () => {
     let requestCalls = 0;
     let resolverCalls = 0;
     let cancelCalls = 0;
+    const secondStarted = Promise.withResolvers<void>();
     const transport = new NodeWebhookTransport("https://hooks.example.test", {
       startHostnameResolution: () => {
         resolverCalls += 1;
+        if (resolverCalls === 2) secondStarted.resolve();
         const pending = deferred<readonly ResolverAddress[]>();
         const timer = setTimeout(() => pending.resolve(publicAddresses), 40);
         return resolutionTask(pending.promise, () => {
@@ -579,6 +603,7 @@ describe("webhook outbound transport", () => {
 
     const controller = new AbortController();
     const cancelled = transport.post({ ...postInput(), signal: controller.signal });
+    await secondStarted.promise;
     controller.abort();
     await assert.rejects(
       cancelled,

@@ -536,6 +536,8 @@ class DnsResolutionGate {
     await this.#acquire(deadline, signal, dependencies);
     let resolution: HostnameResolution;
     try {
+      if (signal?.aborted) throw cancelledError();
+      if (deadline - dependencies.now() < 1) throw timeoutError();
       resolution = dependencies.startHostnameResolution(hostname);
     } catch (error) {
       this.#release();
@@ -555,28 +557,20 @@ class DnsResolutionGate {
     signal: AbortSignal | undefined,
     dependencies: TransportDependencies,
   ): Promise<void> {
-    if (signal?.aborted) return Promise.reject(cancelledError());
-    const remaining = Math.floor(deadline - dependencies.now());
-    if (remaining < 1) return Promise.reject(timeoutError());
     if (this.#active < this.#maximum) {
-      this.#active += 1;
+      this.#active++;
       return Promise.resolve();
     }
-    return new Promise<void>((resolve, reject) => {
-      let timer: NodeJS.Timeout | undefined;
-      const finish = (error?: WebhookTransportError) => {
-        if (!this.#waiters.delete(grant)) return;
-        if (timer) dependencies.cancelTimeout(timer);
-        signal?.removeEventListener("abort", onAbort);
-        if (error) reject(error);
-        else resolve();
-      };
-      const grant = () => finish();
-      const onAbort = () => finish(cancelledError());
-      this.#waiters.add(grant);
-      signal?.addEventListener("abort", onAbort, { once: true });
-      timer = dependencies.scheduleTimeout(() => finish(timeoutError()), remaining);
-      timer.unref();
+
+    const slot = Promise.withResolvers<void>();
+    this.#waiters.add(slot.resolve);
+    return runWithDeadline(slot.promise, deadline, signal, dependencies, {
+      onTimeout: timeoutError,
+      onAbort: cancelledError,
+      // An abort between grant and promise delivery must return the reserved slot.
+      cancelOperation: () => {
+        if (!this.#waiters.delete(slot.resolve)) this.#release();
+      },
     });
   }
 
@@ -584,8 +578,12 @@ class DnsResolutionGate {
     if (this.#active < 1) throw new Error("DNS concurrency gate underflow");
     // Transfer this slot directly to the oldest remaining waiter, if any.
     const grant = this.#waiters.values().next().value;
-    if (grant) grant();
-    else this.#active -= 1;
+    if (grant) {
+      this.#waiters.delete(grant);
+      grant();
+    } else {
+      this.#active--;
+    }
   }
 }
 
