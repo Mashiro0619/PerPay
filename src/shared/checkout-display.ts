@@ -97,69 +97,51 @@ function choice<const T extends readonly string[]>(values: T, initial: NoInfer<T
   return { kind: "choice", values, initial, accepts, read } as const;
 }
 
+// The tuple order is part of the studio UI, while validation and labels must
+// use exactly the same values. Keep the exported literal tuple and frozen map.
+function labeledOptions<const Rows extends readonly (readonly [value: string, label: string])[]>(...rows: Rows) {
+  const values = rows.map(([value]) => value) as { readonly [I in keyof Rows]: Rows[I][0] };
+  const labels = Object.fromEntries(rows) as Record<Rows[number][0], string>;
+  if (Object.keys(labels).length !== rows.length) throw new Error("Duplicate checkout option");
+  return [values, Object.freeze(labels)] as const;
+}
+
 const localeOption = choice(CHECKOUT_LOCALES, DEFAULT_CHECKOUT_LOCALE);
 
-export const CHECKOUT_THEME_MODES = ["system", "light", "dark"] as const;
+export const [CHECKOUT_THEME_MODES, CHECKOUT_THEME_MODE_LABELS] = labeledOptions(
+  ["system", "跟随买家系统"],
+  ["light", "默认浅色"],
+  ["dark", "默认深色"],
+);
 export type CheckoutThemeMode = (typeof CHECKOUT_THEME_MODES)[number];
 export const DEFAULT_CHECKOUT_THEME_MODE: CheckoutThemeMode = "system";
 const themeModeOption = choice(CHECKOUT_THEME_MODES, DEFAULT_CHECKOUT_THEME_MODE);
-export const CHECKOUT_THEME_MODE_LABELS: Readonly<Record<CheckoutThemeMode, string>> =
-  Object.freeze({
-    system: "跟随买家系统",
-    light: "默认浅色",
-    dark: "默认深色",
-  });
 export const isCheckoutThemeMode = themeModeOption.accepts;
 
-export const CHECKOUT_BRAND_ACCENTS = [
-  "default",
-  "alipay",
-  "emerald",
-  "indigo",
-  "violet",
-  "rose",
-  "amber",
-] as const;
+export const [CHECKOUT_BRAND_ACCENTS, CHECKOUT_BRAND_ACCENT_LABELS] = labeledOptions(
+  ["default", "默认黑白"],
+  ["alipay", "支付宝蓝"],
+  ["emerald", "翡翠绿"],
+  ["indigo", "靛青"],
+  ["violet", "暮紫"],
+  ["rose", "玫红"],
+  ["amber", "暖琥珀"],
+);
 const brandAccentOption = choice(CHECKOUT_BRAND_ACCENTS, "default");
 export type CheckoutBrandAccent = (typeof CHECKOUT_BRAND_ACCENTS)[number];
 
-export const CHECKOUT_BRAND_ACCENT_LABELS: Readonly<
-  Record<CheckoutBrandAccent, string>
-> = Object.freeze({
-  default: "默认黑白",
-  alipay: "支付宝蓝",
-  emerald: "翡翠绿",
-  indigo: "靛青",
-  violet: "暮紫",
-  rose: "玫红",
-  amber: "暖琥珀",
-});
-
-export const CHECKOUT_DESKTOP_LAYOUTS = [
-  "split",
-  "showcase",
-  "terminal",
-  "cashier",
-  "banner",
-  "card",
-  "compact",
-  "receipt",
-] as const;
+export const [CHECKOUT_DESKTOP_LAYOUTS, CHECKOUT_DESKTOP_LAYOUT_LABELS] = labeledOptions(
+  ["split", "全屏分屏"],
+  ["showcase", "沉浸展台"],
+  ["terminal", "极客终端"],
+  ["cashier", "聚焦扫码台"],
+  ["banner", "品牌横幅"],
+  ["card", "聚焦双栏卡"],
+  ["compact", "居中单栏"],
+  ["receipt", "精品票据"],
+);
 const desktopLayoutOption = choice(CHECKOUT_DESKTOP_LAYOUTS, "split");
 export type CheckoutDesktopLayout = (typeof CHECKOUT_DESKTOP_LAYOUTS)[number];
-
-export const CHECKOUT_DESKTOP_LAYOUT_LABELS: Readonly<
-  Record<CheckoutDesktopLayout, string>
-> = Object.freeze({
-  split: "全屏分屏",
-  showcase: "沉浸展台",
-  terminal: "极客终端",
-  cashier: "聚焦扫码台",
-  banner: "品牌横幅",
-  card: "聚焦双栏卡",
-  compact: "居中单栏",
-  receipt: "精品票据",
-});
 
 export const CHECKOUT_DESKTOP_LAYOUT_DESCRIPTIONS: Readonly<
   Record<CheckoutDesktopLayout, string>
@@ -174,36 +156,25 @@ export const CHECKOUT_DESKTOP_LAYOUT_DESCRIPTIONS: Readonly<
   receipt: "锯齿边缘，虚线分隔",
 });
 
-export const CHECKOUT_SURFACE_STYLES = [
-  "clean",
-  "tinted",
-  "gradient",
-  "mesh",
-  "grid",
-  "dots",
-] as const;
+export const [CHECKOUT_SURFACE_STYLES, CHECKOUT_SURFACE_STYLE_LABELS] = labeledOptions(
+  ["clean", "纯净底色"],
+  ["tinted", "主题柔光"],
+  ["gradient", "品牌渐变"],
+  ["mesh", "极光网格"],
+  ["grid", "细网格纹"],
+  ["dots", "纸感波点"],
+);
 const surfaceStyleOption = choice(CHECKOUT_SURFACE_STYLES, "clean");
 export type CheckoutSurfaceStyle = (typeof CHECKOUT_SURFACE_STYLES)[number];
-export const CHECKOUT_SURFACE_STYLE_LABELS: Readonly<Record<CheckoutSurfaceStyle, string>> =
-  Object.freeze({
-    clean: "纯净底色",
-    tinted: "主题柔光",
-    gradient: "品牌渐变",
-    mesh: "极光网格",
-    grid: "细网格纹",
-    dots: "纸感波点",
-  });
 
-export const CHECKOUT_CARD_STYLES = ["elevated", "bordered", "glass", "flat"] as const;
+export const [CHECKOUT_CARD_STYLES, CHECKOUT_CARD_STYLE_LABELS] = labeledOptions(
+  ["elevated", "柔和阴影"],
+  ["bordered", "清晰描边"],
+  ["glass", "毛玻璃"],
+  ["flat", "扁平极简"],
+);
 const cardStyleOption = choice(CHECKOUT_CARD_STYLES, "elevated");
 export type CheckoutCardStyle = (typeof CHECKOUT_CARD_STYLES)[number];
-export const CHECKOUT_CARD_STYLE_LABELS: Readonly<Record<CheckoutCardStyle, string>> =
-  Object.freeze({
-    elevated: "柔和阴影",
-    bordered: "清晰描边",
-    glass: "毛玻璃",
-    flat: "扁平极简",
-  });
 
 export const CHECKOUT_CORNER_STYLES = ["sharp", "rounded", "soft"] as const;
 const cornerStyleOption = choice(CHECKOUT_CORNER_STYLES, "rounded");
@@ -213,166 +184,125 @@ export const CHECKOUT_FONT_STYLES = ["sans", "serif", "mono"] as const;
 const fontStyleOption = choice(CHECKOUT_FONT_STYLES, "sans");
 export type CheckoutFontStyle = (typeof CHECKOUT_FONT_STYLES)[number];
 
-export const CHECKOUT_BUTTON_STYLES = ["solid", "gradient", "soft", "outline"] as const;
+export const [CHECKOUT_BUTTON_STYLES, CHECKOUT_BUTTON_STYLE_LABELS] = labeledOptions(
+  ["solid", "经典实色"],
+  ["gradient", "品牌渐变"],
+  ["soft", "轻透柔色"],
+  ["outline", "线性描边"],
+);
 const buttonStyleOption = choice(CHECKOUT_BUTTON_STYLES, "solid");
 export type CheckoutButtonStyle = (typeof CHECKOUT_BUTTON_STYLES)[number];
-export const CHECKOUT_BUTTON_STYLE_LABELS: Readonly<Record<CheckoutButtonStyle, string>> =
-  Object.freeze({
-    solid: "经典实色",
-    gradient: "品牌渐变",
-    soft: "轻透柔色",
-    outline: "线性描边",
-  });
 
-export const CHECKOUT_LOGO_SHAPES = ["rounded", "circle", "wide"] as const;
+export const [CHECKOUT_LOGO_SHAPES, CHECKOUT_LOGO_SHAPE_LABELS] = labeledOptions(
+  ["rounded", "圆角方标"],
+  ["circle", "正圆徽章"],
+  ["wide", "横版商标"],
+);
 const logoShapeOption = choice(CHECKOUT_LOGO_SHAPES, "rounded");
 export type CheckoutLogoShape = (typeof CHECKOUT_LOGO_SHAPES)[number];
-export const CHECKOUT_LOGO_SHAPE_LABELS: Readonly<Record<CheckoutLogoShape, string>> =
-  Object.freeze({
-    rounded: "圆角方标",
-    circle: "正圆徽章",
-    wide: "横版商标",
-  });
 
-export const CHECKOUT_QR_DOT_STYLES = ["square", "rounded"] as const;
+export const [CHECKOUT_QR_DOT_STYLES, CHECKOUT_QR_DOT_STYLE_LABELS] = labeledOptions(
+  ["square", "方点"],
+  ["rounded", "圆点"],
+);
 export type CheckoutQrDotStyle = (typeof CHECKOUT_QR_DOT_STYLES)[number];
 export const DEFAULT_CHECKOUT_QR_DOT_STYLE: CheckoutQrDotStyle = "square";
 const qrDotStyleOption = choice(CHECKOUT_QR_DOT_STYLES, DEFAULT_CHECKOUT_QR_DOT_STYLE);
-export const CHECKOUT_QR_DOT_STYLE_LABELS: Readonly<Record<CheckoutQrDotStyle, string>> =
-  Object.freeze({
-    square: "方点",
-    rounded: "圆点",
-  });
 
-export const CHECKOUT_QR_CENTER_BADGES = ["none", "alipay", "logo"] as const;
+export const [CHECKOUT_QR_CENTER_BADGES, CHECKOUT_QR_CENTER_BADGE_LABELS] = labeledOptions(
+  ["none", "无图标"],
+  ["alipay", "支付宝"],
+  ["logo", "商户 Logo"],
+);
 export type CheckoutQrCenterBadge = (typeof CHECKOUT_QR_CENTER_BADGES)[number];
 export const DEFAULT_CHECKOUT_QR_CENTER_BADGE: CheckoutQrCenterBadge = "none";
 const qrCenterBadgeOption = choice(CHECKOUT_QR_CENTER_BADGES, DEFAULT_CHECKOUT_QR_CENTER_BADGE);
-export const CHECKOUT_QR_CENTER_BADGE_LABELS: Readonly<Record<CheckoutQrCenterBadge, string>> =
-  Object.freeze({
-    none: "无图标",
-    alipay: "支付宝",
-    logo: "商户 Logo",
-  });
 
-export const CHECKOUT_QR_FRAME_STYLES = ["minimal", "accent", "standee"] as const;
+export const [CHECKOUT_QR_FRAME_STYLES, CHECKOUT_QR_FRAME_STYLE_LABELS] = labeledOptions(
+  ["minimal", "白框"],
+  ["accent", "描边"],
+  ["standee", "立牌"],
+);
 const qrFrameStyleOption = choice(CHECKOUT_QR_FRAME_STYLES, "minimal");
 export type CheckoutQrFrameStyle = (typeof CHECKOUT_QR_FRAME_STYLES)[number];
-export const CHECKOUT_QR_FRAME_STYLE_LABELS: Readonly<Record<CheckoutQrFrameStyle, string>> =
-  Object.freeze({
-    minimal: "白框",
-    accent: "描边",
-    standee: "立牌",
-  });
 
-export const CHECKOUT_BANNER_HEIGHTS = ["sm", "md", "lg"] as const;
+export const [CHECKOUT_BANNER_HEIGHTS, CHECKOUT_BANNER_HEIGHT_LABELS] = labeledOptions(
+  ["sm", "紧凑 (112px)"],
+  ["md", "标准 (156px)"],
+  ["lg", "大气 (212px)"],
+);
 const bannerHeightOption = choice(CHECKOUT_BANNER_HEIGHTS, "md");
 export type CheckoutBannerHeight = (typeof CHECKOUT_BANNER_HEIGHTS)[number];
-export const CHECKOUT_BANNER_HEIGHT_LABELS: Readonly<Record<CheckoutBannerHeight, string>> =
-  Object.freeze({
-    sm: "紧凑 (112px)",
-    md: "标准 (156px)",
-    lg: "大气 (212px)",
-  });
 
-export const CHECKOUT_BANNER_ALIGNS = ["left", "center"] as const;
+export const [CHECKOUT_BANNER_ALIGNS, CHECKOUT_BANNER_ALIGN_LABELS] = labeledOptions(
+  ["left", "左对齐"],
+  ["center", "居中展示"],
+);
 const bannerAlignOption = choice(CHECKOUT_BANNER_ALIGNS, "left");
 export type CheckoutBannerAlign = (typeof CHECKOUT_BANNER_ALIGNS)[number];
-export const CHECKOUT_BANNER_ALIGN_LABELS: Readonly<Record<CheckoutBannerAlign, string>> =
-  Object.freeze({
-    left: "左对齐",
-    center: "居中展示",
-  });
 
-export const CHECKOUT_QR_SIZES = ["sm", "md", "lg"] as const;
+export const [CHECKOUT_QR_SIZES, CHECKOUT_QR_SIZE_LABELS] = labeledOptions(
+  ["sm", "小码"],
+  ["md", "中码"],
+  ["lg", "大码"],
+);
 const qrSizeOption = choice(CHECKOUT_QR_SIZES, "md");
 export type CheckoutQrSize = (typeof CHECKOUT_QR_SIZES)[number];
-export const CHECKOUT_QR_SIZE_LABELS: Readonly<Record<CheckoutQrSize, string>> =
-  Object.freeze({
-    sm: "小码",
-    md: "中码",
-    lg: "大码",
-  });
 
-export const CHECKOUT_DENSITIES = ["compact", "comfortable", "spacious"] as const;
+export const [CHECKOUT_DENSITIES, CHECKOUT_DENSITY_LABELS] = labeledOptions(
+  ["compact", "紧凑"],
+  ["comfortable", "舒适"],
+  ["spacious", "宽松"],
+);
 const densityOption = choice(CHECKOUT_DENSITIES, "comfortable");
 export type CheckoutDensity = (typeof CHECKOUT_DENSITIES)[number];
-export const CHECKOUT_DENSITY_LABELS: Readonly<Record<CheckoutDensity, string>> =
-  Object.freeze({
-    compact: "紧凑",
-    comfortable: "舒适",
-    spacious: "宽松",
-  });
 
-export const CHECKOUT_CARD_WIDTHS = ["narrow", "standard", "wide"] as const;
+export const [CHECKOUT_CARD_WIDTHS, CHECKOUT_CARD_WIDTH_LABELS] = labeledOptions(
+  ["narrow", "收窄"],
+  ["standard", "标准"],
+  ["wide", "宽屏"],
+);
 const cardWidthOption = choice(CHECKOUT_CARD_WIDTHS, "standard");
 export type CheckoutCardWidth = (typeof CHECKOUT_CARD_WIDTHS)[number];
-export const CHECKOUT_CARD_WIDTH_LABELS: Readonly<Record<CheckoutCardWidth, string>> =
-  Object.freeze({
-    narrow: "收窄",
-    standard: "标准",
-    wide: "宽屏",
-  });
 
-export const CHECKOUT_AMOUNT_EMPHASES = ["standard", "hero"] as const;
+export const [CHECKOUT_AMOUNT_EMPHASES, CHECKOUT_AMOUNT_EMPHASIS_LABELS] = labeledOptions(
+  ["standard", "常规克制"],
+  ["hero", "视觉焦点"],
+);
 const amountEmphasisOption = choice(CHECKOUT_AMOUNT_EMPHASES, "standard");
 export type CheckoutAmountEmphasis = (typeof CHECKOUT_AMOUNT_EMPHASES)[number];
-export const CHECKOUT_AMOUNT_EMPHASIS_LABELS: Readonly<Record<CheckoutAmountEmphasis, string>> =
-  Object.freeze({
-    standard: "常规克制",
-    hero: "视觉焦点",
-  });
 
-export const CHECKOUT_NOTICE_TONES = ["info", "warning", "danger", "success"] as const;
+export const [CHECKOUT_NOTICE_TONES, CHECKOUT_NOTICE_TONE_LABELS] = labeledOptions(
+  ["info", "普通提示"],
+  ["warning", "重要提醒"],
+  ["danger", "防骗警告"],
+  ["success", "优惠"],
+);
 const noticeToneOption = choice(CHECKOUT_NOTICE_TONES, "info");
 export type CheckoutNoticeTone = (typeof CHECKOUT_NOTICE_TONES)[number];
-export const CHECKOUT_NOTICE_TONE_LABELS: Readonly<Record<CheckoutNoticeTone, string>> =
-  Object.freeze({
-    info: "普通提示",
-    warning: "重要提醒",
-    danger: "防骗警告",
-    success: "优惠",
-  });
 
-export const CHECKOUT_SUMMARY_BLOCKS = [
-  "notice",
-  "order_meta",
-  "breakdown",
-  "highlights",
-  "trust_badges",
-  "faq",
-] as const;
+export const [CHECKOUT_SUMMARY_BLOCKS, CHECKOUT_SUMMARY_BLOCK_LABELS] = labeledOptions(
+  ["notice", "顶部公告条"],
+  ["order_meta", "商品与订单号"],
+  ["breakdown", "金额构成明细"],
+  ["highlights", "权益/购买须知"],
+  ["trust_badges", "信任保障标签"],
+  ["faq", "折叠常见问题"],
+);
 export type CheckoutSummaryBlock = (typeof CHECKOUT_SUMMARY_BLOCKS)[number];
 export const DEFAULT_CHECKOUT_SUMMARY_BLOCKS: readonly CheckoutSummaryBlock[] =
   Object.freeze([...CHECKOUT_SUMMARY_BLOCKS]);
-export const CHECKOUT_SUMMARY_BLOCK_LABELS: Readonly<Record<CheckoutSummaryBlock, string>> =
-  Object.freeze({
-    notice: "顶部公告条",
-    order_meta: "商品与订单号",
-    breakdown: "金额构成明细",
-    highlights: "权益/购买须知",
-    trust_badges: "信任保障标签",
-    faq: "折叠常见问题",
-  });
 
-export const CHECKOUT_PAYMENT_BLOCKS = [
-  "header",
-  "amount",
-  "qr",
-  "instructions",
-  "actions",
-] as const;
+export const [CHECKOUT_PAYMENT_BLOCKS, CHECKOUT_PAYMENT_BLOCK_LABELS] = labeledOptions(
+  ["header", "状态与倒计时"],
+  ["amount", "应付金额区"],
+  ["qr", "付款二维码区"],
+  ["instructions", "扫码指引说明"],
+  ["actions", "底部操作按钮"],
+);
 export type CheckoutPaymentBlock = (typeof CHECKOUT_PAYMENT_BLOCKS)[number];
 export const DEFAULT_CHECKOUT_PAYMENT_BLOCKS: readonly CheckoutPaymentBlock[] =
   Object.freeze([...CHECKOUT_PAYMENT_BLOCKS]);
-export const CHECKOUT_PAYMENT_BLOCK_LABELS: Readonly<Record<CheckoutPaymentBlock, string>> =
-  Object.freeze({
-    header: "状态与倒计时",
-    amount: "应付金额区",
-    qr: "付款二维码区",
-    instructions: "扫码指引说明",
-    actions: "底部操作按钮",
-  });
 
 export function normalizeCheckoutBlockOrder<T extends string>(
   value: unknown,
