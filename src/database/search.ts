@@ -1,10 +1,31 @@
+import { on } from "node:events";
 import type { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import type { OrderCsvOptions } from "../http/order-csv.ts";
 
 export class SearchBusyError extends Error {}
 
-const queues = new WeakMap<DatabaseSync, { tail: Promise<void>; size: number }>();
+interface SearchQueue {
+  tail: Promise<void>;
+  size: number;
+  reader?: ReturnType<typeof startReader>;
+}
+
+const queues = new WeakMap<DatabaseSync, SearchQueue>();
+
+function startReader() {
+  const source = import.meta.url.endsWith(".ts");
+  const worker = new Worker(new URL(source ? "./search-worker.ts" : "./search-worker.js", import.meta.url), {
+    execArgv: source ? ["--experimental-strip-types"] : [],
+  });
+  return { worker, replies: on(worker, "message", { close: ["exit"] }) };
+}
+
+function stopReader(queue: SearchQueue) {
+  const reader = queue.reader;
+  delete queue.reader;
+  return reader?.worker.terminate();
+}
 
 interface SearchPrefix {
   sql: string;
@@ -40,37 +61,36 @@ async function readInWorker<Result>(
   signal: AbortSignal,
   options: { csv?: OrderCsvOptions; prefix?: SearchPrefix | undefined },
 ): Promise<Result> {
-  const queue = queues.get(connection) ?? { tail: Promise.resolve(), size: 0 };
+  const queue: SearchQueue = queues.get(connection) ?? { tail: Promise.resolve(), size: 0 };
   if (queue.size >= 8) throw new SearchBusyError();
   queues.set(connection, queue);
   queue.size++;
-  const result = queue.tail.then(() => {
+  const result = queue.tail.then(async () => {
     signal.throwIfAborted();
     const path = connection.location();
     if (!path) throw new Error("search requires a file-backed database");
-    return new Promise<Result>((resolve, reject) => {
-      const source = import.meta.url.endsWith(".ts");
-      const worker = new Worker(new URL(source ? "./search-worker.ts" : "./search-worker.js", import.meta.url), {
-        workerData: { path, sql, parameters, ...options },
-        execArgv: source ? ["--experimental-strip-types"] : [],
-      });
-      let output: Result | undefined;
-      let failure: Error | undefined;
-      worker.once("message", (value: Result) => { output = value; });
-      worker.once("error", error => { failure = error; });
-      worker.once("exit", code => {
-        if (failure) reject(failure);
-        else if (code !== 0 || output === undefined) reject(new Error("read worker exited before returning a result"));
-        else resolve(output);
-      });
-    });
+    const reader = queue.reader ??= startReader();
+    try {
+      reader.worker.postMessage({ path, sql, parameters, ...options });
+      const reply = await reader.replies.next();
+      if (reply.done || reply.value[0] === undefined) throw new Error("read worker exited before returning a result");
+      return reply.value[0] as Result;
+    } catch (error) {
+      await stopReader(queue);
+      throw error;
+    }
   });
   queue.tail = result.then(() => {}, () => {});
+
+  let value: Result;
   try {
-    const value = await result;
-    signal.throwIfAborted();
-    return value;
+    value = await result;
   } finally {
-    queue.size--;
+    if (--queue.size === 0) {
+      queues.delete(connection);
+      await stopReader(queue);
+    }
   }
+  signal.throwIfAborted();
+  return value;
 }

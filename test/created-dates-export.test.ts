@@ -12,7 +12,7 @@ import {
 } from "../src/shared/created-dates.ts";
 import { csvCell, exportOrders } from "../src/http/order-export.ts";
 import type { AppDatabase } from "../src/database/database.ts";
-import { SearchBusyError } from "../src/database/search.ts";
+import { SearchBusyError, searchRows } from "../src/database/search.ts";
 import {
   withHttpFixture,
   login,
@@ -255,6 +255,26 @@ describe("creation dates and order CSV", () => {
         ...pending.map(task => assert.rejects(task, { name: "AbortError" })),
       ]);
       assert.match(await exportOrders(f.database, input, f.baseTime), /商户订单号/);
+    });
+  });
+
+  it("isolates queued read connections and recovers after a failed statement", async () => {
+    await withHttpFixture(async f => {
+      const signal = new AbortController().signal;
+      const pending = f.database.read(db => {
+        const read = (sql: string) => searchRows(db, sql, [], signal);
+        const date = beijingDate(f.baseTime);
+        return [
+          read("PRAGMA cache_size"),
+          read("PRAGMA cache_size = 98765"),
+          read("PRAGMA cache_size"),
+          assert.rejects(read("SELECT * FROM missing_table"), /no such table/),
+          exportOrders(f.database, { created_from: date, created_to: date }, f.baseTime),
+        ] as const;
+      });
+      const [before, , after, , csv] = await Promise.all(pending);
+      assert.deepEqual(after, before);
+      assert.match(csv, /商户订单号/);
     });
   });
 
