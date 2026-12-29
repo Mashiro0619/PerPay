@@ -84,14 +84,47 @@ type AccountForm = ReturnType<typeof accountForm>;
 const ACCOUNT_FIELD_KEYS = ["name", "app_id", "code_payload", "platform_public_key", "private_key"] as const;
 type AccountFieldErrorKey = (typeof ACCOUNT_FIELD_KEYS)[number];
 type AccountFieldErrors = Partial<Record<AccountFieldErrorKey, string>>;
-type KeyAction = "generate" | "rotate" | "discard" | "activate";
+type KeyAction =
+  | { kind: "generate"; revision: number }
+  | { kind: "discard"; revision: number; changeId: string }
+  | { kind: "rotateKey"; revision: number; fingerprint: string }
+  | { kind: "activateKey"; revision: number; changeId: string; publicKey: string };
 
 type AccountModal =
   | { kind: "publicKey" }
   | { kind: "qrZoom" }
-  | { kind: "rotateKey"; revision: number; fingerprint: string }
-  | { kind: "activateKey"; revision: number; changeId: string; publicKey: string }
+  | Extract<KeyAction, { kind: "rotateKey" | "activateKey" }>
   | { kind: "delete"; revision: number };
+
+const keyMessages = {
+  generate: { success: "已生成新的应用密钥对", error: "生成密钥失败" },
+  rotateKey: { success: "已更换应用密钥对", error: "更换密钥失败" },
+  discard: { success: "已放弃待启用密钥变更", error: "放弃失败" },
+  activateKey: { success: "新应用密钥验证通过并已启用", error: "验证启用失败" },
+};
+
+function changeApplicationKey(accountId: string, action: KeyAction) {
+  const path = { accountId };
+  const { revision } = action;
+  switch (action.kind) {
+    case "generate":
+      return result(api.generateAlipayAccountApplicationKey({ path, body: { revision } }));
+    case "discard":
+      return result(api.discardAlipayAccountApplicationKey({ path, body: { revision, change_id: action.changeId } }));
+    case "activateKey":
+      return result(api.activateAlipayAccountApplicationKey({
+        path,
+        body: { revision, change_id: action.changeId, platform_public_key: action.publicKey.trim() },
+      }));
+    case "rotateKey": {
+      const changeId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      return result(api.regenerateAlipayAccountApplicationKey({
+        path,
+        body: { revision, change_id: changeId, base_fingerprint: action.fingerprint },
+      }));
+    }
+  }
+}
 
 function historyIndex(): number {
   if (typeof window === "undefined") return 0;
@@ -164,47 +197,19 @@ export function AccountDetailPage() {
     );
   }
 
-  return <AccountEditor key={account.id} account={account} query={query} />;
+  return <AccountPanel key={account.id} account={account} query={query} />;
 }
 
-function AccountEditor({ account, query }: {
+function AccountPanel({ account, query }: {
   account: AlipayAccount;
   query: UseQueryResult<AlipayAccountEnvelope>;
 }) {
-  const navigate = useNavigate();
   const { demoReadOnly } = useAuth();
   const { status } = useWorkspace();
   const surface = useRef<HTMLDivElement>(null);
-  const qrFileRef = useRef<HTMLInputElement>(null);
-  const editor = useRevisionDraft(account, accountForm, (draft, base) =>
-    draft.name !== base.name ||
-    draft.enabled !== base.enabled ||
-    draft.app_id.trim() !== base.app_id ||
-    draft.code_payload.trim() !== base.code_payload ||
-    draft.platform_public_key.trim() !== base.platform_public_key ||
-    (!account.application_public_key && !!draft.private_key.trim()),
-  );
-  const { draft: form, revision } = editor.state!;
-  if (account.application_public_key && form.private_key) editor.patch({ private_key: "" });
-  const [fieldErrors, setFieldErrors] = useState<AccountFieldErrors>({});
-  const [editingPlatformKey, setEditingPlatformKey] = useState(false);
-  const [decodingQr, setDecodingQr] = useState(false);
-
-  const { saving, save } = useDraftSave();
   const [checking, setChecking] = useState(false);
   const [scanning, setScanning] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [keyAction, setKeyAction] = useState<KeyAction | null>(null);
-  const keyBusy = keyAction !== null;
-  const [modal, setModal] = useState<AccountModal | null>(null);
-  const activation = modal?.kind === "activateKey" ? modal : null;
-
-  const closeModal = (kind: AccountModal["kind"]) =>
-    setModal((prev) => (prev?.kind === kind ? null : prev));
-
-  const qrDecodeAbortRef = useRef<AbortController | null>(null);
-  const { allowNextNavigation } = useDraftNavigation();
-  useLayoutEffect(() => () => qrDecodeAbortRef.current?.abort(), []);
+  const isLegacySandbox = account.environment === "SANDBOX";
 
   function toastActionError(title: string, err: unknown) {
     if (surface.current) {
@@ -212,258 +217,37 @@ function AccountEditor({ account, query }: {
     }
   }
 
-  function resetForm() {
-    qrDecodeAbortRef.current?.abort();
-    editor.reset();
-    setFieldErrors({});
-    setEditingPlatformKey(false);
+  async function runCheck(setBusy: (next: boolean) => void, title: string, check: () => Promise<void>) {
+    setBusy(true);
+    try {
+      await check();
+    } catch (error) {
+      toastActionError(title, error);
+    } finally {
+      setBusy(false);
+    }
   }
 
-  function publishAccount(updated: AlipayAccount) {
-    if (updated.id !== account.id) throw new Error("未收到对应收款账号的保存结果。");
-    const saved = confirmRevision(["alipay-account", account.id], { data: updated });
-    void invalidateAccountQueries();
-    return surface.current && saved?.data;
-  }
-
-  const trimmedCodePayload = form.code_payload.trim();
-  const qrValidationError = trimmedCodePayload ? collectionCodeError(trimmedCodePayload) : null;
-  const appIdFormatError = validateAlipayAppId(form.app_id);
-  const effectiveAppIdError = appIdFormatError ?? fieldErrors.app_id ?? null;
-  const effectiveQrError = qrValidationError ?? fieldErrors.code_payload ?? null;
-
-  function updateField<K extends keyof AccountForm>(key: K, value: AccountForm[K]) {
-    if (key === "code_payload") qrDecodeAbortRef.current?.abort();
-    editor.patch({ [key]: value });
-    if (Object.hasOwn(fieldErrors, key)) setFieldErrors((prev) => ({ ...prev, [key]: undefined }));
-  }
-
-  const handleSave = async () => {
-    const trimmedName = form.name.trim();
-    const nextErrors: AccountFieldErrors = {};
-    if (!trimmedName) nextErrors.name = "请输入账号备注名称。";
-    if (appIdFormatError) nextErrors.app_id = appIdFormatError;
-    if (qrValidationError) nextErrors.code_payload = qrValidationError;
-    if (Object.keys(nextErrors).length > 0) {
-      setFieldErrors(nextErrors);
-      if (nextErrors.name) {
-        toast.add({ title: "请输入账号备注名称", type: "warning" });
-      } else if (nextErrors.app_id) {
-        toast.add({ title: "开放平台 AppID 格式无效", description: nextErrors.app_id, type: "warning" });
-      } else if (nextErrors.code_payload) {
-        toast.add({ title: "收款码链接格式无效", description: nextErrors.code_payload, type: "error" });
-      }
+  const handleCheck = () => runCheck(setChecking, "检测失败", async () => {
+    const res = await result(api.checkAlipayAccount({ path: { accountId: account.id }, body: {} }));
+    if (!surface.current) {
+      void invalidateAccountQueries();
       return;
     }
-    setFieldErrors({});
-    return save(async () => {
-      const res = await result(
-        api.updateAlipayAccount({
-          path: { accountId: account.id },
-          body: {
-            revision,
-            name: trimmedName,
-            enabled: form.enabled,
-            environment: "PRODUCTION",
-            app_id: form.app_id.trim() || null,
-            code_payload: trimmedCodePayload || null,
-            platform_public_key: form.platform_public_key.trim() || null,
-            ...(!account.application_public_key && form.private_key.trim()
-              ? { private_key: form.private_key.trim() }
-              : {}),
-          },
-        }),
-      );
-      const saved = publishAccount(res.data);
-      if (!saved) return;
-      editor.sync(saved, (current, next) => current === form ? next : current);
-      setEditingPlatformKey(false);
-      toast.add({ title: "收款账号配置已保存", type: "success" });
-    }, err => {
-      if (err instanceof ApiError) {
-        const mapped: AccountFieldErrors = {};
-        for (const key of ACCOUNT_FIELD_KEYS) {
-          const msg = err.fields[key];
-          if (msg) mapped[key] = msg;
-        }
-        if (mapped.platform_public_key) setEditingPlatformKey(true);
-        if (err.code === "alipay_account_app_conflict" && !mapped.app_id) {
-          mapped.app_id = err.message;
-        }
-        if (Object.keys(mapped).length > 0) setFieldErrors(mapped);
-      }
-      toastActionError("保存失败", err);
-    });
-  };
-
-  const handleDecodeQrFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    qrDecodeAbortRef.current?.abort();
-    const controller = new AbortController();
-    qrDecodeAbortRef.current = controller;
-    setDecodingQr(true);
-    try {
-      const decoded = await decodeQrImage(file, controller.signal);
-      if (controller.signal.aborted) return;
-      updateField("code_payload", decoded);
-      toast.add({ title: "已识别收款码，请保存更改", type: "success" });
-    } catch (err) {
-      if (controller.signal.aborted) return;
-      toastActionError("二维码识别失败", err);
-    } finally {
-      if (qrDecodeAbortRef.current === controller) {
-        qrDecodeAbortRef.current = null;
-        setDecodingQr(false);
-      }
-    }
-  };
-
-  const handleCheck = async () => {
-    setChecking(true);
-    try {
-      const res = await result(api.checkAlipayAccount({ path: { accountId: account.id }, body: {} }));
-      if (!surface.current) {
-        void invalidateAccountQueries();
-        return;
-      }
-      toast.add({
-        title: res.data.ok ? "连接验证通过" : "连接验证失败",
-        description: res.data.message,
-        type: res.data.ok ? "success" : "warning",
-      });
-      await Promise.all([query.refetch(), invalidateAccountQueries()]);
-    } catch (err) {
-      toastActionError("检测失败", err);
-    } finally {
-      setChecking(false);
-    }
-  };
-
-  const handleScan = async () => {
-    setScanning(true);
-    try {
-      await result(api.requestLedgerScan({ body: { alipay_account_id: account.id } }));
-      if (surface.current) toast.add({ title: "已提交即时查账", type: "success" });
-      await refreshOperationalData();
-    } catch (err) {
-      toastActionError("查账失败", err);
-    } finally {
-      setScanning(false);
-    }
-  };
-
-  const runKeyAction = async (
-    action: KeyAction,
-    previousRevision: number,
-    errorTitle: string,
-    request: () => Promise<AlipayAccountEnvelope>,
-  ): Promise<AlipayAccount | null> => {
-    setKeyAction(action);
-    try {
-      const res = await request();
-      const saved = publishAccount(res.data);
-      if (!saved) return null;
-      // A key action owns only its key fields. Keep unrelated edits at their original revision.
-      if (action === "activate" && previousRevision === revision) {
-        editor.sync(res.data, (current, next) => ({
-          ...current, platform_public_key: next.platform_public_key, private_key: "",
-        }));
-        setFieldErrors((prev) => ({ ...prev, platform_public_key: undefined, private_key: undefined }));
-        setEditingPlatformKey(false);
-      } else {
-        editor.advanceRevision(previousRevision, res.data.revision);
-      }
-      return saved;
-    } catch (err) {
-      toastActionError(errorTitle, err);
-      return null;
-    } finally {
-      setKeyAction(null);
-    }
-  };
-
-  const handleGenerateKey = async () => {
-    const updated = await runKeyAction("generate", revision, "生成密钥失败", () =>
-      result(api.generateAlipayAccountApplicationKey({ path: { accountId: account.id }, body: { revision } })),
-    );
-    if (!updated) return;
-    toast.add({ title: "已生成新的应用密钥对", type: "success" });
-  };
-
-  const handleStartRotateKey = async () => {
-    if (modal?.kind !== "rotateKey") return;
-    const { fingerprint, revision: rev } = modal;
-    const changeId =
-      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-        ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    const updated = await runKeyAction("rotate", rev, "更换密钥失败", () =>
-      result(api.regenerateAlipayAccountApplicationKey({
-        path: { accountId: account.id },
-        body: { revision: rev, change_id: changeId, base_fingerprint: fingerprint },
-      })),
-    );
-    if (!updated) return;
-    closeModal("rotateKey");
     toast.add({
-      title: updated.pending_application_key ? "已生成待启用新密钥" : "已更换应用密钥对",
-      description: updated.pending_application_key
-        ? "请先将新应用公钥上传至支付宝开放平台，再点击「验证并启用」。"
-        : undefined,
-      type: "success",
+      title: res.data.ok ? "连接验证通过" : "连接验证失败",
+      description: res.data.message,
+      type: res.data.ok ? "success" : "warning",
     });
-  };
+    await Promise.all([query.refetch(), invalidateAccountQueries()]);
+  });
 
-  const handleDiscardPending = async () => {
-    if (!account.pending_application_key) return;
-    const changeId = account.pending_application_key.change_id;
-    const updated = await runKeyAction("discard", revision, "放弃失败", () =>
-      result(api.discardAlipayAccountApplicationKey({
-        path: { accountId: account.id },
-        body: { revision, change_id: changeId },
-      })),
-    );
-    if (updated) toast.add({ title: "已放弃待启用密钥变更", type: "success" });
-  };
+  const handleScan = () => runCheck(setScanning, "查账失败", async () => {
+    await result(api.requestLedgerScan({ body: { alipay_account_id: account.id } }));
+    if (surface.current) toast.add({ title: "已提交即时查账", type: "success" });
+    await refreshOperationalData();
+  });
 
-  const handleActivatePending = async () => {
-    if (!activation?.publicKey.trim()) return;
-    const { changeId, revision: rev, publicKey } = activation;
-    const updated = await runKeyAction("activate", rev, "验证启用失败", () =>
-      result(api.activateAlipayAccountApplicationKey({
-        path: { accountId: account.id },
-        body: { revision: rev, change_id: changeId, platform_public_key: publicKey.trim() },
-      })),
-    );
-    if (!updated) return;
-    closeModal("activateKey");
-    toast.add({ title: "新应用密钥验证通过并已启用", type: "success" });
-  };
-
-  const handleDelete = async () => {
-    if (modal?.kind !== "delete") return;
-    setDeleting(true);
-    try {
-      await result(api.deleteAlipayAccount({ path: { accountId: account.id }, body: { revision: modal.revision } }));
-      if (surface.current) {
-        toast.add({ title: `已删除账号「${account.name}」`, type: "success" });
-        allowNextNavigation();
-        void navigate("/accounts", { replace: true });
-      }
-      queryClient.removeQueries({ queryKey: ["alipay-account", account.id] });
-      void invalidateAccountQueries();
-    } catch (err) {
-      toastActionError("删除失败", err);
-      setDeleting(false);
-    }
-  };
-
-  const pendingKey = account.pending_application_key;
-  const isLegacySandbox = account.environment === "SANDBOX";
-  const inputDisabled = demoReadOnly || saving || isLegacySandbox;
-  const mutationBusy = saving || keyBusy || deleting;
   const readiness = accountReadinessItems(account);
   const missingReadiness = readiness.filter((r) => !r.done);
   const globalManualScan = status?.ledger.manual_scan;
@@ -487,9 +271,6 @@ function AccountEditor({ account, query }: {
       ? "本地演示环境未连接支付宝，无法检测连接"
       : null;
   const scanReason = !account.enabled ? "账号已停用，启用后可手动查账" : globalScanBlocked;
-  const platformKeyUnchanged = Boolean(
-    account.platform_public_key && form.platform_public_key.trim() === account.platform_public_key,
-  );
   const subtitleItems: Array<{ key: string; text: string; title?: string }> = [];
   if (account.health?.last_success_at) {
     subtitleItems.push({
@@ -609,482 +390,697 @@ function AccountEditor({ account, query }: {
           </div>
         )}
 
-        <div className="flex flex-col border-t border-border/75 pt-4">
-          <SettingsSectionRow
-            title="账号信息"
-          >
-            <FieldGroup>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <Field data-invalid={Boolean(fieldErrors.name) || undefined}>
-                  <FieldLabel htmlFor="ac-name">备注名称</FieldLabel>
-                  <Input
-                    id="ac-name"
-                    maxLength={80}
-                    value={form.name}
-                    disabled={inputDisabled}
-                    aria-invalid={Boolean(fieldErrors.name) || undefined}
-                    onChange={(e) => updateField("name", e.target.value)}
-                  />
-                  {fieldErrors.name && <FieldError>{fieldErrors.name}</FieldError>}
-                </Field>
-                <AccountAppIdField
-                  id="ac-appid"
-                  label="开放平台 AppID"
-                  value={form.app_id}
-                  disabled={inputDisabled}
-                  error={effectiveAppIdError}
-                  onChange={(next) => updateField("app_id", next)}
-                />
-              </div>
-              <Field
-                orientation="horizontal"
-                className="items-center justify-between rounded-lg border bg-card px-4 py-3"
-              >
-                <div className="flex flex-col gap-0.5">
-                  <FieldLabel htmlFor="ac-enabled" className="text-[13.5px] font-medium">
-                    启用该账号
-                  </FieldLabel>
-                  <span className="text-xs text-muted-foreground">
-                    停用后暂停自动查账，不再分配新订单。
-                  </span>
-                </div>
-                <Switch
-                  id="ac-enabled"
-                  checked={form.enabled}
-                  disabled={inputDisabled}
-                  onCheckedChange={(c) => updateField("enabled", Boolean(c))}
-                />
-              </Field>
-            </FieldGroup>
-          </SettingsSectionRow>
+        <AccountSettings
+          account={account}
+          surface={surface}
+          demoReadOnly={demoReadOnly}
+          isLegacySandbox={isLegacySandbox}
+          toastActionError={toastActionError}
+        />
+      </div>
+    </PageShell>
+  );
+}
 
-          <SettingsSectionRow
-            title="个人收款码"
-            description="上传收款码图片，或粘贴 qr.alipay.com 链接。"
-          >
-            <Field data-invalid={Boolean(effectiveQrError) || undefined}>
-              <FieldLabel htmlFor="ac-qr">收款码链接</FieldLabel>
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
-                <div className="flex min-w-0 flex-1 flex-col gap-2">
+function AccountSettings({ account, surface, demoReadOnly, isLegacySandbox, toastActionError }: {
+  account: AlipayAccount;
+  surface: React.RefObject<HTMLDivElement | null>;
+  demoReadOnly: boolean;
+  isLegacySandbox: boolean;
+  toastActionError: (title: string, error: unknown) => void;
+}) {
+  const navigate = useNavigate();
+  const qrFileRef = useRef<HTMLInputElement>(null);
+  const editor = useRevisionDraft(account, accountForm, (draft, base) =>
+    draft.name !== base.name ||
+    draft.enabled !== base.enabled ||
+    draft.app_id.trim() !== base.app_id ||
+    draft.code_payload.trim() !== base.code_payload ||
+    draft.platform_public_key.trim() !== base.platform_public_key ||
+    (!account.application_public_key && !!draft.private_key.trim()),
+  );
+  const { draft: form, revision } = editor.state!;
+  if (account.application_public_key && form.private_key) editor.patch({ private_key: "" });
+  const [fieldErrors, setFieldErrors] = useState<AccountFieldErrors>({});
+  const [editingPlatformKey, setEditingPlatformKey] = useState(false);
+  const [decodingQr, setDecodingQr] = useState(false);
+
+  const { saving, save } = useDraftSave();
+  const [deleting, setDeleting] = useState(false);
+  const [keyAction, setKeyAction] = useState<KeyAction["kind"] | null>(null);
+  const keyBusy = keyAction !== null;
+  const [modal, setModal] = useState<AccountModal | null>(null);
+  const activation = modal?.kind === "activateKey" ? modal : null;
+
+  const closeModal = (kind: AccountModal["kind"]) =>
+    setModal((prev) => (prev?.kind === kind ? null : prev));
+
+  const qrDecodeAbortRef = useRef<AbortController | null>(null);
+  const { allowNextNavigation } = useDraftNavigation();
+  useLayoutEffect(() => () => qrDecodeAbortRef.current?.abort(), []);
+
+  function resetForm() {
+    qrDecodeAbortRef.current?.abort();
+    editor.reset();
+    setFieldErrors({});
+    setEditingPlatformKey(false);
+  }
+
+  function publishAccount(updated: AlipayAccount) {
+    if (updated.id !== account.id) throw new Error("未收到对应收款账号的保存结果。");
+    const saved = confirmRevision(["alipay-account", account.id], { data: updated });
+    void invalidateAccountQueries();
+    return surface.current && saved?.data;
+  }
+
+  const trimmedCodePayload = form.code_payload.trim();
+  const qrValidationError = trimmedCodePayload ? collectionCodeError(trimmedCodePayload) : null;
+  const appIdFormatError = validateAlipayAppId(form.app_id);
+  const effectiveAppIdError = appIdFormatError ?? fieldErrors.app_id ?? null;
+  const effectiveQrError = qrValidationError ?? fieldErrors.code_payload ?? null;
+
+  function updateField<K extends keyof AccountForm>(key: K, value: AccountForm[K]) {
+    if (key === "code_payload") qrDecodeAbortRef.current?.abort();
+    editor.patch({ [key]: value });
+    if (Object.hasOwn(fieldErrors, key)) setFieldErrors((prev) => ({ ...prev, [key]: undefined }));
+  }
+
+  const handleSave = async () => {
+    const trimmedName = form.name.trim();
+    const nextErrors: AccountFieldErrors = {};
+    if (!trimmedName) nextErrors.name = "请输入账号备注名称。";
+    if (appIdFormatError) nextErrors.app_id = appIdFormatError;
+    if (qrValidationError) nextErrors.code_payload = qrValidationError;
+    if (Object.keys(nextErrors).length > 0) {
+      setFieldErrors(nextErrors);
+      if (nextErrors.name) {
+        toast.add({ title: "请输入账号备注名称", type: "warning" });
+      } else if (nextErrors.app_id) {
+        toast.add({ title: "开放平台 AppID 格式无效", description: nextErrors.app_id, type: "warning" });
+      } else if (nextErrors.code_payload) {
+        toast.add({ title: "收款码链接格式无效", description: nextErrors.code_payload, type: "error" });
+      }
+      return;
+    }
+    setFieldErrors({});
+    return save(async () => {
+      const res = await result(
+        api.updateAlipayAccount({
+          path: { accountId: account.id },
+          body: {
+            revision,
+            name: trimmedName,
+            enabled: form.enabled,
+            environment: "PRODUCTION",
+            app_id: form.app_id.trim() || null,
+            code_payload: trimmedCodePayload || null,
+            platform_public_key: form.platform_public_key.trim() || null,
+            ...(!account.application_public_key && form.private_key.trim()
+              ? { private_key: form.private_key.trim() }
+              : {}),
+          },
+        }),
+      );
+      const saved = publishAccount(res.data);
+      if (!saved) return;
+      editor.sync(saved, (current, next) => current === form ? next : current);
+      setEditingPlatformKey(false);
+      toast.add({ title: "收款账号配置已保存", type: "success" });
+    }, err => {
+      if (err instanceof ApiError) {
+        const mapped: AccountFieldErrors = {};
+        for (const key of ACCOUNT_FIELD_KEYS) {
+          const msg = err.fields[key];
+          if (msg) mapped[key] = msg;
+        }
+        if (mapped.platform_public_key) setEditingPlatformKey(true);
+        if (err.code === "alipay_account_app_conflict" && !mapped.app_id) {
+          mapped.app_id = err.message;
+        }
+        if (Object.keys(mapped).length > 0) setFieldErrors(mapped);
+      }
+      toastActionError("保存失败", err);
+    });
+  };
+
+  const handleDecodeQrFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    qrDecodeAbortRef.current?.abort();
+    const controller = new AbortController();
+    qrDecodeAbortRef.current = controller;
+    setDecodingQr(true);
+    try {
+      const decoded = await decodeQrImage(file, controller.signal);
+      if (controller.signal.aborted) return;
+      updateField("code_payload", decoded);
+      toast.add({ title: "已识别收款码，请保存更改", type: "success" });
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      toastActionError("二维码识别失败", err);
+    } finally {
+      if (qrDecodeAbortRef.current === controller) {
+        qrDecodeAbortRef.current = null;
+        setDecodingQr(false);
+      }
+    }
+  };
+
+  async function changeKey(action: KeyAction) {
+    if (action.kind === "activateKey" && !action.publicKey.trim()) return;
+    const { kind } = action;
+    setKeyAction(kind);
+    try {
+      const { data } = await changeApplicationKey(account.id, action);
+      const saved = publishAccount(data);
+      if (!saved) return;
+      // A key change owns only its fields. Keep unrelated edits at their original revision.
+      if (kind === "activateKey" && action.revision === revision) {
+        editor.sync(data, (current, next) => ({
+          ...current, platform_public_key: next.platform_public_key, private_key: "",
+        }));
+        setFieldErrors((prev) => ({ ...prev, platform_public_key: undefined, private_key: undefined }));
+        setEditingPlatformKey(false);
+      } else {
+        editor.advanceRevision(action.revision, data.revision);
+      }
+      if (kind === "rotateKey" || kind === "activateKey") closeModal(kind);
+      const pending = kind === "rotateKey" && saved.pending_application_key;
+      toast.add({
+        title: pending ? "已生成待启用新密钥" : keyMessages[kind].success,
+        description: pending ? "请先将新应用公钥上传至支付宝开放平台，再点击「验证并启用」。" : undefined,
+        type: "success",
+      });
+    } catch (error) {
+      toastActionError(keyMessages[kind].error, error);
+    } finally {
+      setKeyAction(null);
+    }
+  }
+
+  const handleDelete = async () => {
+    if (modal?.kind !== "delete") return;
+    setDeleting(true);
+    try {
+      await result(api.deleteAlipayAccount({ path: { accountId: account.id }, body: { revision: modal.revision } }));
+      if (surface.current) {
+        toast.add({ title: `已删除账号「${account.name}」`, type: "success" });
+        allowNextNavigation();
+        void navigate("/accounts", { replace: true });
+      }
+      queryClient.removeQueries({ queryKey: ["alipay-account", account.id] });
+      void invalidateAccountQueries();
+    } catch (err) {
+      toastActionError("删除失败", err);
+      setDeleting(false);
+    }
+  };
+
+  const pendingKey = account.pending_application_key;
+  const inputDisabled = demoReadOnly || saving || isLegacySandbox;
+  const mutationBusy = saving || keyBusy || deleting;
+  const platformKeyUnchanged = Boolean(
+    account.platform_public_key && form.platform_public_key.trim() === account.platform_public_key,
+  );
+
+  return (
+    <>
+      <div className="flex flex-col border-t border-border/75 pt-4">
+        <SettingsSectionRow
+          title="账号信息"
+        >
+          <FieldGroup>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field data-invalid={Boolean(fieldErrors.name) || undefined}>
+                <FieldLabel htmlFor="ac-name">备注名称</FieldLabel>
+                <Input
+                  id="ac-name"
+                  maxLength={80}
+                  value={form.name}
+                  disabled={inputDisabled}
+                  aria-invalid={Boolean(fieldErrors.name) || undefined}
+                  onChange={(e) => updateField("name", e.target.value)}
+                />
+                {fieldErrors.name && <FieldError>{fieldErrors.name}</FieldError>}
+              </Field>
+              <AccountAppIdField
+                id="ac-appid"
+                label="开放平台 AppID"
+                value={form.app_id}
+                disabled={inputDisabled}
+                error={effectiveAppIdError}
+                onChange={(next) => updateField("app_id", next)}
+              />
+            </div>
+            <Field
+              orientation="horizontal"
+              className="items-center justify-between rounded-lg border bg-card px-4 py-3"
+            >
+              <div className="flex flex-col gap-0.5">
+                <FieldLabel htmlFor="ac-enabled" className="text-[13.5px] font-medium">
+                  启用该账号
+                </FieldLabel>
+                <span className="text-xs text-muted-foreground">
+                  停用后暂停自动查账，不再分配新订单。
+                </span>
+              </div>
+              <Switch
+                id="ac-enabled"
+                checked={form.enabled}
+                disabled={inputDisabled}
+                onCheckedChange={(c) => updateField("enabled", Boolean(c))}
+              />
+            </Field>
+          </FieldGroup>
+        </SettingsSectionRow>
+
+        <SettingsSectionRow
+          title="个人收款码"
+          description="上传收款码图片，或粘贴 qr.alipay.com 链接。"
+        >
+          <Field data-invalid={Boolean(effectiveQrError) || undefined}>
+            <FieldLabel htmlFor="ac-qr">收款码链接</FieldLabel>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+              <div className="flex min-w-0 flex-1 flex-col gap-2">
+                <Input
+                  id="ac-qr"
+                  value={form.code_payload}
+                  disabled={inputDisabled}
+                  aria-invalid={Boolean(effectiveQrError) || undefined}
+                  onChange={(e) => updateField("code_payload", e.target.value)}
+                  placeholder="https://qr.alipay.com/fkx…"
+                  className="font-mono text-xs"
+                />
+                <div className="flex items-center gap-2">
                   <Input
-                    id="ac-qr"
-                    value={form.code_payload}
-                    disabled={inputDisabled}
-                    aria-invalid={Boolean(effectiveQrError) || undefined}
-                    onChange={(e) => updateField("code_payload", e.target.value)}
-                    placeholder="https://qr.alipay.com/fkx…"
-                    className="font-mono text-xs"
+                    ref={qrFileRef}
+                    type="file"
+                    accept={qrImageAccept}
+                    className="hidden"
+                    aria-label="上传收款码图片"
+                    disabled={inputDisabled || decodingQr}
+                    onChange={(e) => void handleDecodeQrFile(e)}
                   />
-                  <div className="flex items-center gap-2">
-                    <Input
-                      ref={qrFileRef}
-                      type="file"
-                      accept={qrImageAccept}
-                      className="hidden"
-                      aria-label="上传收款码图片"
-                      disabled={inputDisabled || decodingQr}
-                      onChange={(e) => void handleDecodeQrFile(e)}
-                    />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={inputDisabled || decodingQr}
+                    onClick={() => qrFileRef.current?.click()}
+                  >
+                    <ButtonBusyContent pending={decodingQr} pendingLabel="识别中…">
+                      <UploadIcon data-icon="inline-start" aria-hidden="true" />
+                      从图片识别
+                    </ButtonBusyContent>
+                  </Button>
+                  {form.code_payload && !demoReadOnly && (
                     <Button
                       type="button"
                       variant="outline"
                       size="xs"
-                      disabled={inputDisabled || decodingQr}
-                      onClick={() => qrFileRef.current?.click()}
+                      className="text-muted-foreground hover:text-foreground"
+                      disabled={inputDisabled}
+                      onClick={() => updateField("code_payload", "")}
                     >
-                      <ButtonBusyContent pending={decodingQr} pendingLabel="识别中…">
-                        <UploadIcon data-icon="inline-start" aria-hidden="true" />
-                        从图片识别
-                      </ButtonBusyContent>
+                      清空
                     </Button>
-                    {form.code_payload && !demoReadOnly && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        className="text-muted-foreground hover:text-foreground"
-                        disabled={inputDisabled}
-                        onClick={() => updateField("code_payload", "")}
-                      >
-                        清空
-                      </Button>
-                    )}
-                  </div>
-                  {effectiveQrError && <FieldError>{effectiveQrError}</FieldError>}
+                  )}
                 </div>
-                {trimmedCodePayload && !effectiveQrError && (
+                {effectiveQrError && <FieldError>{effectiveQrError}</FieldError>}
+              </div>
+              {trimmedCodePayload && !effectiveQrError && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  aria-label="放大预览收款码"
+                  onClick={() => setModal({ kind: "qrZoom" })}
+                  className="h-auto shrink-0 self-start rounded-lg border bg-white p-2 hover:bg-white hover:ring-2 hover:ring-ring/40"
+                >
+                  <QrCode
+                    value={trimmedCodePayload}
+                    className="size-20"
+                    label="收款码预览"
+                    decorative
+                  />
+                </Button>
+              )}
+            </div>
+          </Field>
+        </SettingsSectionRow>
+
+        <SettingsSectionRow
+          title="应用密钥与验签"
+          description={
+            <>
+              私钥加密保存在服务器，无法查看原文。
+              <a
+                href={alipayApplicationUrl(form.app_id || account.app_id)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="ml-1 inline-flex items-center gap-0.5 text-foreground underline underline-offset-4 hover:opacity-80"
+              >
+                支付宝开放平台
+                <ExternalLinkIcon className="size-3" aria-hidden="true" />
+              </a>
+            </>
+          }
+        >
+          <div id="ac-keys" className="flex flex-col gap-4">
+            <div className="flex flex-col gap-3 rounded-lg border bg-card px-4 py-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+              <div className="flex min-w-0 max-w-full flex-col gap-0.5">
+                <div className="flex items-center gap-2 text-sm font-medium">
+                  <KeyRoundIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span>
+                    {account.application_public_key ? "应用公钥已配置" : "尚未生成应用密钥对"}
+                  </span>
+                </div>
+                {account.application_key_fingerprint && (
+                  <span className="inline-flex min-w-0 max-w-full items-center gap-1 text-xs text-muted-foreground">
+                    <span className="shrink-0">指纹</span>
+                    <CopyText
+                      subtle
+                      value={account.application_key_fingerprint}
+                      label="密钥指纹"
+                      truncate
+                      className="min-w-0 max-w-full text-xs"
+                    />
+                  </span>
+                )}
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
+                {account.application_public_key && (
                   <Button
                     type="button"
-                    variant="ghost"
-                    aria-label="放大预览收款码"
-                    onClick={() => setModal({ kind: "qrZoom" })}
-                    className="h-auto shrink-0 self-start rounded-lg border bg-white p-2 hover:bg-white hover:ring-2 hover:ring-ring/40"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setModal({ kind: "publicKey" })}
                   >
-                    <QrCode
-                      value={trimmedCodePayload}
-                      className="size-20"
-                      label="收款码预览"
-                      decorative
-                    />
+                    查看公钥
+                  </Button>
+                )}
+                {!demoReadOnly && !pendingKey && !isLegacySandbox && (
+                  <Button
+                    type="button"
+                    variant={account.application_public_key ? "outline" : "default"}
+                    size="sm"
+                    disabled={mutationBusy}
+                    onClick={() => {
+                      if (account.application_public_key && account.application_key_fingerprint) {
+                        setModal({
+                          kind: "rotateKey",
+                          revision,
+                          fingerprint: account.application_key_fingerprint,
+                        });
+                      } else {
+                        void changeKey({ kind: "generate", revision });
+                      }
+                    }}
+                  >
+                    <ButtonBusyContent pending={keyAction === "generate"}>
+                      {account.application_public_key ? "更换密钥对" : "生成密钥对"}
+                    </ButtonBusyContent>
                   </Button>
                 )}
               </div>
-            </Field>
-          </SettingsSectionRow>
+            </div>
 
-          <SettingsSectionRow
-            title="应用密钥与验签"
-            description={
-              <>
-                私钥加密保存在服务器，无法查看原文。
-                <a
-                  href={alipayApplicationUrl(form.app_id || account.app_id)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="ml-1 inline-flex items-center gap-0.5 text-foreground underline underline-offset-4 hover:opacity-80"
-                >
-                  支付宝开放平台
-                  <ExternalLinkIcon className="size-3" aria-hidden="true" />
-                </a>
-              </>
-            }
-          >
-            <div id="ac-keys" className="flex flex-col gap-4">
-              <div className="flex flex-col gap-3 rounded-lg border bg-card px-4 py-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-                <div className="flex min-w-0 max-w-full flex-col gap-0.5">
-                  <div className="flex items-center gap-2 text-sm font-medium">
-                    <KeyRoundIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <span>
-                      {account.application_public_key ? "应用公钥已配置" : "尚未生成应用密钥对"}
+            {pendingKey && (
+              <div className="flex flex-col gap-3 rounded-lg border border-warning-foreground/30 bg-muted/45 p-4">
+                <div className="flex flex-col gap-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusPill label="待启用新密钥" tone="warning" size="xs" />
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      指纹 <span className="font-mono">{shortId(pendingKey.fingerprint)}</span>
                     </span>
                   </div>
-                  {account.application_key_fingerprint && (
-                    <span className="inline-flex min-w-0 max-w-full items-center gap-1 text-xs text-muted-foreground">
-                      <span className="shrink-0">指纹</span>
-                      <CopyText
-                        subtle
-                        value={account.application_key_fingerprint}
-                        label="密钥指纹"
-                        truncate
-                        className="min-w-0 max-w-full text-xs"
-                      />
-                    </span>
-                  )}
+                  <ol className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs text-muted-foreground">
+                    {["复制下方新应用公钥", "上传至支付宝开放平台", "点击「验证并启用」粘贴支付宝公钥"].map(
+                      (step, index) => (
+                        <li key={step}>
+                          <span className="font-mono font-medium text-foreground">{index + 1}.</span> {step}
+                        </li>
+                      ),
+                    )}
+                  </ol>
                 </div>
-                <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
-                  {account.application_public_key && (
+                <CodeBlock title="新应用公钥" value={pendingKey.public_key} maxHeight="max-h-28" />
+                {!demoReadOnly && (
+                  <div className="flex flex-wrap items-center gap-2">
                     <Button
                       type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setModal({ kind: "publicKey" })}
-                    >
-                      查看公钥
-                    </Button>
-                  )}
-                  {!demoReadOnly && !pendingKey && !isLegacySandbox && (
-                    <Button
-                      type="button"
-                      variant={account.application_public_key ? "outline" : "default"}
                       size="sm"
                       disabled={mutationBusy}
                       onClick={() => {
-                        if (account.application_public_key && account.application_key_fingerprint) {
-                          setModal({
-                            kind: "rotateKey",
-                            revision,
-                            fingerprint: account.application_key_fingerprint,
-                          });
-                        } else {
-                          void handleGenerateKey();
-                        }
+                        setModal({
+                          kind: "activateKey",
+                          revision,
+                          changeId: pendingKey.change_id,
+                          publicKey: "",
+                        });
                       }}
                     >
-                      <ButtonBusyContent pending={keyAction === "generate"}>
-                        {account.application_public_key ? "更换密钥对" : "生成密钥对"}
-                      </ButtonBusyContent>
+                      验证并启用
                     </Button>
-                  )}
-                </div>
-              </div>
-
-              {pendingKey && (
-                <div className="flex flex-col gap-3 rounded-lg border border-warning-foreground/30 bg-muted/45 p-4">
-                  <div className="flex flex-col gap-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <StatusPill label="待启用新密钥" tone="warning" size="xs" />
-                      <span className="text-xs text-muted-foreground tabular-nums">
-                        指纹 <span className="font-mono">{shortId(pendingKey.fingerprint)}</span>
-                      </span>
-                    </div>
-                    <ol className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs text-muted-foreground">
-                      {["复制下方新应用公钥", "上传至支付宝开放平台", "点击「验证并启用」粘贴支付宝公钥"].map(
-                        (step, index) => (
-                          <li key={step}>
-                            <span className="font-mono font-medium text-foreground">{index + 1}.</span> {step}
-                          </li>
-                        ),
-                      )}
-                    </ol>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={mutationBusy}
+                      onClick={() => void changeKey({ kind: "discard", revision, changeId: pendingKey.change_id })}
+                    >
+                      放弃变更
+                    </Button>
                   </div>
-                  <CodeBlock title="新应用公钥" value={pendingKey.public_key} maxHeight="max-h-28" />
-                  {!demoReadOnly && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={mutationBusy}
-                        onClick={() => {
-                          setModal({
-                            kind: "activateKey",
-                            revision,
-                            changeId: pendingKey.change_id,
-                            publicKey: "",
-                          });
-                        }}
-                      >
-                        验证并启用
-                      </Button>
+                )}
+              </div>
+            )}
+
+            <FieldGroup>
+              {account.platform_public_key && platformKeyUnchanged && !editingPlatformKey ? (
+                <div
+                  id="ac-pub"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3"
+                >
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-sm font-medium text-foreground">
+                      支付宝公钥已配置
+                    </span>
+                    <span className="truncate font-mono text-xs text-muted-foreground">
+                      {shortId(account.platform_public_key.replace(/-----[^-]+-----|\s+/g, ""))}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setEditingPlatformKey(true)}
+                  >
+                    {inputDisabled ? "查看" : "修改"}
+                  </Button>
+                </div>
+              ) : (
+                <Field data-invalid={Boolean(fieldErrors.platform_public_key) || undefined}>
+                  <div className="flex items-center justify-between gap-2">
+                    <FieldLabel htmlFor="ac-pub">支付宝公钥（用于验签）</FieldLabel>
+                    {platformKeyUnchanged && !fieldErrors.platform_public_key && (
                       <Button
                         type="button"
                         variant="ghost"
-                        size="sm"
-                        disabled={mutationBusy}
-                        onClick={() => void handleDiscardPending()}
+                        size="xs"
+                        className="text-muted-foreground"
+                        onClick={() => setEditingPlatformKey(false)}
                       >
-                        放弃变更
+                        收起
                       </Button>
-                    </div>
+                    )}
+                  </div>
+                  <Textarea
+                    id="ac-pub"
+                    rows={3}
+                    value={form.platform_public_key}
+                    disabled={inputDisabled}
+                    aria-invalid={Boolean(fieldErrors.platform_public_key) || undefined}
+                    onChange={(e) => updateField("platform_public_key", e.target.value)}
+                    placeholder="粘贴支付宝开放平台提供的支付宝公钥（支持纯 Base64 或 PEM）…"
+                    className="font-mono text-xs"
+                  />
+                  {fieldErrors.platform_public_key ? (
+                    <FieldError>{fieldErrors.platform_public_key}</FieldError>
+                  ) : (
+                    <FieldDescription>
+                      在支付宝开放平台上传应用公钥后获取「支付宝公钥」，注意不是应用公钥。
+                    </FieldDescription>
                   )}
-                </div>
+                </Field>
               )}
 
-              <FieldGroup>
-                {account.platform_public_key && platformKeyUnchanged && !editingPlatformKey ? (
-                  <div
-                    id="ac-pub"
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3"
-                  >
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <span className="text-sm font-medium text-foreground">
-                        支付宝公钥已配置
-                      </span>
-                      <span className="truncate font-mono text-xs text-muted-foreground">
-                        {shortId(account.platform_public_key.replace(/-----[^-]+-----|\s+/g, ""))}
-                      </span>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setEditingPlatformKey(true)}
-                    >
-                      {inputDisabled ? "查看" : "修改"}
-                    </Button>
-                  </div>
-                ) : (
-                  <Field data-invalid={Boolean(fieldErrors.platform_public_key) || undefined}>
-                    <div className="flex items-center justify-between gap-2">
-                      <FieldLabel htmlFor="ac-pub">支付宝公钥（用于验签）</FieldLabel>
-                      {platformKeyUnchanged && !fieldErrors.platform_public_key && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          className="text-muted-foreground"
-                          onClick={() => setEditingPlatformKey(false)}
-                        >
-                          收起
-                        </Button>
-                      )}
-                    </div>
-                    <Textarea
-                      id="ac-pub"
-                      rows={3}
-                      value={form.platform_public_key}
-                      disabled={inputDisabled}
-                      aria-invalid={Boolean(fieldErrors.platform_public_key) || undefined}
-                      onChange={(e) => updateField("platform_public_key", e.target.value)}
-                      placeholder="粘贴支付宝开放平台提供的支付宝公钥（支持纯 Base64 或 PEM）…"
-                      className="font-mono text-xs"
-                    />
-                    {fieldErrors.platform_public_key ? (
-                      <FieldError>{fieldErrors.platform_public_key}</FieldError>
-                    ) : (
-                      <FieldDescription>
-                        在支付宝开放平台上传应用公钥后获取「支付宝公钥」，注意不是应用公钥。
-                      </FieldDescription>
-                    )}
-                  </Field>
-                )}
+              {!account.application_public_key && !demoReadOnly && (
+                <Field data-invalid={Boolean(fieldErrors.private_key) || undefined}>
+                  <FieldLabel htmlFor="ac-priv">导入应用私钥（可选）</FieldLabel>
+                  <Textarea
+                    id="ac-priv"
+                    rows={3}
+                    value={form.private_key}
+                    disabled={inputDisabled}
+                    aria-invalid={Boolean(fieldErrors.private_key) || undefined}
+                    onChange={(e) => updateField("private_key", e.target.value)}
+                    placeholder="粘贴已有 RSA2 应用私钥（PKCS#8 / PKCS#1 PEM 或纯 Base64）"
+                    className="font-mono text-xs"
+                  />
+                  {fieldErrors.private_key && <FieldError>{fieldErrors.private_key}</FieldError>}
+                  <FieldDescription>仅首次配置可导入。更换私钥请用「更换密钥对」。</FieldDescription>
+                </Field>
+              )}
+            </FieldGroup>
+          </div>
+        </SettingsSectionRow>
 
-                {!account.application_public_key && !demoReadOnly && (
-                  <Field data-invalid={Boolean(fieldErrors.private_key) || undefined}>
-                    <FieldLabel htmlFor="ac-priv">导入应用私钥（可选）</FieldLabel>
-                    <Textarea
-                      id="ac-priv"
-                      rows={3}
-                      value={form.private_key}
-                      disabled={inputDisabled}
-                      aria-invalid={Boolean(fieldErrors.private_key) || undefined}
-                      onChange={(e) => updateField("private_key", e.target.value)}
-                      placeholder="粘贴已有 RSA2 应用私钥（PKCS#8 / PKCS#1 PEM 或纯 Base64）"
-                      className="font-mono text-xs"
-                    />
-                    {fieldErrors.private_key && <FieldError>{fieldErrors.private_key}</FieldError>}
-                    <FieldDescription>仅首次配置可导入。更换私钥请用「更换密钥对」。</FieldDescription>
-                  </Field>
-                )}
-              </FieldGroup>
-            </div>
-          </SettingsSectionRow>
-
-          <SettingsSectionRow title="已绑定网站">
-            {account.sites.length === 0 ? (
-              <p className="text-sm text-muted-foreground">暂无业务网站使用此账号收款。</p>
-            ) : (
-              <div className="flex flex-wrap gap-2">
-                {account.sites.map((s) => (
-                  <Badge
-                    key={s.client_id}
-                    variant="secondary"
-                    title={s.name}
-                    className="h-7 max-w-full truncate px-3 text-xs font-normal hover:bg-secondary/80"
-                    render={<Link to={`${siteBasePath(s.client_id)}/settings/collection`} />}
-                  >
-                    {s.name}
-                  </Badge>
-                ))}
-              </div>
-            )}
-          </SettingsSectionRow>
-
-          {!demoReadOnly && (
-            <SettingsSectionRow
-              title={<span className="text-danger-foreground">危险操作</span>}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger-foreground/25 bg-danger/10 px-4 py-3.5">
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <span className="text-[13.5px] font-medium text-foreground">删除此收款账号</span>
-                  <span className="text-xs text-muted-foreground">
-                    {account.deletable
-                      ? "删除后无法恢复，本地加密私钥将一并销毁。"
-                      : "请先在各网站解绑此账号，等待相关业务处理完毕。"}
-                  </span>
-                </div>
-                <Button
-                  type="button"
-                  variant="destructive"
-                  size="sm"
-                  disabled={!account.deletable || mutationBusy}
-                  onClick={() => setModal({ kind: "delete", revision })}
+        <SettingsSectionRow title="已绑定网站">
+          {account.sites.length === 0 ? (
+            <p className="text-sm text-muted-foreground">暂无业务网站使用此账号收款。</p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {account.sites.map((s) => (
+                <Badge
+                  key={s.client_id}
+                  variant="secondary"
+                  title={s.name}
+                  className="h-7 max-w-full truncate px-3 text-xs font-normal hover:bg-secondary/80"
+                  render={<Link to={`${siteBasePath(s.client_id)}/settings/collection`} />}
                 >
-                  <Trash2Icon data-icon="inline-start" aria-hidden="true" />
-                  删除收款账号
-                </Button>
-              </div>
-            </SettingsSectionRow>
+                  {s.name}
+                </Badge>
+              ))}
+            </div>
           )}
-        </div>
+        </SettingsSectionRow>
 
-        <AccountBack className="border-t border-border/75 pt-4" />
-
-        <DirtyBar
-          dirty={editor.dirty && !demoReadOnly}
-          saving={saving}
-          disabled={Boolean(qrValidationError) || keyBusy || deleting}
-          message="账号配置有未保存的更改"
-          onSave={() => void handleSave()}
-          onReset={resetForm}
-        />
-
-        <Dialog
-          open={modal?.kind === "publicKey"}
-          onOpenChange={(open) => !open && closeModal("publicKey")}
-        >
-          <DialogContent data-private-surface="" className="sm:max-w-xl">
-            <DialogHeader className="min-w-0 pr-8">
-              <DialogTitle className="leading-snug">当前应用公钥</DialogTitle>
-              <DialogDescription>
-                将此公钥配置到支付宝开放平台对应应用的接口加签方式中。
-              </DialogDescription>
-            </DialogHeader>
-            {account.application_public_key && (
-              <CodeBlock title="RSA2 应用公钥" value={account.application_public_key} maxHeight="max-h-56" />
-            )}
-            <DialogFooter showCloseButton />
-          </DialogContent>
-        </Dialog>
-
-        <Dialog
-          open={!!activation}
-          onOpenChange={(open) => !keyBusy && !open && closeModal("activateKey")}
-        >
-          <DialogContent data-private-surface="" className="sm:max-w-lg">
-            <DialogHeader className="min-w-0 pr-8">
-              <DialogTitle className="leading-snug">验证并启用新应用密钥</DialogTitle>
-              <DialogDescription>
-                验证通过后才会切换密钥。验证失败时，PerPay 继续使用原密钥。
-              </DialogDescription>
-            </DialogHeader>
-            <Field>
-              <FieldLabel htmlFor="act-pub">支付宝公钥 *</FieldLabel>
-              <Textarea
-                id="act-pub"
-                rows={4}
-                value={activation?.publicKey ?? ""}
-                disabled={keyBusy}
-                onChange={(e) => activation && setModal({ ...activation, publicKey: e.target.value })}
-                placeholder="粘贴支付宝返回的新支付宝公钥…"
-                className="font-mono text-xs"
-              />
-            </Field>
-            <DialogFooter>
-              <Button type="button" variant="outline" disabled={keyBusy} onClick={() => closeModal("activateKey")}>
-                取消
-              </Button>
+        {!demoReadOnly && (
+          <SettingsSectionRow
+            title={<span className="text-danger-foreground">危险操作</span>}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger-foreground/25 bg-danger/10 px-4 py-3.5">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-[13.5px] font-medium text-foreground">删除此收款账号</span>
+                <span className="text-xs text-muted-foreground">
+                  {account.deletable
+                    ? "删除后无法恢复，本地加密私钥将一并销毁。"
+                    : "请先在各网站解绑此账号，等待相关业务处理完毕。"}
+                </span>
+              </div>
               <Button
                 type="button"
-                disabled={keyBusy || !activation?.publicKey.trim()}
-                onClick={() => void handleActivatePending()}
+                variant="destructive"
+                size="sm"
+                disabled={!account.deletable || mutationBusy}
+                onClick={() => setModal({ kind: "delete", revision })}
               >
-                <ButtonBusyContent pending={keyAction === "activate"}>验证并启用</ButtonBusyContent>
+                <Trash2Icon data-icon="inline-start" aria-hidden="true" />
+                删除收款账号
               </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-
-        <AccountQrZoomDialog
-          open={modal?.kind === "qrZoom"}
-          onOpenChange={(open) => !open && closeModal("qrZoom")}
-          accountName={account.name}
-          description="扫码核对目标收款账号是否正确。"
-          payload={trimmedCodePayload && !qrValidationError ? trimmedCodePayload : null}
-          qrLabel="收款码放大预览"
-        />
-
-        <ConfirmDialog
-          open={modal?.kind === "rotateKey"}
-          onOpenChange={(open) => !open && closeModal("rotateKey")}
-          title="更换应用密钥对"
-          description="生成后，请先将新应用公钥上传至支付宝开放平台，再点「验证并启用」。在此之前，PerPay 仍使用原密钥。"
-          summary={<span>{account.name}{account.app_id && ` · AppID ${account.app_id}`}</span>}
-          confirmLabel="生成新密钥"
-          pending={keyAction === "rotate"}
-          onConfirm={handleStartRotateKey}
-        />
-
-        <ConfirmDialog
-          open={modal?.kind === "delete"}
-          onOpenChange={(open) => !open && closeModal("delete")}
-          title={`删除收款账号「${account.name}」`}
-          description="确认删除此收款账号及其本地加密私钥？"
-          confirmLabel="确认删除"
-          destructive
-          pending={deleting}
-          onConfirm={handleDelete}
-        />
+            </div>
+          </SettingsSectionRow>
+        )}
       </div>
-    </PageShell>
+
+      <AccountBack className="border-t border-border/75 pt-4" />
+
+      <DirtyBar
+        dirty={editor.dirty && !demoReadOnly}
+        saving={saving}
+        disabled={Boolean(qrValidationError) || keyBusy || deleting}
+        message="账号配置有未保存的更改"
+        onSave={() => void handleSave()}
+        onReset={resetForm}
+      />
+
+      <Dialog
+        open={modal?.kind === "publicKey"}
+        onOpenChange={(open) => !open && closeModal("publicKey")}
+      >
+        <DialogContent data-private-surface="" className="sm:max-w-xl">
+          <DialogHeader className="min-w-0 pr-8">
+            <DialogTitle className="leading-snug">当前应用公钥</DialogTitle>
+            <DialogDescription>
+              将此公钥配置到支付宝开放平台对应应用的接口加签方式中。
+            </DialogDescription>
+          </DialogHeader>
+          {account.application_public_key && (
+            <CodeBlock title="RSA2 应用公钥" value={account.application_public_key} maxHeight="max-h-56" />
+          )}
+          <DialogFooter showCloseButton />
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={!!activation}
+        onOpenChange={(open) => !keyBusy && !open && closeModal("activateKey")}
+      >
+        <DialogContent data-private-surface="" className="sm:max-w-lg">
+          <DialogHeader className="min-w-0 pr-8">
+            <DialogTitle className="leading-snug">验证并启用新应用密钥</DialogTitle>
+            <DialogDescription>
+              验证通过后才会切换密钥。验证失败时，PerPay 继续使用原密钥。
+            </DialogDescription>
+          </DialogHeader>
+          <Field>
+            <FieldLabel htmlFor="act-pub">支付宝公钥 *</FieldLabel>
+            <Textarea
+              id="act-pub"
+              rows={4}
+              value={activation?.publicKey ?? ""}
+              disabled={keyBusy}
+              onChange={(e) => activation && setModal({ ...activation, publicKey: e.target.value })}
+              placeholder="粘贴支付宝返回的新支付宝公钥…"
+              className="font-mono text-xs"
+            />
+          </Field>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={keyBusy} onClick={() => closeModal("activateKey")}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              disabled={keyBusy || !activation?.publicKey.trim()}
+              onClick={() => activation && void changeKey(activation)}
+            >
+              <ButtonBusyContent pending={keyAction === "activateKey"}>验证并启用</ButtonBusyContent>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <AccountQrZoomDialog
+        open={modal?.kind === "qrZoom"}
+        onOpenChange={(open) => !open && closeModal("qrZoom")}
+        accountName={account.name}
+        description="扫码核对目标收款账号是否正确。"
+        payload={trimmedCodePayload && !qrValidationError ? trimmedCodePayload : null}
+        qrLabel="收款码放大预览"
+      />
+
+      <ConfirmDialog
+        open={modal?.kind === "rotateKey"}
+        onOpenChange={(open) => !open && closeModal("rotateKey")}
+        title="更换应用密钥对"
+        description="生成后，请先将新应用公钥上传至支付宝开放平台，再点「验证并启用」。在此之前，PerPay 仍使用原密钥。"
+        summary={<span>{account.name}{account.app_id && ` · AppID ${account.app_id}`}</span>}
+        confirmLabel="生成新密钥"
+        pending={keyAction === "rotateKey"}
+        onConfirm={() => { if (modal?.kind === "rotateKey") return changeKey(modal); }}
+      />
+
+      <ConfirmDialog
+        open={modal?.kind === "delete"}
+        onOpenChange={(open) => !open && closeModal("delete")}
+        title={`删除收款账号「${account.name}」`}
+        description="确认删除此收款账号及其本地加密私钥？"
+        confirmLabel="确认删除"
+        destructive
+        pending={deleting}
+        onConfirm={handleDelete}
+      />
+    </>
   );
 }
