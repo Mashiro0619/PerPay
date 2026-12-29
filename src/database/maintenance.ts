@@ -869,9 +869,19 @@ function restoreBackup(
     }
     throw error;
   }
-  let maintenanceLeaseClaimed = false;
-  let publication: "pending" | "published" | "durable" = "pending";
-  let retainMaintenanceLock = false;
+  // Before replacement a claimed lease can be released on the original file.
+  // Once a move starts or the target is published, keep the maintenance lock
+  // until the new directory entries are durable and isolation is complete.
+  let recovery: "release" | "release-lease" | "retain" = "release";
+  function checkFreshTarget() {
+    try {
+      assertSelfContainedSqlite(target, "fresh restore target");
+    } catch (error) {
+      // Never let a later application pair a new database with orphaned sidecars.
+      recovery = "retain";
+      throw error;
+    }
+  }
   let restoreFailure: unknown;
   let quarantinedDatabaseName: string | null = null;
   let targetIdentity: FileIdentity | null = null;
@@ -892,19 +902,10 @@ function restoreBackup(
         targetIdentity = inspected.artifacts[0]!.identity;
       }
     } else {
-      try {
-        assertSelfContainedSqlite(target, "fresh restore target");
-      } catch (error) {
-        // Do not release the lock while orphaned SQLite state remains beside a
-        // missing main file: a subsequent application start could pair the new
-        // database with that unrelated WAL/SHM/journal.  Leave the exact lock
-        // and sidecars for an operator to inspect and clear explicitly.
-        retainMaintenanceLock = true;
-        throw error;
-      }
+      checkFreshTarget();
     }
     if (targetIdentity) {
-      maintenanceLeaseClaimed = claimAndQuiesceApplicationDatabase(target, now, lock.token);
+      if (claimAndQuiesceApplicationDatabase(target, now, lock.token)) recovery = "release-lease";
       targetIdentity = assertFilePathIdentity(
         target, targetIdentity, "application database", true, "the database restore was being prepared",
       );
@@ -956,40 +957,31 @@ function restoreBackup(
       }
       // A multi-file move cannot be atomic. Persist the existing maintenance
       // barrier throughout every partial state; never undo a completed move.
-      retainMaintenanceLock = true;
+      recovery = "retain";
       moveUnreadableSqliteArtifacts(target, unreadableArtifacts, unreadableDirectory);
       quarantinedDatabaseName = basename(unreadableDirectory.path);
+      checkFreshTarget();
+    } else {
+      if (targetIdentity) {
+        assertFileIdentity(target, targetIdentity, "application database");
+        assertSelfContainedSqlite(target, "application database");
+      } else {
+        checkFreshTarget();
+      }
+      operational?.onBeforePublish?.();
     }
 
-    if (targetIdentity !== null) {
-      assertFileIdentity(target, targetIdentity, "application database");
-      assertSelfContainedSqlite(target, "application database");
-      operational?.onBeforePublish?.();
-      // Replacing an existing path is atomic; its verified safety copy is durable first.
-      renameSync(staging, target);
-      publication = "published";
-      syncDirectory(directory);
-    } else {
-      // link() provides atomic no-replace publication on the data volume. It
-      // cannot silently overwrite a database created after the initial check.
-      try {
-        assertSelfContainedSqlite(target, "fresh restore target");
-      } catch (error) {
-        retainMaintenanceLock = true;
-        throw error;
-      }
-      if (!unreadableArtifacts) operational?.onBeforePublish?.();
-      linkSync(staging, target);
-      publication = "published";
-      syncDirectory(directory);
+    // Never replace a database created after an empty target was checked.
+    if (targetIdentity) renameSync(staging, target);
+    else linkSync(staging, target);
+    recovery = "retain";
+    syncDirectory(directory);
+    if (!targetIdentity) {
       rmSync(staging);
       syncDirectory(directory);
     }
-    publication = "durable";
-    if (unreadableArtifacts !== null) {
-      assertSelfContainedSqlite(target, "restored application database");
-      retainMaintenanceLock = false;
-    }
+    if (unreadableArtifacts) assertSelfContainedSqlite(target, "restored application database");
+    recovery = "release";
 
     const backupName = request.options.backupName;
     const { schemaVersion: restoredSchemaVersion, sha256 } = plan;
@@ -1009,19 +1001,18 @@ function restoreBackup(
         cleanupErrors.push(cleanupError);
       }
     }
-    if (publication === "pending" && (maintenanceLeaseClaimed || error instanceof MaintenanceLeaseClaimedError)) {
+    if (recovery === "release-lease" || (recovery === "release" && error instanceof MaintenanceLeaseClaimedError)) {
       try {
         releaseMaintenanceLease(target, lock.token);
       } catch (releaseError) {
-        retainMaintenanceLock = true;
+        recovery = "retain";
         cleanupErrors.push(releaseError);
       }
     }
-    if (publication === "published") retainMaintenanceLock = true;
     restoreFailure = cleanupErrors.length > 0
       ? new AggregateError([error, ...cleanupErrors], "database restore failed during cleanup")
       : error;
-    if (unreadableArtifacts !== null && retainMaintenanceLock) {
+    if (unreadableArtifacts !== null && recovery === "retain") {
       restoreFailure = new Error(
         "unreadable database isolation or publication failed; preserve original files, quarantine directory, and maintenance lock before recovery",
         { cause: restoreFailure },
@@ -1030,7 +1021,7 @@ function restoreBackup(
     throw restoreFailure;
   } finally {
     const releaseErrors: unknown[] = [];
-    if (!retainMaintenanceLock) {
+    if (recovery !== "retain") {
       try {
         lock.release();
       } catch (error) {
