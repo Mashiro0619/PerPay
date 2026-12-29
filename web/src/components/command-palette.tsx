@@ -12,7 +12,6 @@ import {
   RefreshCwIcon,
   ZapIcon,
 } from "lucide-react";
-import { api, refreshOperationalData, result } from "@/api/client";
 import {
   Command,
   CommandDialog,
@@ -24,12 +23,11 @@ import {
   CommandSeparator,
   CommandShortcut,
 } from "@/components/ui/command";
-import { toast } from "@/components/ui/toast";
-import { scanAccounts } from "@/lib/admin-batch";
+import { submitManualScan } from "@/lib/admin-batch";
 import { useAuth } from "@/context/auth";
 import { useSiteOptions, useWorkspace, useWorkspaceDialogs } from "@/context/workspace";
 import { resourceIdPattern, shortId } from "@/lib/format";
-import { MANUAL_SCAN_UNAVAILABLE_LABEL } from "@/lib/labels";
+import { planManualScan } from "@/lib/manual-scan";
 import { scopedPath, switchScopePath } from "@/lib/scope";
 import {
   globalNavigation,
@@ -75,37 +73,10 @@ function PaletteCommands({ scanningRef, query, setQuery }: {
     openTestPayment,
   } = useWorkspace();
   const { commandOpen } = useWorkspaceDialogs();
-  const manualScan = status?.ledger.manual_scan;
-  const globalHardReason =
-    manualScan &&
-    !manualScan.available &&
-    (manualScan.unavailable_reason === "demo_read_only" ||
-      manualScan.unavailable_reason === "database_unavailable")
-      ? manualScan.unavailable_reason
-      : null;
-  const scannableAccounts = useMemo(
-    () =>
-      globalHardReason
-        ? []
-        : accounts.filter((a) => a.enabled && a.configured && a.manual_scan?.available),
-    [accounts, globalHardReason],
+  const scan = useMemo(
+    () => planManualScan(status?.ledger.manual_scan, accounts),
+    [status?.ledger.manual_scan, accounts],
   );
-  const multiAccountScan =
-    !globalHardReason &&
-    manualScan?.unavailable_reason === "not_configured" &&
-    scannableAccounts.length > 0;
-  const configuredActiveAccounts = useMemo(
-    () => accounts.filter((a) => a.environment === "PRODUCTION" && a.enabled && a.configured),
-    [accounts],
-  );
-  const canManualScan = multiAccountScan || (manualScan ? manualScan.available : true);
-  const manualScanReason = canManualScan
-    ? undefined
-    : manualScan?.unavailable_reason === "not_configured" && configuredActiveAccounts.length > 1
-      ? "所有收款账号当前暂不可手动查账"
-      : manualScan?.unavailable_reason
-        ? (MANUAL_SCAN_UNAVAILABLE_LABEL[manualScan.unavailable_reason] ?? manualScan.unavailable_reason)
-        : undefined;
 
   const close = () => {
     setCommandOpen(false);
@@ -122,23 +93,11 @@ function PaletteCommands({ scanningRef, query, setQuery }: {
   const isUuid = resourceIdPattern.test(normalizedUuid);
 
   const triggerScan = async () => {
-    if (scanningRef.current) return;
+    if (scanningRef.current || !scan.target) return;
     scanningRef.current = true;
     close();
     try {
-      if (multiAccountScan) {
-        await scanAccounts(scannableAccounts);
-      } else {
-        await result(api.requestLedgerScan({ body: {} }));
-        toast.add({ title: "已提交即时查账请求", type: "success" });
-        await refreshOperationalData();
-      }
-    } catch (err) {
-      toast.add({
-        title: "提交查账失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
+      await submitManualScan(scan.target, "command");
     } finally {
       scanningRef.current = false;
     }
@@ -259,18 +218,13 @@ function PaletteCommands({ scanningRef, query, setQuery }: {
                 <span>发起测试收款</span>
               </CommandItem>
               <CommandItem
-                disabled={!canManualScan}
+                disabled={!scan.target}
                 keywords={["scan", "sync", "ledger", "refresh", "alipay", "查账", "同步"]}
-                onSelect={() => {
-                  if (!canManualScan) return;
-                  void triggerScan();
-                }}
+                onSelect={() => void triggerScan()}
               >
                 <RefreshCwIcon aria-hidden="true" />
                 <span>立即查账（扫描支付宝流水）</span>
-                {!canManualScan && manualScanReason && (
-                  <CommandShortcut>{manualScanReason}</CommandShortcut>
-                )}
+                {scan.message && <CommandShortcut>{scan.message}</CommandShortcut>}
               </CommandItem>
               <CommandItem
                 keywords={["new", "create", "site", "website", "client", "新建"]}

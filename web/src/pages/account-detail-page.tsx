@@ -53,6 +53,7 @@ import { useAuth } from "@/context/auth";
 import { useDraftNavigation } from "@/context/drafts";
 import { useWorkspace } from "@/context/workspace";
 import { alipayApplicationUrl } from "@/lib/application-key";
+import { manualScanStatus, scanInFlight } from "@/lib/manual-scan";
 import { compactDateTime, preciseDateTime, shortId } from "@/lib/format";
 import { accountCollectionStatus, MANUAL_SCAN_UNAVAILABLE_LABEL } from "@/lib/labels";
 import { useDraftSave, useRevisionDraft } from "@/hooks/use-revision-draft";
@@ -250,18 +251,8 @@ function AccountPanel({ account, query }: {
 
   const readiness = accountReadinessItems(account);
   const missingReadiness = readiness.filter((r) => !r.done);
-  const globalManualScan = status?.ledger.manual_scan;
-  const useGlobalScan =
-    globalManualScan &&
-    !globalManualScan.available &&
-    (globalManualScan.unavailable_reason === "demo_read_only" ||
-      globalManualScan.unavailable_reason === "database_unavailable");
-  const manualScan = useGlobalScan ? globalManualScan : (account.manual_scan ?? globalManualScan);
-  const globalScanInFlight = Boolean(
-    manualScan?.request?.state === "WAITING" ||
-      manualScan?.request?.state === "RUNNING" ||
-      (!account.manual_scan && status?.ledger.in_flight),
-  );
+  const manualScan = manualScanStatus(status?.ledger.manual_scan, account.manual_scan);
+  const globalScanInFlight = scanInFlight(manualScan) || (!account.manual_scan && !!status?.ledger.in_flight);
   const globalScanBlocked =
     manualScan && !manualScan.available
       ? (MANUAL_SCAN_UNAVAILABLE_LABEL[manualScan.unavailable_reason ?? ""] ?? "当前暂不可手动查账")

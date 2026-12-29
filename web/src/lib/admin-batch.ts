@@ -1,5 +1,6 @@
 import { api, getSessionRequestGeneration, refreshOperationalData, result, type AlipayAccount } from "@/api/client";
 import { toast } from "@/components/ui/toast";
+import type { ScanTarget } from "./manual-scan";
 
 /** Keep the result order so failures can be tied back to the original selection. */
 export async function settleBatch<T, R>(items: readonly T[], submit: (item: T) => Promise<R>) {
@@ -15,7 +16,26 @@ export async function settleBatch<T, R>(items: readonly T[], submit: (item: T) =
 
 type ScanAccount = Pick<AlipayAccount, "id" | "name">;
 
-export async function scanAccounts(accounts: readonly ScanAccount[]) {
+export async function submitManualScan(target: ScanTarget, source: "ledger" | "command") {
+  try {
+    if ("accounts" in target) {
+      await scanAccounts(target.accounts);
+      return;
+    }
+    const body = target.accountId === null ? {} : { alipay_account_id: target.accountId };
+    await result(api.requestLedgerScan({ body }));
+    toast.add({ title: source === "ledger" ? "已提交查账请求" : "已提交即时查账请求", type: "success" });
+    await refreshOperationalData();
+  } catch (err) {
+    toast.add({
+      title: source === "ledger" ? "查账提交失败" : "提交查账失败",
+      description: err instanceof Error ? err.message : undefined,
+      type: "error",
+    });
+  }
+}
+
+async function scanAccounts(accounts: readonly ScanAccount[]) {
   const generation = getSessionRequestGeneration();
   const settled = await settleBatch(accounts, (account) =>
     result(api.requestLedgerScan({ body: { alipay_account_id: account.id } })),

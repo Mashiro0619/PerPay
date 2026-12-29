@@ -10,7 +10,6 @@ import {
 import { cn } from "cn";
 import {
   api,
-  refreshOperationalData,
   result,
   type AdminLedgerSummary,
   type PaymentMatchDetail,
@@ -49,8 +48,8 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { toast } from "@/components/ui/toast";
-import { scanAccounts } from "@/lib/admin-batch";
+import { submitManualScan } from "@/lib/admin-batch";
+import { planManualScan } from "@/lib/manual-scan";
 import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
 import { LedgerDetailView } from "@/features/ledger/ledger-detail-view";
@@ -64,7 +63,6 @@ import {
   HEALTH_STATE_META,
   LEDGER_DIRECTION_LABEL,
   ledgerStateSpec,
-  MANUAL_SCAN_UNAVAILABLE_LABEL,
   MATCH_EVIDENCE_LABEL,
   MATCH_STATUS_META,
   SCAN_KIND_LABEL,
@@ -397,58 +395,13 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const openExceptions = status?.work_items?.financial_exceptions ?? 0;
   const openConflicts = status?.work_items?.ledger_conflicts ?? 0;
   const ledgerHealth = status?.ledger;
-  const globalManualScan = ledgerHealth?.manual_scan;
-  const globalHardReason =
-    globalManualScan &&
-    !globalManualScan.available &&
-    (globalManualScan.unavailable_reason === "demo_read_only" ||
-      globalManualScan.unavailable_reason === "database_unavailable")
-      ? globalManualScan.unavailable_reason
-      : null;
-  const selectedAccount =
-    tab === "entries" && accountFilter !== "ALL"
-      ? accounts.find((a) => a.id === accountFilter)
-      : undefined;
-  const scannableAccounts = useMemo(
-    () =>
-      globalHardReason
-        ? []
-        : accounts.filter((a) => a.enabled && a.configured && a.manual_scan?.available),
-    [accounts, globalHardReason],
+  const scanAccount = tab === "entries" && accountFilter !== "ALL" ? accountFilter : null;
+  const scan = useMemo(
+    () => planManualScan(ledgerHealth?.manual_scan, accounts, scanAccount),
+    [ledgerHealth?.manual_scan, accounts, scanAccount],
   );
-  const multiAccountScan =
-    !selectedAccount &&
-    !globalHardReason &&
-    globalManualScan?.unavailable_reason === "not_configured" &&
-    scannableAccounts.length > 0;
-  const configuredActiveCount = useMemo(
-    () => accounts.filter((a) => a.environment === "PRODUCTION" && a.enabled && a.configured).length,
-    [accounts],
-  );
-  const manualScan = globalHardReason
-    ? globalManualScan
-    : selectedAccount?.manual_scan ?? globalManualScan;
-  const scanRunning =
-    scanning ||
-    manualScan?.request?.state === "WAITING" ||
-    manualScan?.request?.state === "RUNNING" ||
-    (multiAccountScan &&
-      scannableAccounts.some(
-        (a) =>
-          a.manual_scan?.request?.state === "WAITING" ||
-          a.manual_scan?.request?.state === "RUNNING",
-      ));
-  const scanDisabled =
-    scanRunning || (!multiAccountScan && (manualScan ? !manualScan.available : false));
-  const scanUnavailableTip =
-    !multiAccountScan && manualScan && !manualScan.available
-      ? manualScan.unavailable_reason === "not_configured" && configuredActiveCount > 1
-        ? "所有收款账号当前暂不可手动查账"
-        : manualScan.unavailable_reason
-          ? (MANUAL_SCAN_UNAVAILABLE_LABEL[manualScan.unavailable_reason] ??
-            manualScan.unavailable_reason)
-          : "刚完成同步，请稍候再试"
-      : undefined;
+  const scanRunning = scanning || scan.running;
+  const scanUnavailableTip = scan.target ? undefined : scan.message ?? "刚完成同步，请稍候再试";
   const syncAgeText = ledgerHealth
     ? ledgerHealth.last_success_age_milliseconds !== null
       ? `同步于 ${formatRelativeAge(ledgerHealth.last_success_age_milliseconds)}`
@@ -457,18 +410,9 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const scanStateHint = (() => {
     if (demoReadOnly || !ledgerHealth) return null;
     if (scanRunning) return { label: "正在查账", tone: "muted" as const };
-    if (multiAccountScan || !manualScan || manualScan.available) return null;
-    const reason = manualScan.unavailable_reason;
-    if (reason === "not_configured" && configuredActiveCount > 1) {
-      return { label: "后台暂不可查账", tone: "warning" as const };
-    }
-    if (reason && SHORT_SCAN_UNAVAILABLE[reason]) {
-      return SHORT_SCAN_UNAVAILABLE[reason]!;
-    }
-    if (reason) {
-      return { label: "后台暂不可查账", tone: "warning" as const };
-    }
-    return { label: "稍候可查", tone: "muted" as const };
+    if (scan.target) return null;
+    if (!scan.reason) return { label: "稍候可查", tone: "muted" as const };
+    return SHORT_SCAN_UNAVAILABLE[scan.reason] ?? SHORT_SCAN_UNAVAILABLE.unavailable!;
   })();
   const isSandboxEnv = entriesQuery.data?.environment === "SANDBOX";
   const healthDegraded = Boolean(
@@ -479,29 +423,10 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     : null;
 
   const handleScan = async () => {
-    if (scanDisabled) return;
+    if (scanRunning || !scan.target) return;
     setScanning(true);
     try {
-      if (multiAccountScan) {
-        await scanAccounts(scannableAccounts);
-      } else {
-        await result(
-          api.requestLedgerScan({
-            body:
-              tab === "entries" && accountFilter !== "ALL"
-                ? { alipay_account_id: accountFilter }
-                : {},
-          }),
-        );
-        toast.add({ title: "已提交查账请求", type: "success" });
-        await refreshOperationalData();
-      }
-    } catch (err) {
-      toast.add({
-        title: "查账提交失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
+      await submitManualScan(scan.target, "ledger");
     } finally {
       setScanning(false);
     }
@@ -767,8 +692,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   }
 
   const actionableCount = openExceptions + openConflicts;
-  const idleScanLabel =
-    tab === "entries" && accountFilter !== "ALL" ? "查此账号" : "立即查账";
+  const idleScanLabel = scanAccount === null ? "立即查账" : "查此账号";
 
   return (
     <PageShell width="xl">
@@ -873,7 +797,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               type="button"
               variant="outline"
               className={TOOLBAR_CONTROL_CLS}
-              disabled={scanDisabled}
+              disabled={scanRunning || !scan.target}
               title={scanUnavailableTip}
               onClick={() => void handleScan()}
             >
