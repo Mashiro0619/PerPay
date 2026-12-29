@@ -71,30 +71,34 @@ async function main() {
     }
   }
 
-  // Frame on bytes. Bound even an unterminated line and keep stdout protocol-only.
-  let line: Buffer[] = [], length = 0;
+  // Retain only the unfinished line, even when each byte arrives separately.
+  const partial = Buffer.alloc(MAX_RPC_BYTES);
+  let length = 0;
   for await (const raw of process.stdin) {
-    const chunk = Buffer.from(raw);
-    let start = 0;
-    while (start < chunk.length) {
+    const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+    for (let start = 0; start < chunk.length;) {
       const end = chunk.indexOf(10, start);
-      const part = chunk.subarray(start, end < 0 ? undefined : end);
-      length += part.length;
-      if (length <= MAX_RPC_BYTES) line.push(part);
-      if (end < 0) break;
-      if (length > MAX_RPC_BYTES) await send(parseFailure(false).message);
-      else if (length > 0) {
-        const task = handle(Buffer.concat(line)).finally(() => pending.delete(task));
+      const stop = end < 0 ? chunk.length : end;
+      const size = length + (stop - start);
+      if (size <= MAX_RPC_BYTES && (length || end < 0)) chunk.copy(partial, length, start, stop);
+      if (end < 0) {
+        length = size;
+        break;
+      }
+      if (size > MAX_RPC_BYTES) await send(parseFailure(false).message);
+      else if (size) {
+        const bytes = length ? Buffer.from(partial.subarray(0, size)) : chunk.subarray(start, end);
+        const task = handle(bytes).finally(() => pending.delete(task));
         pending.add(task);
         if (pending.size >= 8) await Promise.race(pending);
       }
-      line = [];
+      if (length) partial.fill(0, 0, Math.min(size, MAX_RPC_BYTES));
       length = 0;
       start = end + 1;
     }
   }
   if (length > MAX_RPC_BYTES) await send(parseFailure(false).message);
-  else if (length) await handle(Buffer.concat(line));
+  else if (length) await handle(partial.subarray(0, length));
   await Promise.all(pending);
 }
 

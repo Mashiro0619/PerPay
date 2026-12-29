@@ -9,7 +9,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "../src/http/app.ts";
 import { AdminTokens } from "../src/identity/admin-tokens.ts";
 import { adminTools } from "../src/mcp/admin.ts";
-import { MODERN_VERSION } from "../src/mcp/protocol.ts";
+import { MAX_RPC_BYTES, MODERN_VERSION } from "../src/mcp/protocol.ts";
 import { createSitePaymentFixture } from "./site-payment-fixture.ts";
 
 const meta = { "io.modelcontextprotocol/protocolVersion": MODERN_VERSION,
@@ -135,12 +135,15 @@ describe("PerPay MCP", () => {
         });
         const closed = once(child, "close");
         const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-        const invoke = async (body: object) => {
-          child.stdin.write(JSON.stringify(body) + "\n");
+        const read = async () => {
           const line = await lines.next();
           assert.equal(line.done, false);
           assert.ok(!line.value.includes(api.secret) && !line.value.includes(hook.secret) && !line.value.includes(f.read.token));
           return JSON.parse(line.value);
+        };
+        const invoke = (body: object) => {
+          child.stdin.write(JSON.stringify(body) + "\n");
+          return read();
         };
         try {
           assert.equal((await invoke(init)).result.serverInfo.name, "perpay");
@@ -152,6 +155,13 @@ describe("PerPay MCP", () => {
             continue;
           }
           assert.ok(names.includes("list_events") && !names.includes("list_sites"));
+          const ping = JSON.stringify(rpc("ping", {}, "跨块"));
+          const exact = ping + " ".repeat(MAX_RPC_BYTES - Buffer.byteLength(ping));
+          child.stdin.write(exact + "\n");
+          assert.equal((await read()).id, "跨块");
+          child.stdin.write(exact + " \n\n" + ping + "\r\n");
+          assert.equal((await read()).error.code, -32600);
+          assert.equal((await read()).id, "跨块");
           const status = (await invoke(call("merchant_status"))).result;
           assert.equal(status.structuredContent.data.site_id, f.site.clientId);
           const no = randomUUID();
@@ -166,8 +176,10 @@ describe("PerPay MCP", () => {
             signature: h("signature"), timestamp: Number(h("timestamp")), attempt: 1, body: built.body };
           assert.equal((await invoke(call("verify_webhook", args))).result.structuredContent.valid, true);
           assert.equal((await invoke(call("verify_webhook", { ...args, body: args.body + " " }))).result.structuredContent.valid, false);
+          child.stdin.end(ping);
+          assert.equal((await read()).id, "跨块");
         } finally {
-          child.stdin.end();
+          if (!child.stdin.writableEnded) child.stdin.end();
           assert.equal((await closed)[0], 0);
         }
       }
