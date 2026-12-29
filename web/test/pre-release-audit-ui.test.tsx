@@ -356,6 +356,21 @@ describe("pre-release audit UI regressions", () => {
     expect(screen.getAllByText("订单来源")).toHaveLength(1);
   });
 
+  it("keeps a long order note expanded across a failed refresh and retry", async () => {
+    const client = createIsolatedQueryClient();
+    const order = makeOrderDetail("ord_note", "ORD-NOTE", { note: "下单\n支付\n核对\n完成" });
+    stubOrderDetailReads(order);
+    renderInRouter(<OrderDetailView orderId={order.order_id} mode="sheet" />, { client });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "展开全部" }));
+    vi.mocked(siteApi.fetchOrderDetail).mockRejectedValueOnce(new Error("订单详情读取失败"));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["order-detail"] });
+    });
+    await user.click(await screen.findByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("button", { name: "收起" })).toBeVisible();
+  });
+
   it("shows the dispute timestamp and its pending notification before a delivery exists", async () => {
     const order = makeOrderDetail("ord_disputed", "ORD-DISPUTED", {
       payment: { status: "DISPUTED", basis: "NONE", received_amount_cents: null },

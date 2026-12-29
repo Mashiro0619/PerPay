@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type RefObject } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ORDER_ORIGIN_LABEL } from "../../../../src/shared/order-origin";
 import { Link } from "react-router";
@@ -100,9 +100,7 @@ import {
 
 import { orderAmount } from "./order-amount";
 
-function formatElapsedDelta(baseIso: string, targetIso: string): string | null {
-  const baseMs = Date.parse(baseIso);
-  const targetMs = Date.parse(targetIso);
+function formatElapsedDelta(baseMs: number, targetMs: number): string | null {
   if (!Number.isFinite(baseMs) || !Number.isFinite(targetMs)) return null;
   const diffSec = Math.floor(targetMs / 1000) - Math.floor(baseMs / 1000);
   if (diffSec <= 0) return null;
@@ -155,6 +153,105 @@ type OrderDialog =
       match: AdminOrderDetail["reconciliation"]["matches"][number];
     };
 
+function orderHistory(order: AdminOrderDetail) {
+  const events = [...order.events].reverse();
+  const confirmed = events.find((event) => event.event_type === "PAYMENT_CONFIRMED");
+  const paymentEvent = order.payment.status === "DISPUTED"
+    ? events.find((event) => event.event_type === "PAYMENT_DISPUTED")
+    : confirmed;
+  const ended = events.find((event) => event.event_type === "CHECKOUT_CLOSED" || event.event_type === "CHECKOUT_EXPIRED");
+  const createdAt = Date.parse(order.created_at);
+  const confirmedAt = order.payment.status === "CONFIRMED" && confirmed
+    ? Date.parse(confirmed.occurred_at) : NaN;
+
+  const timelineSection = (
+    <SectionBlock title="状态时间线">
+      {events.length === 0 ? (
+        <p className="text-xs text-muted-foreground">暂无事件记录。</p>
+      ) : (
+        <div className="rounded-lg border bg-card px-4 py-3.5">
+          <ol className="flex flex-col">
+            {events.map((ev, index) => {
+              const time = Date.parse(ev.occurred_at);
+              const expiredAfterPayment = ev.event_type === "CHECKOUT_EXPIRED" && confirmedAt <= time;
+              const delta = formatElapsedDelta(createdAt, time);
+              return (
+                <li key={ev.event_id} className="flex items-stretch gap-3">
+                  <div className="flex flex-col items-center pt-1.5">
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "size-2 shrink-0 rounded-full",
+                        index === 0 && !expiredAfterPayment ? "bg-foreground" : "bg-border",
+                      )}
+                    />
+                    {index < events.length - 1 && (
+                      <span aria-hidden="true" className="my-1 w-px flex-1 bg-border/80" />
+                    )}
+                  </div>
+                  <div
+                    className={cn(
+                      "flex min-w-0 flex-1 items-baseline justify-between gap-2 text-[13px]",
+                      index < events.length - 1 ? "pb-3.5" : "pb-0.5",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        expiredAfterPayment ? "text-muted-foreground" : index === 0 ? "font-medium text-foreground" : "text-foreground/80",
+                      )}
+                    >
+                      {expiredAfterPayment ? "付款入口到期" : ORDER_EVENT_LABEL[ev.event_type] ?? ev.event_type}
+                    </span>
+                    <span
+                      title={preciseDateTime(time)}
+                      className="flex shrink-0 items-baseline gap-2 text-xs text-muted-foreground tabular-nums"
+                    >
+                      {delta && <span className="font-mono text-[11px]">{delta}</span>}
+                      <span>{compactTimelineTime(time, createdAt)}</span>
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      )}
+    </SectionBlock>
+  );
+  return { confirmed, paymentEvent, ended, timelineSection };
+}
+
+function OrderNote({ note, saved }: { note: AdminOrderDetail["note"]; saved: RefObject<boolean> }) {
+  const [expanded, setExpanded] = useState(() => saved.current);
+  function toggle() {
+    saved.current = !saved.current;
+    setExpanded(saved.current);
+  }
+
+  if (!note) return null;
+  const long = note.length > 120 || note.split("\n").length > 3;
+  return (
+    <MetaRow
+      label="订单备注"
+      multiline
+      value={long ? (
+        <div className="flex flex-col items-end gap-1">
+          <span className={cn(!expanded && "line-clamp-3")}>{note}</span>
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground"
+            onClick={toggle}
+          >
+            {expanded ? "收起" : "展开全部"}
+          </Button>
+        </div>
+      ) : note}
+    />
+  );
+}
+
 export function OrderDetailView(props: OrderDetailProps) {
   const { siteId = null, orderId, mode } = props;
   const queries = useDetailPair(
@@ -183,9 +280,10 @@ function OrderPane({
   const { siteName, settings } = useWorkspace();
   const systemName = settings?.display.system_name?.trim() || "PerPay";
   const getOpKey = useOperationKey();
+  // A failed refetch temporarily replaces the note with the retry screen.
+  const noteExpanded = useRef(false);
   const [dialog, setDialog] = useState<OrderDialog | null>(null);
   const [pending, run] = useDetailActions("order", siteId, orderId);
-  const [noteExpanded, setNoteExpanded] = useState(false);
   const [reminderBusyId, changeReminder] = useReminderAction(siteId, "FINANCIAL_EXCEPTION", orderId, {
     ignored: "已忽略此异常提醒",
     restored: "已恢复异常提醒",
@@ -200,13 +298,10 @@ function OrderPane({
   const order: AdminOrderDetail | undefined = detailQuery.data?.data;
   const deliveries: readonly OrderWebhookDeliveryDetail[] = deliveriesQuery.data?.data ?? [];
 
-  const eventsDesc = useMemo(
-    () => (order ? [...order.events].reverse() : []),
-    [order],
-  );
+  const history = useMemo(() => order && orderHistory(order), [order]);
 
   const view = { kind: "order", mode, backTo, backLabel: "返回订单" } as const;
-  if (detailQuery.isPending || detailQuery.error || !order) {
+  if (detailQuery.isPending || detailQuery.error || !order || !history) {
     if (detailQuery.error instanceof ApiError && detailQuery.error.status === 404) {
       return (
         <div className="flex flex-col items-start gap-3">
@@ -253,9 +348,9 @@ function OrderPane({
   const reverseTarget = activeMatches.find((match) => match.payment_match_id === reverseMatchId);
   const reversedMatches = order.reconciliation.matches.filter((m) => m.status !== "SETTLED");
 
-  const confirmedEv = eventsDesc.find((e) => e.event_type === "PAYMENT_CONFIRMED");
+  const { confirmed, ended, paymentEvent, timelineSection } = history;
   const refundMatch = order.reconciliation.matches.find(
-    (match) => match.payment_match_id === confirmedEv?.details.payment_match_id,
+    (match) => match.payment_match_id === confirmed?.details.payment_match_id,
   );
   const refundChanged = refundTarget !== null && (
     refundTarget.orderId !== order.order_id ||
@@ -263,12 +358,6 @@ function OrderPane({
     refundTarget.markVersion !== order.refund_mark.version ||
     refundTarget.match.payment_match_id !== refundMatch?.payment_match_id
   );
-  const endedEv = eventsDesc.find(
-    (e) => e.event_type === "CHECKOUT_CLOSED" || e.event_type === "CHECKOUT_EXPIRED",
-  );
-  const paymentEvent = order.payment.status === "DISPUTED"
-    ? eventsDesc.find((event) => event.event_type === "PAYMENT_DISPUTED")
-    : confirmedEv;
   const notification = order.latest_notification;
   const eventLabel = notification && {
     PAYMENT_CONFIRMED: "收款通知",
@@ -310,8 +399,8 @@ function OrderPane({
       label: paymentLabel,
       meta: paymentEvent
         ? compactTimelineTime(paymentEvent.occurred_at, order.created_at)
-        : endedEv
-          ? compactTimelineTime(endedEv.occurred_at, order.created_at)
+        : ended
+          ? compactTimelineTime(ended.occurred_at, order.created_at)
           : undefined,
       state: paymentStepState,
     },
@@ -738,7 +827,7 @@ function OrderPane({
               tone: "muted" as const,
             };
             const lastHttp =
-              [...item.attempts].reverse().find((a) => a.outcome !== "STARTED")?.http_status ??
+              item.attempts.findLast((a) => a.outcome !== "STARTED")?.http_status ??
               item.attempts.at(-1)?.http_status ??
               null;
             return (
@@ -835,62 +924,6 @@ function OrderPane({
     </SectionBlock>
   );
 
-  const timelineSection = (
-    <SectionBlock title="状态时间线">
-      {eventsDesc.length === 0 ? (
-        <p className="text-xs text-muted-foreground">暂无事件记录。</p>
-      ) : (
-        <div className="rounded-lg border bg-card px-4 py-3.5">
-          <ol className="flex flex-col">
-            {eventsDesc.map((ev, index) => {
-              const expiredAfterPayment = ev.event_type === "CHECKOUT_EXPIRED" &&
-                order.payment.status === "CONFIRMED" && confirmedEv &&
-                Date.parse(confirmedEv.occurred_at) <= Date.parse(ev.occurred_at);
-              const delta = formatElapsedDelta(order.created_at, ev.occurred_at);
-              return (
-                <li key={ev.event_id} className="flex items-stretch gap-3">
-                  <div className="flex flex-col items-center pt-1.5">
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "size-2 shrink-0 rounded-full",
-                        index === 0 && !expiredAfterPayment ? "bg-foreground" : "bg-border",
-                      )}
-                    />
-                    {index < eventsDesc.length - 1 && (
-                      <span aria-hidden="true" className="my-1 w-px flex-1 bg-border/80" />
-                    )}
-                  </div>
-                  <div
-                    className={cn(
-                      "flex min-w-0 flex-1 items-baseline justify-between gap-2 text-[13px]",
-                      index < eventsDesc.length - 1 ? "pb-3.5" : "pb-0.5",
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        expiredAfterPayment ? "text-muted-foreground" : index === 0 ? "font-medium text-foreground" : "text-foreground/80",
-                      )}
-                    >
-                      {expiredAfterPayment ? "付款入口到期" : ORDER_EVENT_LABEL[ev.event_type] ?? ev.event_type}
-                    </span>
-                    <span
-                      title={preciseDateTime(ev.occurred_at)}
-                      className="flex shrink-0 items-baseline gap-2 text-xs text-muted-foreground tabular-nums"
-                    >
-                      {delta && <span className="font-mono text-[11px]">{delta}</span>}
-                      <span>{compactTimelineTime(ev.occurred_at, order.created_at)}</span>
-                    </span>
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-        </div>
-      )}
-    </SectionBlock>
-  );
-
   const checkoutEndLabel =
     order.checkout.status === "CLOSED"
       ? "关闭时间"
@@ -959,33 +992,7 @@ function OrderPane({
         {order.order_origin === "UNATTRIBUTED" && (
           <MetaRow label="订单来源" value="历史订单，仅后台可查" />
         )}
-        {order.note && (() => {
-          const isLongNote = order.note.length > 120 || order.note.split("\n").length > 3;
-          return (
-            <MetaRow
-              label="订单备注"
-              multiline
-              value={
-                isLongNote ? (
-                  <div className="flex flex-col items-end gap-1">
-                    <span className={cn(!noteExpanded && "line-clamp-3")}>{order.note}</span>
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="xs"
-                      className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground"
-                      onClick={() => setNoteExpanded((v) => !v)}
-                    >
-                      {noteExpanded ? "收起" : "展开全部"}
-                    </Button>
-                  </div>
-                ) : (
-                  order.note
-                )
-              }
-            />
-          );
-        })()}
+        <OrderNote note={order.note} saved={noteExpanded} />
       </div>
 
       {(order.refund_mark.marked || order.refund_mark_history.length > 0) && (
