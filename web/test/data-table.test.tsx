@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { DataTable } from "@/components/data-table";
 import { compactDateTime } from "@/lib/format";
@@ -29,4 +29,32 @@ it("keeps relative dates in sync across both list layouts when unchanged rows cr
   } finally {
     clock.mockRestore();
   }
+});
+
+it("uses Shift from the checkbox activation even after a cancelled pointer gesture", () => {
+  const rows = ["a", "b", "c", "d"];
+  const change = vi.fn();
+  const view = render(
+    <DataTable
+      tableLabel="选择通知"
+      rows={rows}
+      columns={[{ id: "value", header: "通知", cell: (row) => row }]}
+      getRowId={(row) => row}
+      selectedIds={new Set(["a"])}
+      isRowSelectable={(row) => row !== "c"}
+      rowSelectionLabel={(row) => row}
+      onSelectionChange={change}
+    />,
+  );
+  const box = (name: string) => screen.getByRole("checkbox", { name });
+  fireEvent.click(box("a"));
+  fireEvent.pointerDown(box("b"), { shiftKey: true });
+  fireEvent.pointerCancel(box("b"));
+  fireEvent.click(box("d"));
+  expect(change).toHaveBeenLastCalledWith(new Set(["a", "d"]));
+  fireEvent.click(box("a"), { shiftKey: true });
+  expect(change).toHaveBeenLastCalledWith(new Set());
+  fireEvent.click(box("d"), { shiftKey: true });
+  expect(change).toHaveBeenLastCalledWith(new Set(["a", "b", "d"]));
+  view.unmount();
 });

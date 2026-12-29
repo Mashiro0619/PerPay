@@ -311,7 +311,6 @@ function TableRows<T>({
 }: DataTableProps<T>) {
   const tableContainerRef = useRef<HTMLDivElement | null>(null);
   const lastSelectedIdRef = useRef<string | null>(null);
-  const shiftHeldRef = useRef(false);
 
   // Keep active row in view when stepping via DetailSheet J/K shortcuts.
   useEffect(() => {
@@ -370,11 +369,10 @@ function TableRows<T>({
     onSelectionChange(next);
   }
 
-  function toggleOne(id: string) {
+  function toggleOne(id: string, range: boolean) {
     const anchor = lastSelectedIdRef.current;
-    const start = shiftHeldRef.current && anchor ? selectableRowIds.indexOf(anchor) : -1;
+    const start = range && anchor ? selectableRowIds.indexOf(anchor) : -1;
     const end = start < 0 ? -1 : selectableRowIds.indexOf(id);
-    shiftHeldRef.current = false;
     lastSelectedIdRef.current = id;
     const ids = end < 0 ? [id] : selectableRowIds.slice(Math.min(start, end), Math.max(start, end) + 1);
     setSelected(ids, !selectedIds?.has(id));
@@ -388,8 +386,12 @@ function TableRows<T>({
     const canSelect = selectable && (!isRowSelectable || isRowSelectable(row));
     if (canSelect) selectableRowIds.push(id);
     const label = canSelect && !loading ? rowSelectionLabel?.(row) : undefined;
-    const checkbox = (fallback: string) => canSelect && (
-      <Checkbox checked={checked} onCheckedChange={() => toggleOne(id)} aria-label={label ?? fallback} />
+    const checkbox = (desktop: boolean) => canSelect && (
+      <Checkbox
+        checked={checked}
+        aria-label={label ?? (desktop ? "选择此行" : "选择此记录")}
+        onCheckedChange={(_, { event }) => toggleOne(id, desktop && event instanceof MouseEvent && event.shiftKey)}
+      />
     );
 
     const open = !loading && onRowClick && (!isRowClickable || isRowClickable(row))
@@ -580,14 +582,7 @@ function TableRows<T>({
                     )}
                   >
                     {selectable && (
-                      <TableCell
-                        className="w-10 py-0 pl-4 pr-2"
-                        onPointerDownCapture={(e) => {
-                          shiftHeldRef.current = e.shiftKey;
-                        }}
-                      >
-                        {checkbox("选择此行")}
-                      </TableCell>
+                      <TableCell className="w-10 py-0 pl-4 pr-2">{checkbox(true)}</TableCell>
                     )}
                     {cells[index]}
                   </TableRow>
@@ -649,7 +644,7 @@ function TableRows<T>({
                     <div className="flex items-stretch">
                       {selectable && (
                         <div className="flex w-9 shrink-0 items-start justify-center pt-3.5">
-                          {checkbox("选择此记录")}
+                          {checkbox(false)}
                         </div>
                       )}
                       {click ? (
