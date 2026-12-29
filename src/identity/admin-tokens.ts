@@ -58,16 +58,24 @@ function secretRoutes(purpose: string, actions: readonly string[]) {
   return actions.map(action => `POST /sites/{clientId}/secrets/${purpose}/actions/${action}`);
 }
 
-const routeMatchers = adminScopes.flatMap(scope => adminTokenRoutes[scope].map(route => ({
-  scope,
-  pattern: new RegExp("^" + route.replace("{clientId}", "[A-Za-z0-9][A-Za-z0-9._-]{2,63}")
-    .replace(/\{(?:orderId|deliveryId)\}/g, "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}") + "$"),
-})));
+function routeSegment(segment: string) {
+  if (segment === "{clientId}") return "[A-Za-z0-9][A-Za-z0-9._-]{2,63}";
+  if (segment === "{orderId}" || segment === "{deliveryId}") {
+    return "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}";
+  }
+  return segment.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&");
+}
+
+const routeMatchers = adminScopes.map(scope => {
+  const paths = adminTokenRoutes[scope].map(route => route.split("/").map(routeSegment).join("/"));
+  return { scope, pattern: new RegExp("^(?:" + paths.join("|") + ")$") };
+});
 
 export function adminScopeFor(method: string, path: string) {
   if (!path.startsWith("/api/admin/v1/")) return null;
   const target = method + " " + path.slice("/api/admin/v1".length);
-  return routeMatchers.find(rule => rule.pattern.test(target))?.scope ?? null;
+  for (const rule of routeMatchers) if (rule.pattern.test(target)) return rule.scope;
+  return null;
 }
 
 export const createAdminTokenSchema = z.object({
