@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
   ArrowLeftIcon,
@@ -122,62 +122,28 @@ function siteMonogram(name: string, fallbackId?: string): string {
   return (chars[0] ?? "S").toUpperCase();
 }
 
-function WorkspaceBrandSwitcher() {
-  const location = useLocation();
-  const navigate = useNavigate();
-  const systemName = useSystemName();
-  const { demoReadOnly } = useAuth();
-  const { siteId, activeSite, sites, sitesLoaded, sitesHasMore, accounts } = useWorkspace();
-  const accountsBySite = useMemo(() => indexAccountsBySite(accounts), [accounts]);
-  const { isMobile, state, setOpenMobile } = useSidebar();
-  const [open, setOpen] = useState(false);
-  const cmdRef = useRef<HTMLDivElement | null>(null);
-  const searchable = sites.length > 5 || sitesHasMore;
-  const [search, setSearch] = useState("");
-  const [highlighted, setHighlighted] = useState<string>(siteId ?? ALL_SITES_COMMAND_VALUE);
+const dotColor = (tone?: string) => tone === "success" ? "bg-success-foreground"
+  : tone === "warning" ? "bg-warning-foreground" : "bg-muted-foreground/50";
+
+const WorkspaceChoices = memo(function WorkspaceChoices({
+  open, search, setSearch, searchable, siteCount, accountsBySite, selectScope,
+}: {
+  open: boolean;
+  search: string;
+  setSearch: (value: string) => void;
+  searchable: boolean;
+  siteCount: string;
+  accountsBySite: ReturnType<typeof indexAccountsBySite>;
+  selectScope: (id: string | null) => void;
+}) {
+  const { siteId, sitesHasMore } = useWorkspace();
   const { options, loading, failed } = useSiteOptions(open ? search : "");
-  const siteCount = sitesLoaded ? `${sites.length}${sitesHasMore ? "+" : ""}` : "—";
-  const collapsed = state === "collapsed" && !isMobile;
-
   const trimmedSearch = search.trim();
-  const acceptingSites = useMemo(
-    () => options.filter((site) => site.configuration.accepting_orders),
-    [options],
-  );
-  const pausedSites = useMemo(
-    () => options.filter((site) => !site.configuration.accepting_orders),
-    [options],
-  );
-
-  const handleOpenChange = (next: boolean) => {
-    setOpen(next);
-    if (next) {
-      setHighlighted(siteId ?? ALL_SITES_COMMAND_VALUE);
-    }
-  };
-
-  const selectScope = (nextSiteId: string | null) => {
-    setOpen(false);
-    setOpenMobile(false);
-    void navigate(switchScopePath(location.pathname, nextSiteId));
-  };
-
-  const activePublicId = activeSite
-    ? shortId(activeSite.api_client_id ?? activeSite.client_id)
-    : siteId
-      ? shortId(siteId)
-      : null;
-  const brandLabel = activeSite?.configuration.name ?? (siteId ? shortId(siteId) : systemName);
-  const visualSubtitle = !siteId
-    ? `全部网站 · ${siteCount}`
-    : !activeSite
-      ? "单站点"
-      : activePublicId ?? "单站点";
-  const activeStatus = activeSite && siteCollectionStatus(
-    activeSite.configuration.accepting_orders, accountsBySite.get(activeSite.client_id) ?? [],
-  );
-  const dotColor = (tone?: string) => tone === "success" ? "bg-success-foreground"
-    : tone === "warning" ? "bg-warning-foreground" : "bg-muted-foreground/50";
+  const accepting: typeof options = [];
+  const paused: typeof options = [];
+  for (const site of options) {
+    (site.configuration.accepting_orders ? accepting : paused).push(site);
+  }
 
   const renderSiteItem = (site: (typeof options)[number]) => {
     const active = siteId === site.client_id;
@@ -231,6 +197,133 @@ function WorkspaceBrandSwitcher() {
       </CommandItem>
     );
   };
+
+  function group(heading: string, sites: typeof options, more = false) {
+    if (!sites.length) return null;
+    return (
+      <>
+        <CommandSeparator className="mx-0 bg-border/70" />
+        <CommandGroup
+          heading={
+            <span className="flex items-center justify-between">
+              <span>{heading}</span>
+              {!trimmedSearch && (
+                <span className="font-mono tabular-nums">{sites.length}{more ? "+" : ""}</span>
+              )}
+            </span>
+          }
+          className="p-1 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:pt-1.5 **:[[cmdk-group-heading]]:pb-1 **:[[cmdk-group-heading]]:text-[11px] **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-muted-foreground/80"
+        >
+          {sites.map(renderSiteItem)}
+        </CommandGroup>
+      </>
+    );
+  }
+
+  return (
+    <>
+      {searchable && (
+        <CommandInput
+          variant="flush"
+          placeholder="搜索业务网站…"
+          value={search}
+          onValueChange={setSearch}
+          loading={loading}
+          onClear={() => setSearch("")}
+          maxLength={128}
+        />
+      )}
+      <CommandList
+        aria-label="工作区列表"
+        className="admin-vscroll-fade max-h-[min(23rem,max(6rem,calc(var(--available-height)-7rem)))]"
+      >
+        <CommandEmpty className="py-6 text-xs text-muted-foreground">
+          {loading ? "正在搜索…" : failed ? "搜索失败，请重试" : "未找到匹配的网站"}
+        </CommandEmpty>
+        <CommandGroup className="p-1">
+          <CommandItem
+            value={ALL_SITES_COMMAND_VALUE}
+            keywords={["全部网站", "global", "all"]}
+            onSelect={() => selectScope(null)}
+            className="gap-2.5 rounded-lg px-2 py-1.5 text-left max-md:px-2"
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                "flex size-6 shrink-0 items-center justify-center rounded-md border bg-foreground/[0.06] text-foreground",
+                siteId === null ? "border-foreground/20" : "border-transparent text-muted-foreground",
+              )}
+            >
+              <GlobeIcon className="size-3.5" aria-hidden="true" />
+            </span>
+            <span className="min-w-0 flex-1 leading-tight">
+              <span className="block truncate text-[13px] font-medium">全部网站</span>
+              <span className="block truncate text-[11px] text-muted-foreground/80">
+                汇总 {siteCount} 个站点
+              </span>
+            </span>
+            <span className="flex size-4 shrink-0 items-center justify-center">
+              {siteId === null && (
+                <CheckIcon className="size-3.5 text-foreground" aria-hidden="true" />
+              )}
+            </span>
+          </CommandItem>
+        </CommandGroup>
+        {group("未暂停", accepting, sitesHasMore)}
+        {group("已暂停", paused)}
+        {sitesHasMore && !trimmedSearch && (
+          <p className="px-3 py-1.5 text-[11px] text-muted-foreground/80">
+            仅显示首批网站，输入名称或 ID 检索全部
+          </p>
+        )}
+      </CommandList>
+    </>
+  );
+});
+
+function WorkspaceBrandSwitcher() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const systemName = useSystemName();
+  const { demoReadOnly } = useAuth();
+  const { siteId, activeSite, sites, sitesLoaded, sitesHasMore, accounts } = useWorkspace();
+  const accountsBySite = useMemo(() => indexAccountsBySite(accounts), [accounts]);
+  const { isMobile, state, setOpenMobile } = useSidebar();
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const cmdRef = useRef<HTMLDivElement | null>(null);
+  const searchable = sites.length > 5 || sitesHasMore;
+  const [highlighted, setHighlighted] = useState<string>(siteId ?? ALL_SITES_COMMAND_VALUE);
+  const siteCount = sitesLoaded ? `${sites.length}${sitesHasMore ? "+" : ""}` : "—";
+  const collapsed = state === "collapsed" && !isMobile;
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (next) {
+      setHighlighted(siteId ?? ALL_SITES_COMMAND_VALUE);
+    }
+  };
+
+  const selectScope = useCallback((nextSiteId: string | null) => {
+    setOpen(false);
+    setOpenMobile(false);
+    void navigate(switchScopePath(location.pathname, nextSiteId));
+  }, [location.pathname, navigate, setOpenMobile]);
+
+  const activePublicId = activeSite
+    ? shortId(activeSite.api_client_id ?? activeSite.client_id)
+    : siteId
+      ? shortId(siteId)
+      : null;
+  const brandLabel = activeSite?.configuration.name ?? (siteId ? shortId(siteId) : systemName);
+  const visualSubtitle = !siteId
+    ? `全部网站 · ${siteCount}`
+    : !activeSite
+      ? "单站点"
+      : activePublicId ?? "单站点";
+  const activeStatus = activeSite && siteCollectionStatus(
+    activeSite.configuration.accepting_orders, accountsBySite.get(activeSite.client_id) ?? [],
+  );
 
   return (
     <Popover
@@ -318,98 +411,15 @@ function WorkspaceBrandSwitcher() {
           onValueChange={setHighlighted}
           className="rounded-none! bg-transparent p-0"
         >
-          {searchable && (
-            <CommandInput
-              variant="flush"
-              placeholder="搜索业务网站…"
-              value={search}
-              onValueChange={setSearch}
-              loading={loading}
-              onClear={() => setSearch("")}
-              maxLength={128}
-            />
-          )}
-          <CommandList
-            aria-label="工作区列表"
-            className="admin-vscroll-fade max-h-[min(23rem,max(6rem,calc(var(--available-height)-7rem)))]"
-          >
-            <CommandEmpty className="py-6 text-xs text-muted-foreground">
-              {loading ? "正在搜索…" : failed ? "搜索失败，请重试" : "未找到匹配的网站"}
-            </CommandEmpty>
-            <CommandGroup className="p-1">
-              <CommandItem
-                value={ALL_SITES_COMMAND_VALUE}
-                keywords={["全部网站", "global", "all"]}
-                onSelect={() => selectScope(null)}
-                className="gap-2.5 rounded-lg px-2 py-1.5 text-left max-md:px-2"
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "flex size-6 shrink-0 items-center justify-center rounded-md border bg-foreground/[0.06] text-foreground",
-                    siteId === null ? "border-foreground/20" : "border-transparent text-muted-foreground",
-                  )}
-                >
-                  <GlobeIcon className="size-3.5" aria-hidden="true" />
-                </span>
-                <span className="min-w-0 flex-1 leading-tight">
-                  <span className="block truncate text-[13px] font-medium">全部网站</span>
-                  <span className="block truncate text-[11px] text-muted-foreground/80">
-                    汇总 {siteCount} 个站点
-                  </span>
-                </span>
-                <span className="flex size-4 shrink-0 items-center justify-center">
-                  {siteId === null && (
-                    <CheckIcon className="size-3.5 text-foreground" aria-hidden="true" />
-                  )}
-                </span>
-              </CommandItem>
-            </CommandGroup>
-            {acceptingSites.length > 0 && (
-              <>
-                <CommandSeparator className="mx-0 bg-border/70" />
-                <CommandGroup
-                  heading={
-                    <span className="flex items-center justify-between">
-                      <span>未暂停</span>
-                      {!trimmedSearch && (
-                        <span className="font-mono tabular-nums">
-                          {acceptingSites.length}
-                          {sitesHasMore ? "+" : ""}
-                        </span>
-                      )}
-                    </span>
-                  }
-                  className="p-1 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:pt-1.5 **:[[cmdk-group-heading]]:pb-1 **:[[cmdk-group-heading]]:text-[11px] **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-muted-foreground/80"
-                >
-                  {acceptingSites.map(renderSiteItem)}
-                </CommandGroup>
-              </>
-            )}
-            {pausedSites.length > 0 && (
-              <>
-                <CommandSeparator className="mx-0 bg-border/70" />
-                <CommandGroup
-                  heading={
-                    <span className="flex items-center justify-between">
-                      <span>已暂停</span>
-                      {!trimmedSearch && (
-                        <span className="font-mono tabular-nums">{pausedSites.length}</span>
-                      )}
-                    </span>
-                  }
-                  className="p-1 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:pt-1.5 **:[[cmdk-group-heading]]:pb-1 **:[[cmdk-group-heading]]:text-[11px] **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-muted-foreground/80"
-                >
-                  {pausedSites.map(renderSiteItem)}
-                </CommandGroup>
-              </>
-            )}
-            {sitesHasMore && !trimmedSearch && (
-              <p className="px-3 py-1.5 text-[11px] text-muted-foreground/80">
-                仅显示首批网站，输入名称或 ID 检索全部
-              </p>
-            )}
-          </CommandList>
+          <WorkspaceChoices
+            open={open}
+            search={search}
+            setSearch={setSearch}
+            searchable={searchable}
+            siteCount={siteCount}
+            accountsBySite={accountsBySite}
+            selectScope={selectScope}
+          />
         </Command>
         <Separator className="bg-border/70" />
         <div
