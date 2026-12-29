@@ -807,11 +807,11 @@ export class ReconciliationStore {
 
       const operation = insertFinancialOperation(connection, request);
       const amount = toSafeInteger(order.received_amount_cents, "received amount");
-      postAccountingTransaction(connection, operation, "REVERSAL", amount);
+      const posting = postAccountingTransaction(connection, operation, amount);
       const reversed = reverseMatch(connection).run(operation.financialOperationId, now, now, match.paymentMatchId);
       assertChangedOnce(reversed.changes, "payment match reversal");
       setLedgerState(connection, entry, "CONFLICT", now);
-      recordPaymentEvents(connection, order, operation, amount, { payment_match_id: match.paymentMatchId });
+      recordPaymentEvents(connection, order, posting, { payment_match_id: match.paymentMatchId });
       ensureException(connection, {
         providerAccountKey: entry.provider_account_key,
         exceptionType: "RECONCILIATION_CONFLICT",
@@ -1947,7 +1947,7 @@ function settleCredit(
 ): void {
   const { financialOperationId, createdAt: now } = operation;
   const amount = toSafeInteger(entry.amount_cents, "ledger amount");
-  postAccountingTransaction(connection, operation, "SETTLEMENT", amount);
+  const posting = postAccountingTransaction(connection, operation, amount);
   const match = addPaymentMatch(connection).run(
     paymentMatchId,
     entry.ledger_entry_id,
@@ -1964,7 +1964,7 @@ function settleCredit(
   const manual = proof.evidenceType === "MANUAL";
   assertChangedOnce(match.changes, manual ? "manual payment match insert" : "automatic payment match insert");
   setLedgerState(connection, entry, "ALLOCATED", now);
-  recordPaymentEvents(connection, order, operation, amount, manual
+  recordPaymentEvents(connection, order, posting, manual
     ? { payment_match_id: paymentMatchId, evidence_type: "MANUAL" }
     : { payment_match_id: paymentMatchId, candidate_id: proof.candidateId, evidence_type: "AMOUNT_INFERRED" });
   resolveSettlementExceptions(connection, operation, paymentMatchId, order.payment_status === "DISPUTED");
@@ -2011,18 +2011,21 @@ const postTransaction = statementFor(`
 function postAccountingTransaction(
   connection: DatabaseSync,
   operation: FinancialOperation,
-  type: "SETTLEMENT" | "REVERSAL",
   amountCents: number,
-): void {
+) {
   const { financialOperationId, orderId, ledgerEntryId, createdAt } = operation;
   if (!orderId || !ledgerEntryId) throw new Error("accounting operation is missing payment facts");
+  const settlement = operation.operationType === "AUTO_SETTLEMENT" || operation.operationType === "MANUAL_SETTLEMENT";
+  if (!settlement && operation.operationType !== "REVERSE_SETTLEMENT") {
+    throw new Error("accounting operation has no settlement direction");
+  }
   const transactionId = randomUUID();
   const transaction = addTransaction(connection).run(
     transactionId,
     financialOperationId,
     orderId,
     ledgerEntryId,
-    type,
+    settlement ? "SETTLEMENT" : "REVERSAL",
     createdAt,
   );
   assertChangedOnce(transaction.changes, "ledger transaction insert");
@@ -2041,11 +2044,11 @@ function postAccountingTransaction(
     );
     assertChangedOnce(posting.changes, `${side.toLowerCase()} posting insert`);
   };
-  const settlement = type === "SETTLEMENT";
   record("DEBIT", settlement ? "PROVIDER_CASH" : "ORDER_SETTLEMENT");
   record("CREDIT", settlement ? "ORDER_SETTLEMENT" : "PROVIDER_CASH");
   const posted = postTransaction(connection).run(createdAt, transactionId);
   assertChangedOnce(posted.changes, "ledger transaction post");
+  return { financialOperationId, now: createdAt, receivedAmountCents: amountCents, confirmed: settlement };
 }
 
 type PaymentEventDetails =
@@ -2063,59 +2066,6 @@ const addOrderEvent = statementFor(`
     event_id, order_id, sequence, event_type, occurred_at, details_json, details_fingerprint
   ) VALUES (?, ?, ?, ?, ?, ?, ?)
 `);
-
-// The order journal and outbox must describe the very same version and evidence.
-function recordPaymentEvents(
-  connection: DatabaseSync,
-  order: OrderDecisionRow,
-  operation: FinancialOperation,
-  receivedAmountCents: number,
-  details: PaymentEventDetails,
-): void {
-  const now = operation.createdAt;
-  const reversal = operation.operationType === "REVERSE_SETTLEMENT";
-  const eventType = reversal ? "PAYMENT_DISPUTED" : "PAYMENT_CONFIRMED";
-  const paymentStatus = reversal ? "DISPUTED" : "CONFIRMED";
-  const paymentBasis = reversal
-    ? order.payment_basis
-    : details.evidence_type === "MANUAL" ? "MANUAL" : "INFERRED";
-  const version = toSafeInteger(order.version, "order version") + 1;
-  const updated = changeOrderPayment(connection).run(
-    paymentStatus,
-    paymentBasis,
-    receivedAmountCents,
-    now,
-    order.order_id,
-    order.version,
-    order.payment_status,
-  );
-  assertChangedOnce(updated.changes, "payment order state update");
-
-  const json = JSON.stringify({ financial_operation_id: operation.financialOperationId, ...details });
-  const event = addOrderEvent(connection).run(
-    randomUUID(),
-    order.order_id,
-    version,
-    eventType,
-    now,
-    json,
-    orderEventDetailsFingerprint(json),
-  );
-  assertChangedOnce(event.changes, "payment order event insert");
-  insertOutboxEvent(connection, {
-    operation,
-    order: {
-      ...order,
-      received_amount_cents: BigInt(receivedAmountCents),
-      payment_status: paymentStatus,
-      payment_basis: paymentBasis,
-      version,
-    },
-    eventType,
-    eventDetails: details,
-    now,
-  });
-}
 
 // The two history rows are trigger writes. SQLite's changes count covers
 // only the parent write, so verify both before publishing the decision.
@@ -2144,60 +2094,86 @@ const addOutboxEvent = statementFor(`
   ) VALUES (?, ?, 'PAYMENT_ORDER', ?, ?, ?, ?, ?, ?)
 `);
 
-function insertOutboxEvent(
+// The order journal and outbox must describe the very same version and evidence.
+function recordPaymentEvents(
   connection: DatabaseSync,
-  input: {
-    readonly operation: FinancialOperation;
-    readonly order: OrderDecisionRow;
-    readonly eventType: "PAYMENT_CONFIRMED" | "PAYMENT_DISPUTED";
-    readonly eventDetails: PaymentEventDetails;
-    readonly now: number;
-  },
+  order: OrderDecisionRow,
+  posting: ReturnType<typeof postAccountingTransaction>,
+  details: PaymentEventDetails,
 ): void {
+  const { financialOperationId, now, receivedAmountCents, confirmed } = posting;
+  const eventType = confirmed ? "PAYMENT_CONFIRMED" : "PAYMENT_DISPUTED";
+  const paymentStatus = confirmed ? "CONFIRMED" : "DISPUTED";
+  const paymentBasis = confirmed
+    ? details.evidence_type === "MANUAL" ? "MANUAL" : "INFERRED"
+    : order.payment_basis;
+  const version = toSafeInteger(order.version, "order version") + 1;
+  const updated = changeOrderPayment(connection).run(
+    paymentStatus,
+    paymentBasis,
+    receivedAmountCents,
+    now,
+    order.order_id,
+    order.version,
+    order.payment_status,
+  );
+  assertChangedOnce(updated.changes, "payment order state update");
+
+  const json = JSON.stringify({ financial_operation_id: financialOperationId, ...details });
+  const event = addOrderEvent(connection).run(
+    randomUUID(),
+    order.order_id,
+    version,
+    eventType,
+    now,
+    json,
+    orderEventDetailsFingerprint(json),
+  );
+  assertChangedOnce(event.changes, "payment order event insert");
+
   const outboxEventId = randomUUID();
   const payloadJson = JSON.stringify({
     schema: "perpay:outbox-event:v2",
     event_id: outboxEventId,
-    event_type: input.eventType,
-    financial_operation_id: input.operation.financialOperationId,
-    order_id: input.order.order_id,
-    merchant_order_no: input.order.merchant_order_no,
-    product_name: input.order.product_name,
-    note: input.order.note,
-    requested_amount_cents: toSafeInteger(input.order.requested_amount_cents, "requested amount"),
-    payable_amount_cents: toSafeInteger(input.order.payable_amount_cents, "payable amount"),
-    received_amount_cents: toSafeInteger(input.order.received_amount_cents, "received amount"),
-    currency: input.order.currency,
-    payment_status: input.order.payment_status,
-    payment_basis: input.order.payment_basis,
-    refund_status: input.order.refund_status,
-    event_details: input.eventDetails,
-    order_version: toSafeInteger(input.order.version, "order version"),
-    occurred_at: input.now,
+    event_type: eventType,
+    financial_operation_id: financialOperationId,
+    order_id: order.order_id,
+    merchant_order_no: order.merchant_order_no,
+    product_name: order.product_name,
+    note: order.note,
+    requested_amount_cents: toSafeInteger(order.requested_amount_cents, "requested amount"),
+    payable_amount_cents: toSafeInteger(order.payable_amount_cents, "payable amount"),
+    received_amount_cents: toSafeInteger(receivedAmountCents, "received amount"),
+    currency: order.currency,
+    payment_status: paymentStatus,
+    payment_basis: paymentBasis,
+    refund_status: order.refund_status,
+    event_details: details,
+    order_version: toSafeInteger(version, "order version"),
+    occurred_at: now,
   });
   const inserted = addOutboxEvent(connection).run(
     outboxEventId,
-    input.operation.financialOperationId,
-    input.order.order_id,
-    input.order.version,
-    input.eventType,
+    financialOperationId,
+    order.order_id,
+    version,
+    eventType,
     payloadJson,
     outboxPayloadFingerprint(payloadJson),
-    input.now,
+    now,
   );
   assertChangedOnce(inserted.changes, "outbox event insert");
-  const confirmed = input.eventType === "PAYMENT_CONFIRMED";
   const recorded = recordedHistory(connection).get(
-    input.eventDetails.payment_match_id,
-    input.order.order_id,
-    input.operation.financialOperationId,
+    details.payment_match_id,
+    order.order_id,
+    financialOperationId,
     confirmed ? "SETTLED" : "REVERSED",
   );
   if (!recorded || (requiresNativeEventLog(connection) &&
-    !recordedFeed(connection).get(outboxEventId, input.order.order_id))) {
+    !recordedFeed(connection).get(outboxEventId, order.order_id))) {
     throw new Error("settlement history was not persisted");
   }
-  enqueueFirstDelivery(connection, input.order.order_id, outboxEventId, confirmed, input.now);
+  enqueueFirstDelivery(connection, order.order_id, outboxEventId, confirmed, now);
 }
 
 function decisionResult(
