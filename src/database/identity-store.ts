@@ -190,6 +190,34 @@ function configuredKey(row: ClientRow | undefined): ApiClientKey | undefined {
   };
 }
 
+const sourceLimit = statementFor(`
+  SELECT failure_count, blocked_until, window_started_at FROM admin_auth_limits WHERE source_hash = ?
+`);
+const anonymousBudget = statementFor(`
+  SELECT theoretical_arrival_at, updated_at FROM anonymous_password_budget WHERE singleton_key = 1
+`);
+const updateBudget = statementFor(`
+  UPDATE anonymous_password_budget SET theoretical_arrival_at = ?, updated_at = ? WHERE singleton_key = 1
+`);
+const saveFailure = statementFor(`
+  INSERT INTO admin_auth_limits(source_hash, window_started_at, failure_count, blocked_until, updated_at)
+  VALUES (?, ?, ?, ?, ?)
+  ON CONFLICT(source_hash) DO UPDATE SET
+    window_started_at = excluded.window_started_at,
+    failure_count = excluded.failure_count,
+    blocked_until = excluded.blocked_until,
+    updated_at = excluded.updated_at
+`);
+const retainFailures = statementFor(`
+  UPDATE admin_auth_limits SET window_started_at = ?, failure_count = ?, blocked_until = ?, updated_at = ?
+   WHERE source_hash = ?
+`);
+const clearLimit = statementFor("DELETE FROM admin_auth_limits WHERE source_hash = ?");
+const pruneLimits = statementFor("DELETE FROM admin_auth_limits WHERE updated_at <= ? AND blocked_until <= ?");
+const pruneSessions = statementFor(`
+  DELETE FROM admin_sessions WHERE max(absolute_expires_at, coalesce(revoked_at, 0)) <= ?
+`);
+
 export class IdentityReadTransaction {
   protected readonly connection: DatabaseSync;
 
@@ -252,13 +280,7 @@ export class IdentityReadTransaction {
   }
 
   authLimit(sourceHash: string): AuthLimit | undefined {
-    const row = this.connection
-      .prepare(
-        "SELECT failure_count, blocked_until, window_started_at FROM admin_auth_limits WHERE source_hash = ?",
-      )
-      .get(sourceHash) as
-      | { failure_count: number | bigint; blocked_until: number | bigint; window_started_at: number | bigint }
-      | undefined;
+    const row = sourceLimit(this.connection).get(sourceHash);
     if (!row) return undefined;
     return {
       failureCount: Number(row.failure_count),
@@ -303,9 +325,7 @@ export class IdentityTransaction extends IdentityReadTransaction {
     if (!Number.isSafeInteger(now) || now < 0) {
       throw new RangeError("anonymous password budget time is invalid");
     }
-    const row = this.connection.prepare(
-      "SELECT theoretical_arrival_at, updated_at FROM anonymous_password_budget WHERE singleton_key = 1",
-    ).get() as { theoretical_arrival_at: bigint | number; updated_at: bigint | number } | undefined;
+    const row = anonymousBudget(this.connection).get();
     if (!row) throw new Error("anonymous password budget is missing");
     const previousArrival = Number(row.theoretical_arrival_at);
     const previousTime = Number(row.updated_at);
@@ -321,9 +341,7 @@ export class IdentityTransaction extends IdentityReadTransaction {
     if (!Number.isSafeInteger(nextArrival)) {
       throw new RangeError("anonymous password budget time is outside the safe integer range");
     }
-    const { changes } = this.connection.prepare(
-      "UPDATE anonymous_password_budget SET theoretical_arrival_at = ?, updated_at = ? WHERE singleton_key = 1",
-    ).run(nextArrival, effectiveNow);
+    const { changes } = updateBudget(this.connection).run(nextArrival, effectiveNow);
     assertChangedOnce(changes, "anonymous password budget update");
     return undefined;
   }
@@ -442,29 +460,18 @@ export class IdentityTransaction extends IdentityReadTransaction {
   recordAuthFailure(sourceHash: string, now: number): AuthLimit {
     this.pruneIdentityState(now);
     const existing = this.authLimit(sourceHash);
-    const inWindow = existing !== undefined && now - existing.windowStartedAt < AUTH_WINDOW_MS;
-    const failureCount = inWindow ? existing.failureCount + 1 : 1;
-    const windowStartedAt = inWindow ? existing.windowStartedAt : now;
-    const delay = authFailureDelay(failureCount);
-    const blockedUntil = now + delay;
-    const { changes } = this.connection
-      .prepare(
-        `INSERT INTO admin_auth_limits(
-           source_hash, window_started_at, failure_count, blocked_until, updated_at
-         ) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(source_hash) DO UPDATE SET
-           window_started_at = excluded.window_started_at,
-           failure_count = excluded.failure_count,
-           blocked_until = excluded.blocked_until,
-           updated_at = excluded.updated_at`,
-      )
-      .run(sourceHash, windowStartedAt, failureCount, blockedUntil, now);
+    const next = existing && now - existing.windowStartedAt < AUTH_WINDOW_MS
+      ? failureWindow(now, existing.failureCount + 1, existing.windowStartedAt)
+      : failureWindow(now, 1);
+    const { changes } = saveFailure(this.connection).run(
+      sourceHash, next.windowStartedAt, next.failureCount, next.blockedUntil, now,
+    );
     assertChangedOnce(changes, "authentication failure record");
-    return { failureCount, blockedUntil, windowStartedAt };
+    return next;
   }
 
   resetAuthLimit(sourceHash: string): void {
-    this.connection.prepare("DELETE FROM admin_auth_limits WHERE source_hash = ?").run(sourceHash);
+    clearLimit(this.connection).run(sourceHash);
   }
 
   resetAuthLimitThrough(sourceHash: string, observed: AuthLimit, now: number): AuthLimit | undefined {
@@ -481,29 +488,17 @@ export class IdentityTransaction extends IdentityReadTransaction {
       this.resetAuthLimit(sourceHash);
       return undefined;
     }
-    const blockedUntil = now + authFailureDelay(remaining);
-    const { changes } = this.connection.prepare(
-      `UPDATE admin_auth_limits
-          SET window_started_at = ?, failure_count = ?, blocked_until = ?, updated_at = ?
-        WHERE source_hash = ?`,
-    ).run(now, remaining, blockedUntil, now, sourceHash);
+    const next = failureWindow(now, remaining);
+    const { changes } = retainFailures(this.connection).run(
+      next.windowStartedAt, next.failureCount, next.blockedUntil, now, sourceHash,
+    );
     assertChangedOnce(changes, "authentication failure reset");
-    return { failureCount: remaining, blockedUntil, windowStartedAt: now };
+    return next;
   }
 
   pruneIdentityState(now: number): void {
-    this.connection
-      .prepare(
-        `DELETE FROM admin_sessions
-          WHERE max(absolute_expires_at, coalesce(revoked_at, 0)) <= ?`,
-      )
-      .run(now - SESSION_RECORD_RETENTION_MS);
-    this.connection
-      .prepare(
-        `DELETE FROM admin_auth_limits
-          WHERE updated_at <= ? AND blocked_until <= ?`,
-      )
-      .run(now - AUTH_WINDOW_MS, now);
+    pruneSessions(this.connection).run(now - SESSION_RECORD_RETENTION_MS);
+    pruneLimits(this.connection).run(now - AUTH_WINDOW_MS, now);
   }
 
   // Orders need an owner even before the administrator issues an API credential.
@@ -679,11 +674,10 @@ export function appendAuditEvent(
   return { sequence, eventId };
 }
 
-function authFailureDelay(failureCount: number): number {
-  const exponent = Math.max(0, failureCount - AUTH_FAILURE_THRESHOLD);
-  return failureCount >= AUTH_FAILURE_THRESHOLD
-    ? Math.min(AUTH_WINDOW_MS, 30_000 * 2 ** Math.min(exponent, 5))
-    : 0;
+function failureWindow(now: number, failureCount: number, windowStartedAt = now): AuthLimit {
+  const exponent = failureCount - AUTH_FAILURE_THRESHOLD;
+  const delay = exponent >= 0 ? Math.min(AUTH_WINDOW_MS, 30_000 * 2 ** Math.min(exponent, 5)) : 0;
+  return { failureCount, blockedUntil: now + delay, windowStartedAt };
 }
 
 function validateAuditInput(input: AuditInput): void {
