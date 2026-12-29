@@ -1499,6 +1499,16 @@ describe("pre-release audit UI regressions", () => {
     expect(save.disabled).toBe(true);
     await user.click(save);
     expect(saveRefundSpy).not.toHaveBeenCalled();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(screen.getByRole("button", { name: "更多操作" }));
+    await user.click(await screen.findByRole("menuitem", { name: /标记.*退款|人工退款标记/ }));
+    expect(await screen.findByPlaceholderText(/支付宝退款单号/)).toHaveValue("");
+    await user.click(screen.getByRole("button", { name: "保存标记" }));
+    expect(saveRefundSpy).toHaveBeenCalledWith(null, "ord_refund_lock", expect.objectContaining({
+      version: 2, payment_match_id: "receipt-1", marked: true,
+    }));
   });
 
   it("snapshots site.revision in SiteIntegrationPanel secret rotate and Client ID rename dialogs", async () => {

@@ -151,6 +151,7 @@ type OrderDialog =
       orderId: string;
       orderVersion: number;
       markVersion: number;
+      initialNote: string;
       match: AdminOrderDetail["reconciliation"]["matches"][number];
     };
 
@@ -184,8 +185,6 @@ function OrderPane({
   const getOpKey = useOperationKey();
   const [dialog, setDialog] = useState<OrderDialog | null>(null);
   const [pending, run] = useDetailActions("order", siteId, orderId);
-  const [refundMarked, setRefundMarked] = useState(false);
-  const [refundNote, setRefundNote] = useState("");
   const [noteExpanded, setNoteExpanded] = useState(false);
   const [reminderBusyId, changeReminder] = useReminderAction(siteId, "FINANCIAL_EXCEPTION", orderId, {
     ignored: "已忽略此异常提醒",
@@ -367,23 +366,21 @@ function OrderPane({
       orderId: order.order_id,
       orderVersion: order.version,
       markVersion: order.refund_mark.version,
+      initialNote: order.refund_mark.note ?? "",
       match: refundMatch,
     });
-    // Opening from "标记已退款" on an unmarked order defaults the switch ON so saving actually marks it.
-    setRefundMarked(true);
-    setRefundNote(order.refund_mark.note ?? "");
   };
 
-  const handleSaveRefundMark = () => {
+  const handleSaveRefundMark = (marked: boolean, note: string) => {
     if (staleOrder || !refundTarget || refundChanged) return;
     const payload = {
       version: refundTarget.markVersion,
       order_version: refundTarget.orderVersion,
       payment_match_id: refundTarget.match.payment_match_id,
-      marked: refundMarked,
-      ...(refundNote.trim() ? { note: refundNote.trim() } : {}),
+      marked,
+      ...(note ? { note } : {}),
     };
-    const success = refundMarked ? "已标记为已退款" : "已取消退款标记";
+    const success = marked ? "已标记为已退款" : "已取消退款标记";
     return confirm("更新退款标记失败", success, payload, operation_id => setOrderRefundMark(siteId, refundTarget.orderId, {
       operation_id,
       ...payload,
@@ -1135,76 +1132,14 @@ function OrderPane({
               仅记录已在线下完成的退款，{systemName} 不会发起退款或转账。请在支付宝退回资金后再登记。
             </DialogDescription>
           </DialogHeader>
-          <form
-            className="flex flex-col gap-4"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleSaveRefundMark();
-            }}
-          >
-            {refundTarget && (
-              <div className="flex min-w-0 flex-col gap-1 text-sm">
-                <span>
-                  {refundTarget.match.status === "REVERSED" ? "最近一次已撤销的收款" : "本次收款"}
-                  {" · "}{money(refundTarget.match.ledger_entry.amount_cents)}
-                </span>
-                <span className="text-muted-foreground">{preciseDateTime(refundTarget.match.ledger_entry.occurred_at)}</span>
-                <span className="break-all text-muted-foreground">流水号 {refundTarget.match.ledger_entry.external_event_id}</span>
-              </div>
-            )}
-            {refundChanged && (
-              <p role="alert" className="text-sm text-destructive">
-                订单、收款关联或退款标记已变化，请关闭窗口并重新核对。
-              </p>
-            )}
-            <Field
-              orientation="horizontal"
-              className="justify-between rounded-lg border border-border/80 bg-muted/35 p-3"
-            >
-              <FieldLabel htmlFor="refund-mark-switch" className="font-medium">
-                标记为已退款
-              </FieldLabel>
-              <Switch
-                id="refund-mark-switch"
-                checked={refundMarked}
-                onCheckedChange={(v) => setRefundMarked(Boolean(v))}
-                disabled={refundSaving}
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="refund-mark-note">备注（可选）</FieldLabel>
-              <Textarea
-                id="refund-mark-note"
-                rows={3}
-                maxLength={500}
-                value={refundNote}
-                onChange={(e) => setRefundNote(e.target.value)}
-                placeholder="填写支付宝退款单号或说明…"
-                disabled={refundSaving}
-              />
-            </Field>
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={refundSaving}
-                onClick={() => dismiss(false)}
-              >
-                取消
-              </Button>
-              <Button
-                type="submit"
-                disabled={
-                  refundSaving ||
-                  refundChanged ||
-                  (refundMarked === order.refund_mark.marked &&
-                    refundNote.trim() === (order.refund_mark.note ?? "").trim())
-                }
-              >
-                <ButtonBusyContent pending={refundSaving}>保存标记</ButtonBusyContent>
-              </Button>
-            </DialogFooter>
-          </form>
+          <RefundMarkForm
+            target={refundTarget}
+            current={order.refund_mark}
+            changed={refundChanged}
+            saving={refundSaving}
+            onCancel={() => dismiss(false)}
+            onSave={handleSaveRefundMark}
+          />
         </DialogContent>
       </Dialog>
 
@@ -1223,5 +1158,92 @@ function OrderPane({
         value={order}
       />
     </>
+  );
+}
+
+function RefundMarkForm({ target, current, changed, saving, onCancel, onSave }: {
+  target: Extract<OrderDialog, { kind: "refund" }> | null;
+  current: AdminOrderDetail["refund_mark"];
+  changed: boolean;
+  saving: boolean;
+  onCancel: () => void;
+  onSave: (marked: boolean, note: string) => void;
+}) {
+  // A new opening owns a new snapshot, including during an unfinished exit animation.
+  const initial = () => ({ target, marked: true, note: target?.initialNote ?? "" });
+  const [draft, setDraft] = useState(initial);
+  if (target && target !== draft.target) setDraft(initial);
+
+  return (
+    <form
+      className="flex flex-col gap-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSave(draft.marked, draft.note.trim());
+      }}
+    >
+      {target && (
+        <div className="flex min-w-0 flex-col gap-1 text-sm">
+          <span>
+            {target.match.status === "REVERSED" ? "最近一次已撤销的收款" : "本次收款"}
+            {" · "}{money(target.match.ledger_entry.amount_cents)}
+          </span>
+          <span className="text-muted-foreground">{preciseDateTime(target.match.ledger_entry.occurred_at)}</span>
+          <span className="break-all text-muted-foreground">流水号 {target.match.ledger_entry.external_event_id}</span>
+        </div>
+      )}
+      {changed && (
+        <p role="alert" className="text-sm text-destructive">
+          订单、收款关联或退款标记已变化，请关闭窗口并重新核对。
+        </p>
+      )}
+      <Field
+        orientation="horizontal"
+        className="justify-between rounded-lg border border-border/80 bg-muted/35 p-3"
+      >
+        <FieldLabel htmlFor="refund-mark-switch" className="font-medium">
+          标记为已退款
+        </FieldLabel>
+        <Switch
+          id="refund-mark-switch"
+          checked={draft.marked}
+          onCheckedChange={(v) => setDraft({ ...draft, marked: Boolean(v) })}
+          disabled={saving}
+        />
+      </Field>
+      <Field>
+        <FieldLabel htmlFor="refund-mark-note">备注（可选）</FieldLabel>
+        <Textarea
+          id="refund-mark-note"
+          rows={3}
+          maxLength={500}
+          value={draft.note}
+          onChange={(e) => setDraft({ ...draft, note: e.target.value })}
+          placeholder="填写支付宝退款单号或说明…"
+          disabled={saving}
+        />
+      </Field>
+      <DialogFooter>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={saving}
+          onClick={onCancel}
+        >
+          取消
+        </Button>
+        <Button
+          type="submit"
+          disabled={
+            saving ||
+            changed ||
+            (draft.marked === current.marked &&
+              draft.note.trim() === (current.note ?? "").trim())
+          }
+        >
+          <ButtonBusyContent pending={saving}>保存标记</ButtonBusyContent>
+        </Button>
+      </DialogFooter>
+    </form>
   );
 }
