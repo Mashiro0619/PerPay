@@ -1292,18 +1292,21 @@ function readRawPageByFingerprints(
   return row ? mapRawPage(row) : null;
 }
 
+// Find the largest sequence for this request first. Reading a wide row for
+// every historical observation also forces a sort on repeated pages.
 const latestObservation = statementFor(`
-  SELECT page.raw_page_id, page.ingest_run_id, page.provider_account_key,
-         page.window_start, page.window_end, page.page_no, page.page_size,
-         page.total_size, page.has_more, page.request_fingerprint,
-         page.response_fingerprint, page.http_status, page.signature_verified,
-         page.trace_id, page.received_at,
-         observation.disposition, observation.observation_sequence, observation.ingest_segment_id
-    FROM ingest_run_page_observations AS observation
-    JOIN provider_raw_pages AS page ON page.raw_page_id = observation.raw_page_id
-   WHERE page.provider_account_key = ? AND page.request_fingerprint = ?
-   ORDER BY observation.observation_sequence DESC
-   LIMIT 1
+  SELECT ${RAW_PAGE_COLUMNS}, disposition, observation_sequence, ingest_segment_id
+    FROM provider_raw_pages
+    JOIN (
+      SELECT raw_page_id, disposition, observation_sequence, ingest_segment_id
+        FROM ingest_run_page_observations
+       WHERE observation_sequence = (
+         SELECT MAX(observation_sequence)
+           FROM provider_raw_pages AS page
+           CROSS JOIN ingest_run_page_observations AS observation USING (raw_page_id)
+          WHERE page.provider_account_key = ? AND page.request_fingerprint = ?
+       )
+    ) USING (raw_page_id)
 `);
 
 function readLatestPageObservation(
@@ -1362,8 +1365,7 @@ function acceptPageEvents(
 ): PageNormalizationResult[] {
   const { providerAccountKey, rawPageId } = retained.page;
   if (retained.alreadyProcessed) {
-    const row = rawEventCount(connection).get(rawPageId) as { count: bigint | number };
-    if (toSafeInteger(row.count, "provider raw event count") !== details.length) {
+    if (countPageEvents(connection, rawPageId) !== details.length) {
       throw new Error("duplicate accepted leaf does not contain its stored raw events");
     }
     return [];
@@ -2206,15 +2208,18 @@ function retainSegmentPage(
       now: prepared.now,
     });
   } else {
-    const { processed, count } = priorPageEvidence(connection, retainedPage.rawPageId);
+    // The latest observation already proves the page exists. A rejected
+    // variant may also have been accepted earlier in the same history.
+    const processed = latest.disposition === "PROCESSED" ||
+      Boolean(processedPage(connection).get(retainedPage.rawPageId));
     const expected = processed && !page.hasMore ? page.details.length : 0;
-    if (count !== expected) {
+    if (countPageEvents(connection, retainedPage.rawPageId) !== expected) {
       throw new Error("duplicate provider segment raw event count is inconsistent");
     }
     retained = {
       page: retainedPage,
       observation: latest.disposition === "REJECTED_VARIANT" ? "confirmed_variant" : "duplicate",
-      alreadyProcessed: latest.disposition === "PROCESSED" || processed,
+      alreadyProcessed: processed,
     };
   }
 
@@ -2437,25 +2442,13 @@ function latestOccurredAtForRun(connection: DatabaseSync, ingestRunId: string): 
 }
 
 const rawEventCount = statementFor("SELECT COUNT(*) AS count FROM provider_raw_events WHERE raw_page_id = ?");
-const priorPage = statementFor(`
-  SELECT COUNT(*) AS observation_count, COALESCE(MAX(disposition = 'PROCESSED'), 0) AS was_processed,
-         (SELECT COUNT(*) FROM provider_raw_events WHERE raw_page_id = ?) AS event_count
-    FROM ingest_run_page_observations WHERE raw_page_id = ?
+const processedPage = statementFor(`
+  SELECT 1 FROM ingest_run_page_observations WHERE raw_page_id = ? AND disposition = 'PROCESSED' LIMIT 1
 `);
 
-function priorPageEvidence(connection: DatabaseSync, rawPageId: string) {
-  const row = priorPage(connection).get(rawPageId, rawPageId) as {
-    observation_count: bigint | number;
-    was_processed: bigint | number;
-    event_count: bigint | number;
-  };
-  if (toSafeInteger(row.observation_count, "provider page observation count") < 1) {
-    throw new Error("stored provider page has no observation evidence");
-  }
-  return {
-    processed: toSafeInteger(row.was_processed, "provider page processed state") === 1,
-    count: toSafeInteger(row.event_count, "provider raw event count"),
-  };
+function countPageEvents(connection: DatabaseSync, rawPageId: string) {
+  const row = rawEventCount(connection).get(rawPageId) as { count: bigint | number };
+  return toSafeInteger(row.count, "provider raw event count");
 }
 
 function completeSegmentRun(
