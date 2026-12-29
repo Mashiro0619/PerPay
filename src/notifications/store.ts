@@ -21,7 +21,7 @@ import { appendAuditEvent } from "../database/identity-store.ts";
 import { enqueueDelivery, LIVE_NOTIFICATION_TARGET } from "./live-target.ts";
 import { prepareWebhookBodyV2 } from "../orders/native.ts";
 import { searchRows } from "../database/search.ts";
-import { activeDeliveryCounts } from "./queue-counts.ts";
+import { deliveryCounts } from "./queue-counts.ts";
 import { prepareDispatchIndex } from "./dispatch-index.ts";
 import {
   MAX_WEBHOOK_BATCH_ITEMS,
@@ -286,21 +286,7 @@ export class WebhookStore {
     readonly retryWait: number;
   } {
     return this.#database.read((connection) => {
-      const activePending = options.activePendingOnly === true;
-      const row = (activePending
-        ? activeDeliveryCounts(connection)
-        : connection.prepare(`SELECT
-             COALESCE(SUM(delivery.status = 'PENDING'), 0) AS queued,
-             COALESCE(SUM(delivery.status = 'LEASED'), 0) AS leased,
-             COALESCE(SUM(delivery.status = 'RETRY_WAIT'), 0) AS retry_wait,
-             COALESCE(SUM(
-               delivery.status = 'DEAD_LETTER' AND NOT EXISTS (
-                 SELECT 1 FROM webhook_deliveries AS successor
-                  WHERE successor.predecessor_delivery_id = delivery.delivery_id
-               )
-             ), 0) AS dead
-             FROM webhook_deliveries AS delivery
-            WHERE delivery.status IN ('PENDING', 'LEASED', 'RETRY_WAIT', 'DEAD_LETTER')`).get()) as {
+      const row = deliveryCounts(connection, options.activePendingOnly === true) as {
         queued: bigint | number;
         leased: bigint | number;
         retry_wait: bigint | number;

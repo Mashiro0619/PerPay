@@ -351,12 +351,21 @@ describe("website notification processing", () => {
     try {
       const a = configure(f, "A"); createEvent(f, a.clientId, "https://a.example.com/notify");
       f.sites.update(a.clientId, { revision: a.revision, configuration: { ...a.configuration, notifications_enabled: false } }, audit, f.now());
+      const webhooks = new WebhookStore(f.database);
+      const before = webhooks.detailedCounts();
+      assert.equal(before.queued, 1);
+      assert.equal(webhooks.counts({ activePendingOnly: true }).pending, 0);
+      assert.deepEqual(webhooks.detailedCounts(), before);
       let calls = 0;
-      const processor = new SiteWebhookProcessor({ sites: f.sites, webhooks: new WebhookStore(f.database), clock: f.now, transport: () => ({ async post() { calls++; return networkFailure(); } }) });
+      const processor = new SiteWebhookProcessor({ sites: f.sites, webhooks, clock: f.now, transport: () => ({ async post() { calls++; return networkFailure(); } }) });
       assert.equal((await processor.processOne()).processed, false); assert.equal(calls, 0);
       const current = f.sites.get(a.clientId)!;
       f.sites.update(a.clientId, { revision: current.revision, configuration: { ...current.configuration, notifications_enabled: true } }, audit, f.now());
-      assert.equal((await processor.processOne()).processed, true); assert.equal(calls, 1);
+      assert.deepEqual(webhooks.detailedCounts({ activePendingOnly: true }), before);
+      assert.equal((await processor.processOne()).processed, true);
+      assert.equal(calls, 1);
+      assert.equal(webhooks.detailedCounts().retryWait, 1);
+      assert.deepEqual(webhooks.detailedCounts({ activePendingOnly: true }), webhooks.detailedCounts());
     } finally { f.close(); }
   });
   it("does not claim with a stale website configuration or mismatched signing fingerprint", async () => {

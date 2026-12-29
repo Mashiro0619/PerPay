@@ -61,7 +61,7 @@ export type IndexStep = () => boolean | void;
 
 /** Once built, these indexes are kept current by triggers on the same connection. */
 export function triggerIndex(
-  requirement: ReturnType<typeof indexRequirement>,
+  requirement: ReturnType<typeof indexRequirement> | null,
   initialize: (connection: DatabaseSync) => IndexStep[],
 ) {
   // Missing means cold. An empty queue is ready and retains no build statements.
@@ -70,7 +70,7 @@ export function triggerIndex(
 
   function advance(connection: DatabaseSync, onePage = false): boolean {
     let steps = queues.get(connection);
-    if (steps?.length === 0 || connection.isTransaction || !requirement.supports(connection)) return false;
+    if (steps?.length === 0 || connection.isTransaction || (requirement && !requirement.supports(connection))) return false;
     if (!steps) {
       steps = indexSavepoint(connection, () => initialize(connection));
       queues.set(connection, steps);
@@ -92,4 +92,12 @@ export function triggerIndex(
     },
     warm: (database: AppDatabase) => warmIndex(database, advance),
   };
+}
+
+/** A single transaction installs both the projection and its maintenance triggers. */
+export function immediateIndex(sql: string) {
+  return triggerIndex(null, connection => {
+    connection.exec(sql);
+    return [];
+  });
 }
