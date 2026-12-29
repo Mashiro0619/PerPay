@@ -1,25 +1,13 @@
-import { checkedInteger, notifyObserver, schedulerClock } from "../infrastructure/scheduling.ts";
+import {
+  checkedInteger, notifyObserver, schedulerClock, SchedulerProgress,
+} from "../infrastructure/scheduling.ts";
 import type { LedgerScanGate } from "./scan-gate.ts";
 import type { ActivityRecorder } from "../audit/activity.ts";
 import { currentAuditContext } from "../audit/context.ts";
 import { LedgerIngestService, type LedgerScanResult } from "./service.ts";
 
-export type LedgerSchedulerState =
-  | "idle"
-  | "running"
-  | "healthy"
-  | "catching_up"
-  | "degraded"
-  | "stopped";
-
-export interface LedgerSchedulerHealth {
-  readonly state: LedgerSchedulerState;
-  readonly inFlight: boolean;
-  readonly lastAttemptAt: number | null;
-  readonly lastSuccessAt: number | null;
-  readonly lastErrorCode: string | null;
-  readonly consecutiveFailures: number;
-}
+export type LedgerSchedulerHealth = ReturnType<SchedulerProgress<"catching_up">["snapshot"]>;
+export type LedgerSchedulerState = LedgerSchedulerHealth["state"];
 
 type LedgerScheduleKind = "normal" | "continuation" | "retry" | "manual" | "storage";
 interface Schedule {
@@ -89,12 +77,8 @@ export class LedgerIngestScheduler {
   #current: Promise<LedgerScanResult> | null = null;
   #started = false;
   #stopped = false;
-  #state: LedgerSchedulerState = "idle";
-  #lastAttemptAt: number | null = null;
-  #lastSuccessAt: number | null = null;
-  #lastErrorCode: string | null = null;
+  readonly #progress = new SchedulerProgress<"catching_up">();
   #normalContinuationCode: "normal_continuation" | "request_budget_exhausted" | null = null;
-  #consecutiveFailures = 0;
   #recordRecovery = false;
 
   constructor(options: LedgerIngestSchedulerOptions) {
@@ -176,9 +160,9 @@ export class LedgerIngestScheduler {
     // automatic timer so it cannot race the requested scan.
     if (reason !== "scheduled") this.#clearTimer();
     const attemptStartedAt = this.#clock();
-    this.#lastAttemptAt = attemptStartedAt;
-    const previousState = this.#state;
-    this.#state = "running";
+    this.#progress.lastAttemptAt = attemptStartedAt;
+    const previousState = this.#progress.state;
+    this.#progress.state = "running";
     const { activity, service, providerAccountKey } = this.#options;
     const scan = () => service.run(reason);
     const execution = activity
@@ -197,27 +181,24 @@ export class LedgerIngestScheduler {
     const operation = execution
       .then((result) => {
         if (result.status === "SKIPPED" || result.errorCode === "scan_aborted") {
-          this.#state = previousState;
+          this.#progress.state = previousState;
         } else if (result.status === "COMPLETED" || result.status === "PARTIAL") {
           if (result.normalCompleted) {
             // Only a normal scan reaching its starting safe tail renews
             // collection freshness. Completing compensation never renews it.
-            this.#lastSuccessAt = attemptStartedAt;
+            this.#progress.lastSuccessAt = attemptStartedAt;
             this.#normalContinuationCode = null;
           } else if (result.errorCode === "normal_continuation" || result.errorCode === "request_budget_exhausted") {
             this.#normalContinuationCode = result.errorCode;
           }
           // A compensation turn may interleave while normal catch-up remains.
           // Keep that admission barrier until a normal scan reaches the tail.
-          this.#lastErrorCode = this.#normalContinuationCode ?? result.errorCode;
-          this.#state = result.status === "PARTIAL" || this.#normalContinuationCode !== null
+          this.#progress.resetFailures(this.#normalContinuationCode ?? result.errorCode);
+          this.#progress.state = result.status === "PARTIAL" || this.#normalContinuationCode !== null
             ? "catching_up" : "healthy";
-          this.#consecutiveFailures = 0;
-          if (this.#state === "healthy") this.#recordRecovery = false;
+          if (this.#progress.state === "healthy") this.#recordRecovery = false;
         } else {
-          this.#state = "degraded";
-          this.#lastErrorCode = result.errorCode;
-          this.#consecutiveFailures += 1;
+          this.#progress.fail(result.errorCode);
         }
         try {
           this.#options.onResult?.(result, this.health());
@@ -229,9 +210,7 @@ export class LedgerIngestScheduler {
         this.#pending = null;
         return result;
       }, (error: unknown) => {
-        this.#state = "degraded";
-        this.#lastErrorCode = "scan_failed";
-        this.#consecutiveFailures += 1;
+        this.#progress.fail("scan_failed");
         this.#notifyUnexpected(error);
         this.#scheduleNext(null);
         this.#rejectPending(error);
@@ -259,7 +238,7 @@ export class LedgerIngestScheduler {
     } catch {
       // Health and the configured error observer already retain the failure.
     }
-    this.#state = "stopped";
+    this.#progress.state = "stopped";
     // A graceful stop must not silently discard an uncommitted provider deadline.
     if (this.#unpersistedSchedule !== null) this.#persistSchedule();
   }
@@ -280,14 +259,7 @@ export class LedgerIngestScheduler {
   }
 
   health(): LedgerSchedulerHealth {
-    return Object.freeze({
-      state: this.#state,
-      inFlight: this.#current !== null,
-      lastAttemptAt: this.#lastAttemptAt,
-      lastSuccessAt: this.#lastSuccessAt,
-      lastErrorCode: this.#lastErrorCode,
-      consecutiveFailures: this.#consecutiveFailures,
-    });
+    return Object.freeze(this.#progress.snapshot(this.#current !== null));
   }
 
   #waitForNextScan(): Promise<LedgerScanResult> {
@@ -307,9 +279,9 @@ export class LedgerIngestScheduler {
 
   #storageFailed(error: unknown): void {
     this.#recordRecovery = true;
-    this.#beforeStorageFailure ??= { state: this.#state, errorCode: this.#lastErrorCode };
-    this.#state = "degraded";
-    this.#lastErrorCode = "scan_schedule_unavailable";
+    this.#beforeStorageFailure ??= { state: this.#progress.state, errorCode: this.#progress.lastErrorCode };
+    this.#progress.state = "degraded";
+    this.#progress.lastErrorCode = "scan_schedule_unavailable";
     this.#rejectPending(error);
     this.#notifyUnexpected(error);
     if (!this.#started || this.#stopped) return;
@@ -328,8 +300,8 @@ export class LedgerIngestScheduler {
 
   #storageRecovered(): void {
     if (!this.#beforeStorageFailure) return;
-    if (!this.#stopped) this.#state = this.#beforeStorageFailure.state;
-    this.#lastErrorCode = this.#beforeStorageFailure.errorCode;
+    if (!this.#stopped) this.#progress.state = this.#beforeStorageFailure.state;
+    this.#progress.lastErrorCode = this.#beforeStorageFailure.errorCode;
     this.#beforeStorageFailure = null;
   }
 
@@ -427,7 +399,7 @@ export class LedgerIngestScheduler {
         kind = "continuation";
       } else if (!result || result.status === "FAILED") {
         kind = "retry";
-        nextRunAt = completedAt + retryDelay(result, interval, this.#consecutiveFailures);
+        nextRunAt = completedAt + retryDelay(result, interval, this.#progress.consecutiveFailures);
         protectedUntil = nextRunAt;
       }
       // Keep the original deadline for storage recovery and graceful shutdown.

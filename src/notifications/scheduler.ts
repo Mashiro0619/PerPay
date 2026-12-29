@@ -1,20 +1,15 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import {
-  checkedInteger, notifyObserver, schedulerClock, startInterval, TRIGGER_REASON,
+  checkedInteger, notifyObserver, schedulerClock, SchedulerProgress,
+  startInterval, TRIGGER_REASON, type SchedulerHealth,
 } from "../infrastructure/scheduling.ts";
 import type { WebhookProcessResult } from "./service.ts";
 import type { ActivityRecorder } from "../audit/activity.ts";
 
-export type WebhookSchedulerState = "idle" | "running" | "healthy" | "degraded" | "stopped";
+export type WebhookSchedulerState = SchedulerHealth["state"];
 
-export interface WebhookSchedulerHealth {
+export interface WebhookSchedulerHealth extends SchedulerHealth {
   readonly enabled: boolean;
-  readonly state: WebhookSchedulerState;
-  readonly inFlight: boolean;
-  readonly lastAttemptAt: number | null;
-  readonly lastSuccessAt: number | null;
-  readonly lastErrorCode: string | null;
-  readonly consecutiveFailures: number;
   readonly pendingDeliveries: number;
   readonly deadLetters: number;
   readonly queuedDeliveries?: number | undefined;
@@ -74,11 +69,7 @@ export class WebhookScheduler {
   readonly #runs = new Set<Promise<WebhookRunResult>>();
   #workers = 0;
   #stopped = false;
-  #state: WebhookSchedulerState = "idle";
-  #lastAttemptAt: number | null = null;
-  #lastSuccessAt: number | null = null;
-  #lastErrorCode: string | null = null;
-  #consecutiveFailures = 0;
+  readonly #progress = new SchedulerProgress();
   readonly #abortController = new AbortController();
 
   constructor(options: WebhookSchedulerOptions) {
@@ -103,8 +94,8 @@ export class WebhookScheduler {
     const available = (this.#options.service.concurrency ?? 1) - this.#workers;
     const current = this.#runs.values().next().value;
     if (available <= 0 && current) return current;
-    this.#lastAttemptAt = this.#clock();
-    if (this.#lastErrorCode === null) this.#state = "running";
+    this.#progress.lastAttemptAt = this.#clock();
+    if (this.#progress.lastErrorCode === null) this.#progress.state = "running";
     const run = () => this.#run(reason, this.#abortController.signal, available);
     const { activity } = this.#options;
     const execution = activity
@@ -118,24 +109,21 @@ export class WebhookScheduler {
         // A concurrent empty poll cannot clear another batch's failure.
         if (this.#runs.size === 1) {
           if (result.processed === 0 && counts.pending === 0) {
-            this.#lastErrorCode = null;
-            this.#consecutiveFailures = 0;
+            this.#progress.resetFailures();
           }
-          if (this.#lastErrorCode === null) this.#state = "healthy";
+          if (this.#progress.lastErrorCode === null) this.#progress.state = "healthy";
         }
         notifyObserver(this.#options.onResult, result, this.#healthFromCounts(counts));
         return result;
       })
       .catch((error) => {
-        this.#state = "degraded";
-        this.#lastErrorCode = "webhook_scheduler_failed";
-        this.#consecutiveFailures += 1;
+        this.#progress.fail("webhook_scheduler_failed");
         notifyObserver(this.#options.onUnexpectedError, error);
         throw error;
       })
       .finally(() => {
         this.#runs.delete(operation);
-        if (!this.#runs.size && this.#state === "running") this.#state = "healthy";
+        if (!this.#runs.size && this.#progress.state === "running") this.#progress.state = "healthy";
       });
     this.#runs.add(operation);
     return operation;
@@ -147,7 +135,7 @@ export class WebhookScheduler {
     this.#timer = null;
     this.#abortController.abort();
     await Promise.allSettled(this.#runs);
-    this.#state = "stopped";
+    this.#progress.state = "stopped";
   }
 
   health(): WebhookSchedulerHealth {
@@ -157,12 +145,7 @@ export class WebhookScheduler {
   #healthFromCounts(counts: WebhookStoreCounts): WebhookSchedulerHealth {
     return Object.freeze({
       enabled: true,
-      state: this.#state,
-      inFlight: this.#runs.size > 0,
-      lastAttemptAt: this.#lastAttemptAt,
-      lastSuccessAt: this.#lastSuccessAt,
-      lastErrorCode: this.#lastErrorCode,
-      consecutiveFailures: this.#consecutiveFailures,
+      ...this.#progress.snapshot(this.#runs.size > 0),
       pendingDeliveries: counts.pending,
       deadLetters: counts.dead,
       ...(counts.queued !== undefined ? { queuedDeliveries: counts.queued } : {}),
@@ -198,15 +181,12 @@ export class WebhookScheduler {
         processed += 1;
         if (result.outcome === "ACKNOWLEDGED") {
           acknowledged += 1;
-          this.#lastSuccessAt = this.#clock();
-          this.#lastErrorCode = null;
-          this.#consecutiveFailures = 0;
-          this.#state = "running";
+          this.#progress.lastSuccessAt = this.#clock();
+          this.#progress.resetFailures();
+          this.#progress.state = "running";
         } else {
           failed += 1;
-          this.#state = "degraded";
-          this.#lastErrorCode = "webhook_delivery_failed";
-          this.#consecutiveFailures += 1;
+          this.#progress.fail("webhook_delivery_failed");
         }
         if (remaining > 0 && !signal.aborted) await yieldToEventLoop();
       }

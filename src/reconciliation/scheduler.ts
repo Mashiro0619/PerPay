@@ -1,6 +1,7 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import {
-  checkedInteger, notifyObserver, schedulerClock, startInterval, TRIGGER_REASON,
+  checkedInteger, notifyObserver, schedulerClock, SchedulerProgress,
+  startInterval, TRIGGER_REASON, type SchedulerHealth,
 } from "../infrastructure/scheduling.ts";
 import { MAX_RECONCILIATION_BATCH_SIZE } from "./model.ts";
 import type { ActivityRecorder } from "../audit/activity.ts";
@@ -10,12 +11,7 @@ import {
   type ReconciliationSweepCursor,
 } from "./store.ts";
 
-export type ReconciliationSchedulerState =
-  | "idle"
-  | "running"
-  | "healthy"
-  | "degraded"
-  | "stopped";
+export type ReconciliationSchedulerState = SchedulerHealth["state"];
 
 export interface ReconciliationRunResult {
   readonly reason: string;
@@ -26,13 +22,7 @@ export interface ReconciliationRunResult {
   readonly continuationPending: boolean;
 }
 
-export interface ReconciliationSchedulerHealth {
-  readonly state: ReconciliationSchedulerState;
-  readonly inFlight: boolean;
-  readonly lastAttemptAt: number | null;
-  readonly lastSuccessAt: number | null;
-  readonly lastErrorCode: string | null;
-  readonly consecutiveFailures: number;
+export interface ReconciliationSchedulerHealth extends SchedulerHealth {
   readonly pendingOrders: number;
   readonly continuationPending: boolean;
 }
@@ -91,11 +81,7 @@ export class ReconciliationScheduler {
   #sweepRequested = false;
   #cursor: ReconciliationSweepCursor | null = null;
   #stopped = false;
-  #state: ReconciliationSchedulerState = "idle";
-  #lastAttemptAt: number | null = null;
-  #lastSuccessAt: number | null = null;
-  #lastErrorCode: string | null = null;
-  #consecutiveFailures = 0;
+  readonly #progress = new SchedulerProgress();
 
   constructor(options: ReconciliationSchedulerOptions) {
     this.#options = { ...options };
@@ -170,12 +156,7 @@ export class ReconciliationScheduler {
 
   health(): ReconciliationSchedulerHealth {
     return Object.freeze({
-      state: this.#state,
-      inFlight: this.#inFlight !== null,
-      lastAttemptAt: this.#lastAttemptAt,
-      lastSuccessAt: this.#lastSuccessAt,
-      lastErrorCode: this.#lastErrorCode,
-      consecutiveFailures: this.#consecutiveFailures,
+      ...this.#progress.snapshot(this.#inFlight !== null),
       pendingOrders: this.#pendingOrders.size + this.#scheduledOrderRetries.size,
       continuationPending: this.#hasContinuation(),
     });
@@ -202,16 +183,16 @@ export class ReconciliationScheduler {
     }
     this.#sweepRequested = false;
     this.#cursor = null;
-    this.#state = "stopped";
+    this.#progress.state = "stopped";
   }
 
   #ensureRun(reason: string): Promise<ReconciliationRunResult> {
     if (this.#inFlight) return this.#inFlight;
-    const previousState = this.#state;
+    const previousState = this.#progress.state;
     const { activity } = this.#options;
     const operation = Promise.resolve().then(() => activity
       ? activity.runTask("reconciliation.sweep", {}, () => this.#run(reason), result => {
-        const unchanged = previousState === "healthy" && this.#state === "healthy" &&
+        const unchanged = previousState === "healthy" && this.#progress.state === "healthy" &&
           ["scheduled", "ledger_scan", "coalesced"].includes(reason) && result.failures === 0 && result.autoSettled === 0 &&
           result.processedOrders === 0 && !result.continuationPending && !currentAuditContext()?.coreEventIds.length;
         return { outcome: result.failures > 0 ? "FAILURE" : "SUCCESS", aggregate: unchanged ? "hour" : false,
@@ -236,8 +217,8 @@ export class ReconciliationScheduler {
   }
 
   async #run(reason: string): Promise<ReconciliationRunResult> {
-    this.#lastAttemptAt = this.#clock();
-    this.#state = "running";
+    this.#progress.lastAttemptAt = this.#clock();
+    this.#progress.state = "running";
     let processedEntries = 0;
     let processedOrders = 0;
     let autoSettled = 0;
@@ -333,17 +314,14 @@ export class ReconciliationScheduler {
     }
 
     if (failures > 0) {
-      this.#state = "degraded";
-      this.#lastErrorCode = runErrorCode ?? "reconciliation_item_failed";
-      this.#consecutiveFailures += 1;
+      this.#progress.fail(runErrorCode ?? "reconciliation_item_failed");
     } else if (this.#sweepRetryTimer !== null) {
       // A successful order-only run cannot clear an outstanding sweep failure.
-      this.#state = "degraded";
+      this.#progress.state = "degraded";
     } else {
-      this.#state = "healthy";
-      this.#lastSuccessAt = this.#clock();
-      this.#lastErrorCode = null;
-      this.#consecutiveFailures = 0;
+      this.#progress.state = "healthy";
+      this.#progress.lastSuccessAt = this.#clock();
+      this.#progress.resetFailures();
     }
     const result = Object.freeze({
       reason,
