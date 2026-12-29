@@ -81,6 +81,24 @@ describe("Alipay account configuration",()=>{
       assert.ok(store.snapshot(first.id).provider);
     });
   });
+  it("refreshes collection timing without replacing the verified account key", async () => {
+    await withAccounts(async ({ db, store, service }) => {
+      const account = await configured(service, "计时", "updated-policy");
+      const before = store.snapshot(account.id);
+      const settings = new RuntimeSettingsStore(db, keyMaster);
+      const policy = settings.collectionPolicy();
+      const timeout = policy.timeout_milliseconds === 8_000 ? 9_000 : 8_000;
+      settings.saveCollectionPolicy({ ...policy, timeout_milliseconds: timeout }, keyAudit());
+
+      const after = store.snapshots().find(row => row.id === account.id)!;
+      assert.equal(after.provider?.timeoutMilliseconds, timeout);
+      assert.equal(before.provider?.timeoutMilliseconds, policy.timeout_milliseconds);
+      assert.equal(after.revision, before.revision);
+      assert.equal(after.applicationKey, before.applicationKey);
+      assert.equal(store.snapshotById(account.id), after);
+    });
+  });
+
   it("revalidates a pending key when its stored ciphertext changes after a cache hit", async () => {
     await withAccounts(async ({ db, store, service }) => {
       const account = await configured(service, "待换钥", "pending-check");

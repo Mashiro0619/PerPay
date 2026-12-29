@@ -48,9 +48,7 @@ interface AccountSecretRow extends SecretRow {
   secret_name: string;
 }
 
-interface SnapshotData {
-  readonly row: AccountRow;
-  readonly timing: ReturnType<AlipayAccountStore["timing"]>;
+interface StoredKeys {
   readonly privateRow: SecretRow | null;
   readonly publicRow: SecretRow | null;
   readonly pendingRow: ChangeRow | null;
@@ -70,9 +68,16 @@ function encrypted(row: Pick<SecretRow,"cipher_version"|"nonce"|"ciphertext"|"au
   return {cipherVersion:Number(row.cipher_version) as 1,nonce:Buffer.from(row.nonce),ciphertext:Buffer.from(row.ciphertext),authenticationTag:Buffer.from(row.authentication_tag)};
 }
 
-interface CachedAccountSnapshot {
-  readonly data: SnapshotData;
+interface CachedAccount {
+  readonly row: AccountRow;
+  readonly timing: ProviderTiming;
+  readonly rows: StoredKeys;
   readonly snapshot: AlipayAccountSnapshot;
+  readonly keys: {
+    applicationKey: ProviderApplicationKeyMaterial | null;
+    platformPublicKey: string | null;
+    platformKey: ReturnType<typeof parsePlatformPublicKey> | null;
+  };
 }
 
 const activeAccount = statementFor("SELECT * FROM alipay_accounts WHERE account_id=? AND deleted_at IS NULL");
@@ -143,7 +148,7 @@ function accountUsage(db: DatabaseSync, id: string | null = null): Map<string, A
 export class AlipayAccountStore {
   readonly #database:AppDatabase;
   readonly #cipher:RuntimeSecretCipher;
-  readonly #snapshotCache = new Map<string, CachedAccountSnapshot>();
+  readonly #snapshotCache = new Map<string, CachedAccount>();
   constructor(database:AppDatabase,masterKey:Uint8Array) {
     this.#database=database;
     this.#cipher=new RuntimeSecretCipher(masterKey,database.instanceId());
@@ -439,15 +444,39 @@ export class AlipayAccountStore {
     keys = accountSecrets(db).all(row.account_id) as unknown as AccountSecretRow[],
     pendingRow = pendingChange(db).get(row.account_id) as unknown as ChangeRow | null | undefined,
   ): AlipayAccountSnapshot {
-    const privateRow = keys.find(key => key.secret_name === "private_key") ?? null;
-    const publicRow = keys.find(key => key.secret_name === "public_key") ?? null;
-    const data = { row, timing, privateRow, publicRow, pendingRow: pendingRow ?? null };
-    const cached = this.#snapshotCache.get(row.account_id);
-    // Include the complete encrypted records, even for a pending key with an unchanged revision.
-    if (cached && isDeepStrictEqual(cached.data, data)) return cached.snapshot;
-
-    const revision = Number(row.revision);
     const id = row.account_id;
+    const rows = {
+      privateRow: keys.find(key => key.secret_name === "private_key") ?? null,
+      publicRow: keys.find(key => key.secret_name === "public_key") ?? null,
+      pendingRow: pendingRow ?? null,
+    };
+    // Even pending keys can change without a revision bump. Compare every encrypted field.
+    const cached = this.#snapshotCache.get(id);
+    const sameKeys = cached && isDeepStrictEqual(cached.rows, rows);
+    if (sameKeys && isDeepStrictEqual(cached.timing, timing) && isDeepStrictEqual(cached.row, row)) {
+      return cached.snapshot;
+    }
+
+    const parsed = sameKeys ? cached.keys : this.#readKeys(id, rows);
+    const { applicationKey, platformPublicKey, platformKey } = parsed;
+    const provider = applicationKey && platformKey && row.app_id && row.provider_account_key
+      ? providerFromKeys({ ...timing, environment: row.environment, appId: row.app_id }, applicationKey, platformKey)
+      : null;
+    const pending = sameKeys
+      ? cached.snapshot.pendingApplicationKey
+      : pendingRow ? Object.freeze(this.#change(pendingRow)) : null;
+    const snapshot = Object.freeze({
+      id, revision: Number(row.revision), name: row.name, enabled: Number(row.enabled) === 1,
+      codePayload: row.code_payload, environment: row.environment, appId: row.app_id,
+      platformPublicKey, providerAccountKey: row.provider_account_key, provider,
+      configured: isProductionProvider(provider) && row.code_payload !== null && collectionCodeError(row.code_payload) === null,
+      applicationKey, pendingApplicationKey: pending, createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
+    });
+    this.#snapshotCache.set(id, { rows, row, timing, keys: parsed, snapshot });
+    return snapshot;
+  }
+
+  #readKeys(id: string, { privateRow, publicRow }: StoredKeys) {
     const applicationKey = privateRow
       ? parseProviderApplicationPrivateKey(this.#decrypt(`alipay:${id}:private_key`, privateRow))
       : null;
@@ -459,16 +488,7 @@ export class AlipayAccountStore {
     if (platformKey && publicKeyFingerprint(platformKey.publicKey) !== publicRow!.secret_fingerprint) {
       throw new Error("Alipay account key fingerprint is invalid");
     }
-    const provider = applicationKey && platformKey && row.app_id && row.provider_account_key
-      ? providerFromKeys({ ...timing, environment: row.environment, appId: row.app_id }, applicationKey, platformKey)
-      : null;
-    const snapshot:AlipayAccountSnapshot={id:row.account_id,revision,name:row.name,enabled:Number(row.enabled)===1,codePayload:row.code_payload,
-      environment:row.environment,appId:row.app_id,platformPublicKey:publicPem,providerAccountKey:row.provider_account_key,provider,
-      configured:isProductionProvider(provider)&&row.code_payload!==null&&collectionCodeError(row.code_payload)===null,applicationKey,
-      pendingApplicationKey:pendingRow?this.#change(pendingRow):null,
-      createdAt:Number(row.created_at),updatedAt:Number(row.updated_at)};
-    this.#snapshotCache.set(row.account_id, { data, snapshot: Object.freeze(snapshot) });
-    return snapshot;
+    return { applicationKey, platformPublicKey: publicPem, platformKey };
   }
   #change(row:ChangeRow):ProviderApplicationKeyChange {
     let key:ProviderApplicationKeyMaterial|null=null;
