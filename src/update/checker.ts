@@ -5,7 +5,6 @@ import { compareParsedVersions, parseReleaseVersion, type ReleaseVersion } from 
 export { compareReleaseVersions } from "../shared/release-version.ts";
 
 const RELEASES_API = "https://api.github.com/repos/Mashiro0619/PerPay/releases";
-const RELEASE_API = RELEASES_API + "/latest";
 const RELEASE_PAGE = "https://github.com/Mashiro0619/PerPay/releases/tag/v";
 const SUCCESS_CACHE_MILLISECONDS = 5 * 60_000;
 const FAILURE_CACHE_MILLISECONDS = 60_000;
@@ -78,61 +77,72 @@ function publishedRelease(raw: unknown, includePrereleases: boolean): PublishedR
   return { version, parsed, url: html_url, publishedAt, name, body };
 }
 
+interface UpdateChannelState {
+  pending: Promise<OfficialUpdate> | null;
+  cache?: { checkedAt: number; expiresAt: number; value: OfficialUpdate | UpdateFailureReason };
+}
+
+interface ReleaseLookup {
+  readonly channel: OfficialUpdateChannel;
+  readonly signal: AbortSignal;
+  bypassCooldown: boolean;
+}
+
+
 /** Only public release metadata is fetched; never send instance data or credentials. */
 export class OfficialUpdateChecker {
   readonly #fetch: typeof fetch;
   readonly #clock: () => number;
   readonly #timeoutMilliseconds: number;
   readonly #currentVersion: string;
-  readonly #cache = new Map<OfficialUpdateChannel, {
-    checkedAt: number; expiresAt: number; result: OfficialUpdate | null; failureReason?: UpdateFailureReason;
-  }>();
-  readonly #pending = new Map<OfficialUpdateChannel, Promise<OfficialUpdate>>();
-  #githubRetryAt = 0;
-  #githubRetrySequence = 0;
+  readonly #current: ReleaseVersion | null;
+  readonly #channels: Record<OfficialUpdateChannel, UpdateChannelState> = {
+    stable: { pending: null },
+    prerelease: { pending: null },
+  };
+  #quota = { retryAt: 0 };
 
   constructor(options: { fetch?: typeof fetch; clock?: () => number; timeoutMilliseconds?: number; currentVersion?: string } = {}) {
     this.#fetch = options.fetch ?? fetch;
     this.#clock = options.clock ?? Date.now;
     this.#timeoutMilliseconds = options.timeoutMilliseconds ?? 8_000;
     this.#currentVersion = options.currentVersion ?? APP_VERSION;
+    this.#current = parseReleaseVersion(this.#currentVersion);
   }
 
   async check(channel: OfficialUpdateChannel = "prerelease", options: { refresh?: boolean } = {}): Promise<OfficialUpdate> {
     if (channel !== "stable" && channel !== "prerelease") throw new RangeError("Invalid update channel");
     if (options.refresh !== undefined && typeof options.refresh !== "boolean") throw new RangeError("Invalid update refresh option");
     // A manual request can share an in-flight real check, and is never locked out by prior cache or failure backoff.
-    const pending = this.#pending.get(channel);
-    if (pending) return pending;
+    const state = this.#channels[channel];
+    if (state.pending) return state.pending;
     const manual = options.refresh === true;
     if (!manual) {
       const now = this.#clock();
-      const cache = this.#cache.get(channel);
-      const cached = cache && now >= cache.checkedAt && now < cache.expiresAt;
-      if (cached && cache.result) return cache.result;
+      const { cache } = state;
+      const fresh = cache && now >= cache.checkedAt && now < cache.expiresAt ? cache : undefined;
+      const value = fresh?.value;
+      if (typeof value === "object") return value;
       this.#requireGitHubAvailable(now);
-      if (cached) {
-        throw new UpdateCheckUnavailable(Math.max(1, Math.ceil((cache.expiresAt - now) / 1_000)), cache.failureReason);
-      }
+      if (fresh) throw new UpdateCheckUnavailable(Math.ceil((fresh.expiresAt - now) / 1_000), value);
     }
-    const request = this.#load(channel, manual).finally(() => { this.#pending.delete(channel); });
-    this.#pending.set(channel, request);
-    return request;
+    state.pending = this.#load(channel, manual).finally(() => { state.pending = null; });
+    return state.pending;
   }
 
   #requireGitHubAvailable(now = this.#clock()): void {
-    if (now < this.#githubRetryAt) {
-      throw new UpdateCheckUnavailable(Math.ceil((this.#githubRetryAt - now) / 1_000), "rate_limited");
+    if (now < this.#quota.retryAt) {
+      throw new UpdateCheckUnavailable(Math.ceil((this.#quota.retryAt - now) / 1_000), "rate_limited");
     }
   }
 
-  async #request(
-    url: string,
-    signal: AbortSignal,
-    allowMissing: boolean,
-    attempt: { manual: boolean; quotaExhausted: boolean },
-  ): Promise<Response | null> {
-    if (!attempt.manual || attempt.quotaExhausted) this.#requireGitHubAvailable();
+  async #request(lookup: ReleaseLookup, page?: number): Promise<Response | null> {
+    // Only construct repository URLs locally. A Link header can never choose our next target.
+    const url = page === undefined
+      ? RELEASES_API + "/latest"
+      : RELEASES_API + "?per_page=" + RELEASE_PAGE_SIZE + "&page=" + page;
+    const { signal } = lookup;
+    if (!lookup.bypassCooldown) this.#requireGitHubAvailable();
     signal.throwIfAborted();
     let response: Response;
     try {
@@ -159,36 +169,32 @@ export class OfficialUpdateChecker {
     const rateLimited = status === 429 || (status === 403 && (exhausted || retryAt !== null));
     const retryDeadline = Math.max(now + FAILURE_CACHE_MILLISECONDS, retryAt ?? 0);
     if (rateLimited || resetAt !== null) {
-      attempt.quotaExhausted = true;
-      this.#githubRetryAt = Math.max(this.#githubRetryAt, retryDeadline, resetAt ?? 0);
-      this.#githubRetrySequence += 1;
+      // A manual retry cannot ignore a quota exhausted by its own first page.
+      lookup.bypassCooldown = false;
+      this.#quota = { retryAt: Math.max(this.#quota.retryAt, retryDeadline, resetAt ?? 0) };
     }
     if (status === 200 && headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() === "application/json") {
       return response;
     }
     await response.body?.cancel();
-    if (rateLimited) throw new UpdateCheckUnavailable(Math.ceil((this.#githubRetryAt - now) / 1_000), "rate_limited");
-    if (status === 404 && allowMissing) return null;
+    if (rateLimited) throw new UpdateCheckUnavailable(Math.ceil((this.#quota.retryAt - now) / 1_000), "rate_limited");
+    if (status === 404 && page === undefined && lookup.channel === "prerelease") return null;
     if (status === 200) throw new UpdateCheckUnavailable(FAILURE_CACHE_MILLISECONDS / 1_000, "invalid_response");
     throw new UpdateCheckUnavailable(Math.ceil((retryDeadline - now) / 1_000));
   }
 
-  async #latest(
-    signal: AbortSignal,
-    includePrereleases: boolean,
-    attempt: { manual: boolean; quotaExhausted: boolean },
-  ): Promise<PublishedRelease | null> {
+  async #latest(lookup: ReleaseLookup): Promise<PublishedRelease | null> {
+    const { signal } = lookup;
     // Before the first stable release GitHub returns 404, but previews can still update.
-    const stableResponse = await this.#request(RELEASE_API, signal, includePrereleases, attempt);
+    const stableResponse = await this.#request(lookup);
     let latest: PublishedRelease | null = null;
     if (stableResponse) {
       latest = publishedRelease(await readRelease(stableResponse, signal), false);
       if (!latest) throw new Error("Invalid official stable release metadata");
     }
-    if (!includePrereleases) return latest;
+    if (lookup.channel === "stable") return latest;
     for (let page = 1; page <= MAX_RELEASE_PAGES; page += 1) {
-      // Never follow Link URLs supplied by the response. Every request stays on this repository.
-      const response = await this.#request(RELEASES_API + "?per_page=" + RELEASE_PAGE_SIZE + "&page=" + page, signal, false, attempt);
+      const response = await this.#request(lookup, page);
       if (!response) throw new Error("Official release list is unavailable");
       const releases = await readRelease(response, signal, MAX_RELEASE_LIST_BYTES);
       if (!Array.isArray(releases) || releases.length > RELEASE_PAGE_SIZE) throw new Error("Invalid official release list");
@@ -205,17 +211,15 @@ export class OfficialUpdateChecker {
   }
 
   async #load(channel: OfficialUpdateChannel, manual: boolean): Promise<OfficialUpdate> {
-    const retrySequenceAtStart = this.#githubRetrySequence;
-    const attempt = { manual, quotaExhausted: false };
-    let signal: AbortSignal | undefined;
+    const quota = this.#quota;
+    let lookup: ReleaseLookup | undefined;
     try {
-      const current = parseReleaseVersion(this.#currentVersion);
-      if (!current) throw new Error("Invalid current version");
-      signal = AbortSignal.timeout(this.#timeoutMilliseconds);
-      const release = await this.#latest(signal, channel === "prerelease", attempt);
+      if (!this.#current) throw new Error("Invalid current version");
+      lookup = { channel, signal: AbortSignal.timeout(this.#timeoutMilliseconds), bypassCooldown: manual };
+      const release = await this.#latest(lookup);
       if (!release) throw new Error("No official release is available");
-      const comparison = compareParsedVersions(current, release.parsed);
-      signal.throwIfAborted();
+      const comparison = compareParsedVersions(this.#current, release.parsed);
+      lookup.signal.throwIfAborted();
       const checkedAt = this.#clock();
       const result: OfficialUpdate = Object.freeze({
         status: comparison < 0 ? "update_available" : comparison === 0 ? "up_to_date" : "ahead",
@@ -226,25 +230,26 @@ export class OfficialUpdateChecker {
         published_at: new Date(release.publishedAt).toISOString(),
         checked_at: new Date(checkedAt).toISOString(),
       });
-      if (manual && !attempt.quotaExhausted && this.#githubRetrySequence === retrySequenceAtStart) {
-        this.#githubRetryAt = 0;
-        for (const [cachedChannel, entry] of this.#cache) {
-          if (entry.failureReason === "rate_limited") this.#cache.delete(cachedChannel);
+      // A later limit on either channel replaces the quota even if the deadline is unchanged.
+      if (manual && this.#quota === quota) {
+        quota.retryAt = 0;
+        for (const state of Object.values(this.#channels)) {
+          if (state.cache?.value === "rate_limited") delete state.cache;
         }
       }
-      this.#cache.set(channel, { checkedAt, expiresAt: checkedAt + SUCCESS_CACHE_MILLISECONDS, result });
+      this.#channels[channel].cache = { checkedAt, expiresAt: checkedAt + SUCCESS_CACHE_MILLISECONDS, value: result };
       return result;
     } catch (error) {
       const checkedAt = this.#clock();
-      const reason = signal?.aborted ? "timeout" : error instanceof UpdateCheckUnavailable ? error.reason : "invalid_response";
+      const reason = lookup?.signal.aborted ? "timeout" : error instanceof UpdateCheckUnavailable ? error.reason : "invalid_response";
       const retryAfter = error instanceof UpdateCheckUnavailable ? error.retryAfterSeconds * 1_000 : FAILURE_CACHE_MILLISECONDS;
       const expiresAt = Math.max(
         checkedAt + FAILURE_CACHE_MILLISECONDS,
         checkedAt + retryAfter,
-        attempt.quotaExhausted || !manual ? this.#githubRetryAt : 0,
+        (lookup?.bypassCooldown ?? manual) ? 0 : this.#quota.retryAt,
       );
       // A failed refresh replaces old success; callers must never infer "up to date" from it.
-      this.#cache.set(channel, { checkedAt, expiresAt, result: null, failureReason: reason });
+      this.#channels[channel].cache = { checkedAt, expiresAt, value: reason };
       throw new UpdateCheckUnavailable(Math.max(1, Math.ceil((expiresAt - checkedAt) / 1_000)), reason);
     }
   }
