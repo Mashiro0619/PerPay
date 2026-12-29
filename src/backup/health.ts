@@ -98,14 +98,17 @@ export function createAsyncBackupHealthProvider(
     options.cacheTtlMilliseconds ?? DEFAULT_BACKUP_HEALTH_CACHE_TTL_MILLISECONDS,
   );
   const clock = options.clock ?? Date.now;
-  let cached: CachedHealth | null = null;
-  let verification: ContentVerification | null = null;
-  let inFlight: Promise<BackupHealth> | null = null;
+  // Invalidation replaces the entire snapshot. Readers already awaiting a
+  // probe can finish, but only the current snapshot serves new requests.
+  let cache: {
+    verification: ContentVerification | null;
+    cached?: CachedHealth;
+    pending?: Promise<BackupHealth> | undefined;
+  } = { verification: null };
   let contentCheck: { target: VerificationTarget; promise: ReturnType<VerifyContent> } | null = null;
   let periodicCheck: Promise<void> | null = null;
   let timer: NodeJS.Timeout | null = null;
   let running = false;
-  let generation = 0;
 
   const verify = config.masterKey !== undefined || config.dataDirectory !== undefined ? verifyInWorker : undefined;
   const verifyContent: VerifyContent = target => {
@@ -117,15 +120,9 @@ export function createAsyncBackupHealthProvider(
     return promise;
   };
 
-  function reset(next: ContentVerification | null) {
-    generation++;
-    cached = null;
-    verification = next;
-    inFlight = null;
-  }
-
   const provider = (() => {
-    if (inFlight !== null) return inFlight;
+    const snapshot = cache;
+    if (snapshot.pending) return snapshot.pending;
     let now: number;
     try {
       now = clock();
@@ -135,78 +132,65 @@ export function createAsyncBackupHealthProvider(
     if (!Number.isSafeInteger(now) || now < 0) {
       return Promise.reject(new RangeError("backup health clock is invalid"));
     }
-    if (cached !== null && now >= cached.observedAt && now < cached.expiresAt) {
-      return Promise.resolve(cached.value);
-    }
-    const probeGeneration = generation;
-    const fallback = cached;
+    const { cached } = snapshot;
+    if (cached && now >= cached.observedAt && now < cached.expiresAt) return Promise.resolve(cached.value);
 
-    // Starting from a microtask means a caller never performs even the small
-    // metadata read while constructing the HTTP response synchronously.
-    const pending = Promise.resolve()
-      .then(async () => {
-        const inspected = await inspectAndVerify(config, now, verification, verifyContent, running);
-        if (generation === probeGeneration) verification = inspected.verification;
-        return inspected.health;
-      })
-      .catch((error: unknown) => {
-        if (fallback === null) throw error;
-        return degradedSnapshot(fallback.value, now);
-      })
-      .then((value) => {
-        if (generation === probeGeneration) {
-          cached = {
-            value,
-            observedAt: now,
-            expiresAt: cacheExpiry(value, now, cacheTtlMilliseconds),
-          };
-        }
-        return value;
-      })
-      .finally(() => {
-        if (inFlight === pending) inFlight = null;
-      });
-    inFlight = pending;
-    return pending;
+    // Defer even the metadata read until after the synchronous HTTP path.
+    snapshot.pending = Promise.resolve().then(async () => {
+      let value: BackupHealth;
+      try {
+        const inspected = await inspectAndVerify(config, now, snapshot.verification, verifyContent, running);
+        snapshot.verification = inspected.verification;
+        value = inspected.health;
+      } catch (error) {
+        if (!cached) throw error;
+        value = degradedSnapshot(cached.value, now);
+      }
+      snapshot.cached = { value, observedAt: now, expiresAt: cacheExpiry(value, now, cacheTtlMilliseconds) };
+      return value;
+    }).finally(() => { snapshot.pending = undefined; });
+    return snapshot.pending;
   }) as AsyncBackupHealthProvider;
 
-  Object.defineProperty(provider, "invalidate", { value: () => reset(null) });
-  Object.defineProperty(provider, "start", {
-    value: (onError: (error: unknown) => void) => {
-      if (running) return;
-      running = true;
-      const check = () => {
-        timer = null;
-        const probeGeneration = generation;
-        periodicCheck = Promise.resolve()
-          .then(() => inspectAndVerify(config, clock(), null, verifyContent, false))
-          .then((inspected) => {
-            if (generation === probeGeneration) reset(inspected.verification);
-          })
-          .catch((error: unknown) => {
-            if (generation === probeGeneration) reset(null);
-            onError(error);
-          })
-          .finally(() => {
-            periodicCheck = null;
-            if (running) {
-              timer = setTimeout(check, BACKUP_CONTENT_VERIFICATION_INTERVAL_MILLISECONDS);
-              timer.unref();
-            }
-          });
-      };
-      check();
-    },
-  });
-  Object.defineProperty(provider, "stop", {
-    value: async () => {
-      running = false;
-      if (timer !== null) clearTimeout(timer);
+  function start(onError: (error: unknown) => void) {
+    if (running) return;
+    running = true;
+    function check() {
       timer = null;
-      await periodicCheck;
-    },
+      const snapshot = cache;
+      const publish = (verification: ContentVerification | null) => {
+        if (periodicCheck === pending && cache === snapshot) cache = { verification };
+      };
+      const pending: Promise<void> = Promise.resolve()
+        .then(() => inspectAndVerify(config, clock(), null, verifyContent, false))
+        .then(inspected => publish(inspected.verification))
+        .catch((error: unknown) => {
+          publish(null);
+          onError(error);
+        })
+        .finally(() => {
+          // A restart may already own the next check while stop awaits this one.
+          if (periodicCheck !== pending) return;
+          periodicCheck = null;
+          if (running) timer = setTimeout(check, BACKUP_CONTENT_VERIFICATION_INTERVAL_MILLISECONDS).unref();
+        });
+      periodicCheck = pending;
+    }
+    check();
+  }
+
+  async function stop() {
+    running = false;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    await periodicCheck;
+  }
+
+  return Object.defineProperties(provider, {
+    invalidate: { value: () => { cache = { verification: null }; } },
+    start: { value: start },
+    stop: { value: stop },
   });
-  return provider;
 }
 
 async function inspectAndVerify(
