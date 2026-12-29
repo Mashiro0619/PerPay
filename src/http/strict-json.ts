@@ -23,134 +23,63 @@ export function parseStrictJson(bytes: Uint8Array, maximumDepth = 64): unknown {
   } catch (error) {
     throw new StrictJsonError("INVALID_JSON", "request body is not valid JSON", { cause: error });
   }
-  new DuplicateKeyScanner(text, maximumDepth).scan();
+  checkStructure(text, maximumDepth);
   return value;
 }
 
-class DuplicateKeyScanner {
-  readonly #text: string;
-  readonly #maximumDepth: number;
-  #index = 0;
-
-  constructor(text: string, maximumDepth: number) {
-    if (!Number.isInteger(maximumDepth) || maximumDepth < 1 || maximumDepth > 256) {
-      throw new RangeError("maximum JSON depth must be an integer from 1 to 256");
-    }
-    this.#text = text;
-    this.#maximumDepth = maximumDepth;
+// JSON.parse has validated the grammar. Read the source for duplicate names
+// (which disappear from the parsed object) and the depth of each value.
+function checkStructure(text: string, maximumDepth: number): void {
+  if (!Number.isInteger(maximumDepth) || maximumDepth < 1 || maximumDepth > 256) {
+    throw new RangeError("maximum JSON depth must be an integer from 1 to 256");
   }
 
-  scan(): void {
-    this.#skipWhitespace();
-    this.#scanValue(1);
-    this.#skipWhitespace();
-    if (this.#index !== this.#text.length) {
-      throw new StrictJsonError("INVALID_JSON", "JSON contains trailing data");
+  const parents: (Set<string> | undefined)[] = []; // Arrays have no keys.
+  let pendingKeys: Set<string> | undefined;
+  for (let i = 0; i < text.length; i++) {
+    const token = text[i];
+    if (token === "}" || token === "]") {
+      parents.pop();
+      pendingKeys = undefined;
+      continue;
     }
-  }
+    if (token === ",") {
+      pendingKeys = parents.at(-1);
+      continue;
+    }
+    if (token === ":" || text.charCodeAt(i) <= 32) continue;
 
-  #scanValue(depth: number): void {
-    if (depth > this.#maximumDepth) {
+    if (!pendingKeys && parents.length >= maximumDepth) {
       throw new StrictJsonError("TOO_DEEP", "JSON exceeds the maximum nesting depth");
     }
-    const character = this.#text[this.#index];
-    if (character === "{") {
-      this.#scanObject(depth);
-      return;
-    }
-    if (character === "[") {
-      this.#scanArray(depth);
-      return;
-    }
-    if (character === '"') {
-      this.#scanString();
-      return;
-    }
-    this.#scanPrimitive();
-  }
-
-  #scanObject(depth: number): void {
-    this.#index += 1;
-    this.#skipWhitespace();
-    if (this.#text[this.#index] === "}") {
-      this.#index += 1;
-      return;
-    }
-
-    const keys = new Set<string>();
-    while (true) {
-      const key = this.#scanString();
-      if (keys.has(key)) {
+    if (token === "{") {
+      pendingKeys = new Set();
+      parents.push(pendingKeys);
+    } else if (token === "[") {
+      parents.push(undefined);
+    } else if (token === '"') {
+      const start = ++i;
+      let escaped = false;
+      for (; i < text.length && text[i] !== '"'; i++) {
+        if (text[i] === "\\") {
+          escaped = true;
+          i++;
+        }
+      }
+      if (!pendingKeys) continue;
+      const key = escaped ? JSON.parse(text.slice(start - 1, i + 1)) as string : text.slice(start, i);
+      if (pendingKeys.has(key)) {
         throw new StrictJsonError("DUPLICATE_KEY", `JSON object contains duplicate key ${JSON.stringify(key)}`);
       }
-      keys.add(key);
-      this.#skipWhitespace();
-      this.#index += 1; // JSON.parse already proved this character is ':'.
-      this.#skipWhitespace();
-      this.#scanValue(depth + 1);
-      this.#skipWhitespace();
-      if (this.#text[this.#index] === "}") {
-        this.#index += 1;
-        return;
-      }
-      this.#index += 1; // JSON.parse already proved this character is ','.
-      this.#skipWhitespace();
-    }
-  }
-
-  #scanArray(depth: number): void {
-    this.#index += 1;
-    this.#skipWhitespace();
-    if (this.#text[this.#index] === "]") {
-      this.#index += 1;
-      return;
-    }
-    while (true) {
-      this.#scanValue(depth + 1);
-      this.#skipWhitespace();
-      if (this.#text[this.#index] === "]") {
-        this.#index += 1;
-        return;
-      }
-      this.#index += 1;
-      this.#skipWhitespace();
-    }
-  }
-
-  #scanString(): string {
-    const start = this.#index;
-    this.#index += 1;
-    while (this.#index < this.#text.length) {
-      const character = this.#text[this.#index] ?? "";
-      if (character === "\\") {
-        this.#index += 2;
-        continue;
-      }
-      this.#index += 1;
-      if (character === '"') {
-        return JSON.parse(this.#text.slice(start, this.#index)) as string;
+      pendingKeys.add(key);
+      pendingKeys = undefined;
+    } else {
+      // Numbers, booleans and null consume one level, regardless of their length.
+      while (i + 1 < text.length) {
+        const next = text.charCodeAt(i + 1);
+        if (next === 44 || next === 125 || next === 93) break; // , } ]
+        i++;
       }
     }
-    throw new StrictJsonError("INVALID_JSON", "JSON string is not terminated");
   }
-
-  #scanPrimitive(): void {
-    while (this.#index < this.#text.length) {
-      const character = this.#text[this.#index] ?? "";
-      if (character === "," || character === "]" || character === "}" || isJsonWhitespace(character)) {
-        return;
-      }
-      this.#index += 1;
-    }
-  }
-
-  #skipWhitespace(): void {
-    while (this.#index < this.#text.length && isJsonWhitespace(this.#text[this.#index] ?? "")) {
-      this.#index += 1;
-    }
-  }
-}
-
-function isJsonWhitespace(character: string): boolean {
-  return character === " " || character === "\t" || character === "\r" || character === "\n";
 }
