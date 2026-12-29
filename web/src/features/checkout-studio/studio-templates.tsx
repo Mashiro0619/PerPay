@@ -20,7 +20,7 @@ function ScanTile({
   borderColor: string;
 }) {
   const capH = standeeAccent ? 4 : 0;
-  const totalH = size + capH;
+  const tile = { x, y, width: size, height: size + capH };
   const rx = rounded ? 2.4 : 1.2;
   const qy = y + capH;
   const clipId = useId();
@@ -45,11 +45,11 @@ function ScanTile({
     <g>
       <defs>
         <clipPath id={clipId}>
-          <rect x={x} y={y} width={size} height={totalH} rx={rx} />
+          <rect {...tile} rx={rx} />
         </clipPath>
       </defs>
       <g clipPath={`url(#${clipId})`}>
-        <rect x={x} y={y} width={size} height={totalH} fill="#ffffff" />
+        <rect {...tile} fill="#ffffff" />
         {standeeAccent && (
           <>
             <rect x={x} y={y} width={size} height={capH} fill={standeeAccent} />
@@ -86,17 +86,31 @@ function ScanTile({
           />
         </g>
       </g>
-      <rect
-        x={x}
-        y={y}
-        width={size}
-        height={totalH}
-        rx={rx}
-        fill="none"
-        stroke={borderColor}
-        strokeWidth="0.7"
-      />
+      <rect {...tile} rx={rx} fill="none" stroke={borderColor} strokeWidth="0.7" />
     </g>
+  );
+}
+
+function glow(id: string, color: string, opacity: number, geometry: { cx: string; cy: string; r: string }) {
+  return (
+    <radialGradient id={id} {...geometry}>
+      <stop offset="0%" stopColor={color} stopOpacity={opacity} />
+      <stop offset="100%" stopColor={color} stopOpacity="0" />
+    </radialGradient>
+  );
+}
+
+function grid(id: string, stroke: string, opacity: number, strokeWidth: number) {
+  return (
+    <pattern id={id} width="7" height="7" patternUnits="userSpaceOnUse">
+      <path
+        d="M7 0H0V7"
+        fill="none"
+        stroke={stroke}
+        strokeOpacity={opacity}
+        strokeWidth={strokeWidth}
+      />
+    </pattern>
   );
 }
 
@@ -122,7 +136,10 @@ export const PresetThumbnail = memo(function PresetThumbnail({ preset }: { prese
   const stroke = dark ? "rgba(255,255,255,0.14)" : "rgba(15,23,42,0.09)";
   const subtle = dark ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.07)";
   const qrBorder = dark ? "rgba(255,255,255,0.18)" : "rgba(15,23,42,0.12)";
-  const surfaceStyle = patch.checkout_surface_style;
+  const surfaceStyle = layout === "split" ? undefined : patch.checkout_surface_style;
+  const lit = surfaceStyle === "tinted" || surfaceStyle === "mesh" || surfaceStyle === "gradient";
+  const spotlight = dark && patch.checkout_surface_style === "grid";
+  const showcase = layout === "showcase";
 
   const uid = useId();
   const gradId = `${uid}-g`;
@@ -165,53 +182,28 @@ export const PresetThumbnail = memo(function PresetThumbnail({ preset }: { prese
   return (
     <svg viewBox="0 0 116 68" className="block size-full" aria-hidden="true">
       <defs>
-        <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor={accent} />
-          <stop offset="100%" stopColor={secondary} />
-        </linearGradient>
-        <radialGradient id={glowId} cx="20%" cy="6%" r="72%">
-          <stop offset="0%" stopColor={accent} stopOpacity={dark ? 0.14 : 0.16} />
-          <stop offset="100%" stopColor={accent} stopOpacity="0" />
-        </radialGradient>
-        <radialGradient id={glow2Id} cx="86%" cy="92%" r="66%">
-          <stop offset="0%" stopColor={secondary} stopOpacity={dark ? 0.1 : 0.13} />
-          <stop offset="100%" stopColor={secondary} stopOpacity="0" />
-        </radialGradient>
-        <radialGradient id={spotId} cx="50%" cy="0%" r="74%">
-          <stop offset="0%" stopColor="#ffffff" stopOpacity={dark ? 0.14 : 0.1} />
-          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
-        </radialGradient>
-        <filter id={shadowId} x="-18%" y="-18%" width="136%" height="146%">
-          <feDropShadow
-            dx="0"
-            dy="2"
-            stdDeviation="2.4"
-            floodColor="#000000"
-            floodOpacity={dark ? 0.55 : 0.12}
-          />
-        </filter>
-        {surfaceStyle === "grid" && (
-          <pattern id={patternId} width="7" height="7" patternUnits="userSpaceOnUse">
-            <path
-              d="M7 0H0V7"
-              fill="none"
-              stroke={dark ? "#ffffff" : "#0f172a"}
-              strokeOpacity={dark ? 0.08 : 0.06}
-              strokeWidth="0.55"
-            />
-          </pattern>
+        {showcase && (
+          <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor={accent} />
+            <stop offset="100%" stopColor={secondary} />
+          </linearGradient>
         )}
-        {layout === "showcase" && (
-          <pattern id={showcaseGridId} width="7" height="7" patternUnits="userSpaceOnUse">
-            <path
-              d="M7 0H0V7"
-              fill="none"
-              stroke="#ffffff"
-              strokeOpacity="0.065"
-              strokeWidth="0.5"
+        {lit && glow(glowId, accent, dark ? 0.14 : 0.16, { cx: "20%", cy: "6%", r: "72%" })}
+        {surfaceStyle === "mesh" && glow(glow2Id, secondary, dark ? 0.1 : 0.13, { cx: "86%", cy: "92%", r: "66%" })}
+        {spotlight && glow(spotId, "#ffffff", 0.14, { cx: "50%", cy: "0%", r: "74%" })}
+        {(bounds || layout === "receipt" || showcase) && (
+          <filter id={shadowId} x="-18%" y="-18%" width="136%" height="146%">
+            <feDropShadow
+              dx="0"
+              dy="2"
+              stdDeviation="2.4"
+              floodColor="#000000"
+              floodOpacity={dark ? 0.55 : 0.12}
             />
-          </pattern>
+          </filter>
         )}
+        {surfaceStyle === "grid" && grid(patternId, dark ? "#ffffff" : "#0f172a", dark ? 0.08 : 0.06, 0.55)}
+        {showcase && grid(showcaseGridId, "#ffffff", 0.065, 0.5)}
         {surfaceStyle === "dots" && (
           <pattern id={patternId} width="6" height="6" patternUnits="userSpaceOnUse">
             <circle
@@ -231,17 +223,12 @@ export const PresetThumbnail = memo(function PresetThumbnail({ preset }: { prese
       </defs>
 
       <rect width="116" height="68" fill={surface} />
-      {(surfaceStyle === "tinted" || surfaceStyle === "mesh" || surfaceStyle === "gradient") &&
-        layout !== "split" && (
-          <>
-            <rect width="116" height="68" fill={`url(#${glowId})`} />
-            {surfaceStyle === "mesh" && <rect width="116" height="68" fill={`url(#${glow2Id})`} />}
-          </>
-        )}
-      {(surfaceStyle === "grid" || surfaceStyle === "dots") && layout !== "split" && (
+      {lit && <rect width="116" height="68" fill={`url(#${glowId})`} />}
+      {surfaceStyle === "mesh" && <rect width="116" height="68" fill={`url(#${glow2Id})`} />}
+      {(surfaceStyle === "grid" || surfaceStyle === "dots") && (
         <rect width="116" height="68" fill={`url(#${patternId})`} />
       )}
-      {surfaceStyle === "grid" && dark && <rect width="116" height="68" fill={`url(#${spotId})`} />}
+      {spotlight && <rect width="116" height="68" fill={`url(#${spotId})`} />}
 
       {/* 1. SPLIT: Pure Swiss 50/50 architectural monochrome */}
       {layout === "split" && (
@@ -332,7 +319,7 @@ export const PresetThumbnail = memo(function PresetThumbnail({ preset }: { prese
       )}
 
       {/* 5. SHOWCASE (Editorial Two-Tone Gallery): Obsidian micro-grid hero + floating white island */}
-      {layout === "showcase" && (
+      {showcase && (
         <>
           <rect width="56" height="68" fill={`url(#${gradId})`} />
           <rect width="56" height="68" fill={`url(#${showcaseGridId})`} />
