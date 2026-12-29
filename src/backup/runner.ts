@@ -586,20 +586,26 @@ function applyRetention(
   config: BackupConfig,
   state: BackupState,
   now: number,
-): LocalBackupRetentionResult {
-  if (state.backupName === null || state.instanceId === null) throw new Error("missing protected backup");
-  return operations.prune(
-    config.backupDirectory,
-    config.keepCount,
-    now,
-    state.backupName,
-    state.instanceId,
-    state.backupSha256 ?? undefined,
-    state.backupSizeBytes ?? undefined,
-  );
+) {
+  // Both a new recovery point and a policy refresh protect the same fields.
+  // Reconciliation may clear a retention failure, never a failed backup.
+  let result: LocalBackupRetentionResult;
+  try {
+    if (state.backupName === null || state.instanceId === null) throw new Error("missing protected backup");
+    result = operations.prune(
+      config.backupDirectory, config.keepCount, now, state.backupName, state.instanceId,
+      state.backupSha256 ?? undefined, state.backupSizeBytes ?? undefined,
+    );
+  } catch (error) {
+    throw asBackupError("retention", error);
+  }
+  const failure = result.blocked.length
+    ? new BackupCycleError("retention", new Error("backup retention contains files requiring explicit cleanup"))
+    : null;
+  let next: BackupState = { ...state, retainedCount: result.retainedCount };
+  if (!failure && state.lastErrorStage === "retention") next = { ...next, lastErrorAt: null, lastErrorStage: null };
+  return { next, failure, deletedBackups: result.deleted.length };
 }
-
-const BLOCKED_RETENTION = "backup retention contains files requiring explicit cleanup";
 
 export async function reconcileBackupRetention(
   config: BackupConfig,
@@ -628,12 +634,11 @@ export async function reconcileBackupRetention(
 
     const now = Math.max(Date.now(), startedAt);
     try {
-      const retention = applyRetention(operations, config, state, now);
-      state = { ...state, retainedCount: retention.retainedCount };
-      if (retention.blocked.length > 0) throw new Error(BLOCKED_RETENTION);
-      if (state.lastErrorStage === "retention") state = { ...state, lastErrorAt: null, lastErrorStage: null };
+      const { next, failure, deletedBackups } = applyRetention(operations, config, state, now);
+      state = next;
+      if (failure) throw failure;
       writeBackupState(config.backupDirectory, state);
-      return retention.deleted.length;
+      return deletedBackups;
     } catch (error) {
       if (keepFailure) writeBackupState(config.backupDirectory, state);
       else recordFailure(config, state, "retention", now);
@@ -741,19 +746,11 @@ export async function runTrackedCycle(
         retainedCount: Math.min(4_096, (current.retainedCount ?? 0) + 1),
       });
       writeBackupState(config.backupDirectory, current);
-      let retention: LocalBackupRetentionResult;
-      try {
-        retention = applyRetention(operations, config, current, Math.max(Date.now(), startedAt));
-      } catch (error) {
-        throw asBackupError("retention", error);
-      }
-      current = { ...current, retainedCount: retention.retainedCount };
-      if (retention.blocked.length > 0) {
-        writeBackupState(config.backupDirectory, current);
-        throw asBackupError("retention", new Error(BLOCKED_RETENTION));
-      }
-      writeBackupState(config.backupDirectory, { ...current, lastErrorAt: null, lastErrorStage: null });
-      return Object.freeze({ backup, deletedBackups: retention.deleted.length, recoveredTemporaryFiles, verifiedAt });
+      const { next, failure, deletedBackups } = applyRetention(operations, config, current, Math.max(Date.now(), startedAt));
+      current = next;
+      writeBackupState(config.backupDirectory, current);
+      if (failure) throw failure;
+      return Object.freeze({ backup, deletedBackups, recoveredTemporaryFiles, verifiedAt });
     } catch (error) {
       recordFailure(config, current, error instanceof BackupCycleError ? error.stage : "unknown", startedAt);
       throw error;
