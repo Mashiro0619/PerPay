@@ -15,6 +15,7 @@ import {
   SESSION_IDLE_TTL_MS,
   type AdminSession,
   type AdminSessionSummary,
+  type SessionRevocation,
   type ApiNonceConsumeOutcome,
   type IdentityReadTransaction,
 } from "../database/identity-store.ts";
@@ -320,46 +321,33 @@ export class IdentityService {
     targetSessionId: string,
     context: IdentityContext = {},
   ): void {
-    const now = this.#clock();
-    this.#store.transaction((transaction) => {
-      const current = this.#requireCurrentSession(transaction, session, now);
-      if (!transaction.revokeActiveSession(targetSessionId, now)) return;
-      transaction.appendAudit({
-        ...sessionAudit(current, context, now),
-        action: "admin.session_revoked",
-        subjectType: "admin_session",
-        subjectId: targetSessionId,
-        remoteAddressHash: this.sourceHash(context.sourceAddress),
-      });
-    });
+    this.#revoke(session, { sessionId: targetSessionId }, context);
   }
 
   revokeOtherSessions(session: AuthenticatedSession, context: IdentityContext = {}): number {
-    const now = this.#clock();
-    return this.#store.transaction((transaction) => {
-      const current = this.#requireCurrentSession(transaction, session, now);
-      const count = transaction.revokeOtherSessions(current.sessionId, now);
-      transaction.appendAudit({
-        ...sessionAudit(current, context, now),
-        action: "admin.sessions_revoke_others",
-        subjectType: "admin_sessions",
-        remoteAddressHash: this.sourceHash(context.sourceAddress),
-        details: { revoked_count: count },
-      });
-      return count;
-    });
+    return this.#revoke(session, "others", context);
   }
 
   revokeAllSessions(session: AuthenticatedSession, context: IdentityContext = {}): number {
+    return this.#revoke(session, "all", context);
+  }
+
+  #revoke(session: AuthenticatedSession, target: SessionRevocation, context: IdentityContext): number {
     const now = this.#clock();
-    return this.#store.transaction((transaction) => {
-      const current = this.#requireCurrentSession(transaction, session, now);
-      const count = transaction.revokeAllSessions(current, now);
-      transaction.appendAudit({
+    return this.#store.transaction((tx) => {
+      const current = this.#requireCurrentSession(tx, session, now);
+      const count = tx.revokeSessions(current, target, now);
+      if (typeof target === "object" && !count) return 0;
+      tx.appendAudit({
         ...sessionAudit(current, context, now),
-        action: "admin.sessions_revoke_all",
-        subjectType: "admin_sessions",
-        details: { revoked_count: count },
+        remoteAddressHash: target === "all" ? undefined : this.sourceHash(context.sourceAddress),
+        ...(typeof target === "object"
+          ? { action: "admin.session_revoked", subjectType: "admin_session", subjectId: target.sessionId }
+          : {
+              action: `admin.sessions_revoke_${target}`,
+              subjectType: "admin_sessions",
+              details: { revoked_count: count },
+            }),
       });
       return count;
     });

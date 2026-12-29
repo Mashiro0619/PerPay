@@ -42,6 +42,8 @@ export interface AdminSession {
   readonly username: string;
 }
 
+export type SessionRevocation = "others" | "all" | { sessionId: string };
+
 export interface AdminSessionSummary {
   readonly sessionId: string;
   readonly isCurrent: boolean;
@@ -146,6 +148,11 @@ function sessionRevocation(predicate: string) {
     return Number(result.changes);
   };
 }
+
+const advanceGeneration = statementFor(`
+  UPDATE admin_identity SET session_generation = session_generation + 1, updated_at = ?
+   WHERE singleton_key = 1 AND session_generation = ?
+`);
 
 const logout = sessionRevocation("s.revoked_at IS NULL AND s.session_id = $id AND s.token_digest = $digest");
 const revokeOne = sessionRevocation(`${activeSessionPredicate} AND s.session_id = $id`);
@@ -421,19 +428,13 @@ export class IdentityTransaction extends IdentityReadTransaction {
     return logout(this.connection, now, "logout", { $id: session.sessionId, $digest: session.tokenDigest }) === 1;
   }
 
-  revokeActiveSession(sessionId: string, now: number): boolean {
-    return revokeOne(this.connection, now, "admin_requested", { $id: sessionId, $now: now }) === 1;
-  }
-
-  revokeOtherSessions(currentSessionId: string, now: number): number {
-    return revokeOthers(this.connection, now, "admin_requested", { $id: currentSessionId, $now: now });
-  }
-
-  revokeAllSessions(current: AdminSession, now: number): number {
-    const result = this.connection.prepare(`
-      UPDATE admin_identity SET session_generation = session_generation + 1, updated_at = ?
-      WHERE singleton_key = 1 AND session_generation = ?
-    `).run(now, current.generation);
+  revokeSessions(current: AdminSession, target: SessionRevocation, now: number): number {
+    if (target !== "all") {
+      const revoke = target === "others" ? revokeOthers : revokeOne;
+      const id = target === "others" ? current.sessionId : target.sessionId;
+      return revoke(this.connection, now, "admin_requested", { $id: id, $now: now });
+    }
+    const result = advanceGeneration(this.connection).run(now, current.generation);
     assertChangedOnce(result.changes, "session generation");
     return revokeStoredSessions(this.connection, now, "admin_requested");
   }

@@ -1128,27 +1128,23 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.body(null, 204);
   });
 
-  app.post("/api/admin/v1/sessions/revoke-all", adminSession, async (context) => {
-    requireSessionWrite(context);
-    await readJson(context, emptyObjectSchema);
-    const revoked = dependencies.identity.revokeAllSessions(
-      context.get("adminSession"),
-      identityContext(context, dependencies.config.trustedProxy),
-    );
-    clearAuthenticationCookies(context, dependencies.config.secureCookies);
-    return context.json({ data: { revoked_sessions: revoked } });
-  });
+  function revokeSessions(target: "all" | "others") {
+    return async (context: AdminContext) => {
+      requireSessionWrite(context);
+      await readJson(context, emptyObjectSchema);
+      if (target === "others") requireWritable();
+      const current = context.get("adminSession");
+      const audit = identityContext(context, dependencies.config.trustedProxy);
+      const revoked = target === "all"
+        ? dependencies.identity.revokeAllSessions(current, audit)
+        : dependencies.identity.revokeOtherSessions(current, audit);
+      if (target === "all") clearAuthenticationCookies(context, dependencies.config.secureCookies);
+      return context.json({ data: { revoked_sessions: revoked } });
+    };
+  }
 
-  app.post("/api/admin/v1/sessions/revoke-others", adminSession, async (context) => {
-    requireSessionWrite(context);
-    await readJson(context, emptyObjectSchema);
-    requireWritable();
-    const revoked = dependencies.identity.revokeOtherSessions(
-      context.get("adminSession"),
-      identityContext(context, dependencies.config.trustedProxy),
-    );
-    return context.json({ data: { revoked_sessions: revoked } });
-  });
+  app.post("/api/admin/v1/sessions/revoke-all", adminSession, revokeSessions("all"));
+  app.post("/api/admin/v1/sessions/revoke-others", adminSession, revokeSessions("others"));
 
   app.post("/api/admin/v1/sessions/:session_id/revoke", adminSession, async (context) => {
     requireSessionWrite(context);
