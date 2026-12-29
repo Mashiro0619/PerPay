@@ -20,6 +20,7 @@ import {
   conflictFingerprint,
   ledgerConflictOperationEvidence,
   ledgerConflictOperationFingerprint,
+  ledgerConflictOperationKey,
   ledgerConflictOperationRequest,
   normalizeProviderIdentity,
   normalizeProviderAccountKey,
@@ -861,7 +862,7 @@ export class LedgerStore {
     return this.#database.write((connection) => {
       const replay = readConflictOperation(connection, input.conflictOperationId);
       if (replay !== null) {
-        assertConflictOperationReplay(replay, `admin:${input.conflictOperationId}`, request);
+        assertConflictOperationReplay(replay, request);
         return Object.freeze({
           operation: replay,
           conflict: requireConflict(connection, replay.conflictId),
@@ -888,24 +889,7 @@ export class LedgerStore {
           "ledger conflict action is not allowed for this conflict type",
         );
       }
-      const now = Math.max(requestedNow, conflict.createdAt);
-      const operation = insertConflictOperation(connection, {
-        conflictOperationId: input.conflictOperationId,
-        operationKey: `admin:${input.conflictOperationId}`,
-        request,
-        now,
-      });
-      const resolved = requireConflict(connection, conflict.conflictId);
-      if (resolved.status === "OPEN" || resolved.resolutionOperationId !== operation.conflictOperationId) {
-        throw new Error("ledger conflict operation did not reach a terminal state");
-      }
-      appendConflictResolutionAudit(connection, {
-        operation,
-        conflict: resolved,
-        requestId: input.requestId,
-        remoteAddressHash: input.remoteAddressHash,
-      });
-      return Object.freeze({ operation, conflict: resolved, replayed: false });
+      return applyConflictResolution(connection, conflict, request, requestedNow, input);
     });
   }
 
@@ -1855,19 +1839,10 @@ function mapConflictIncomingEvent(row: ConflictIncomingEventRow): LedgerConflict
   });
 }
 
-function readConflictOperation(
-  connection: DatabaseSync,
-  conflictOperationId: string,
-): LedgerConflictOperation | null {
-  const row = connection
-    .prepare(
-      `SELECT ${CONFLICT_OPERATION_COLUMNS}
-         FROM ledger_conflict_operations
-        WHERE conflict_operation_id = ?`,
-    )
-    .get(conflictOperationId) as ConflictOperationRow | undefined;
-  return row ? mapConflictOperation(row) : null;
-}
+const readConflictOperation = readByKey(
+  `SELECT ${CONFLICT_OPERATION_COLUMNS} FROM ledger_conflict_operations WHERE conflict_operation_id = ?`,
+  mapConflictOperation,
+);
 
 function mapConflictOperation(row: ConflictOperationRow): LedgerConflictOperation {
   parseJsonObject(row.request_json, "ledger conflict operation request");
@@ -1892,50 +1867,19 @@ function mapConflictOperation(row: ConflictOperationRow): LedgerConflictOperatio
   });
 }
 
-function insertConflictOperation(
-  connection: DatabaseSync,
-  input: {
-    readonly conflictOperationId: string;
-    readonly operationKey: string;
-    readonly request: LedgerConflictOperationRequest;
-    readonly now: number;
-  },
-): LedgerConflictOperation {
-  const { json, fingerprint } = encodeEvidence(ledgerConflictOperationEvidence(input.request));
-  if (Buffer.byteLength(json, "utf8") > 8192) {
-    throw new RangeError("ledger conflict operation request exceeds the persistence limit");
-  }
-  const inserted = connection
-    .prepare(
-      `INSERT INTO ledger_conflict_operations(
-         conflict_operation_id, operation_key, conflict_id, request_fingerprint,
-         request_json, action, actor_type, actor_id, reason, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      input.conflictOperationId,
-      input.operationKey,
-      input.request.conflictId,
-      fingerprint,
-      json,
-      input.request.action,
-      input.request.actorType,
-      input.request.actorId,
-      input.request.reason,
-      input.now,
-    );
-  assertChangedOnce(inserted.changes, "ledger conflict operation insert");
-  return readConflictOperation(connection, input.conflictOperationId) ??
-    invalidState("inserted ledger conflict operation cannot be read");
-}
+const addConflictOperation = statementFor(`
+  INSERT INTO ledger_conflict_operations(
+    conflict_operation_id, operation_key, conflict_id, request_fingerprint,
+    request_json, action, actor_type, actor_id, reason, created_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`);
 
 function assertConflictOperationReplay(
   existing: LedgerConflictOperation,
-  operationKey: string,
   request: LedgerConflictOperationRequest,
 ): void {
   if (
-    existing.operationKey !== operationKey ||
+    existing.operationKey !== ledgerConflictOperationKey(existing.conflictOperationId, request) ||
     existing.requestFingerprint !== ledgerConflictOperationFingerprint(request) ||
     existing.conflictId !== request.conflictId ||
     existing.action !== request.action ||
@@ -1950,37 +1894,60 @@ function assertConflictOperationReplay(
   }
 }
 
-function appendConflictResolutionAudit(
+/** Both resolution paths run inside the caller's transaction. The insert
+ * trigger projects the operation onto the conflict before we audit it. */
+function applyConflictResolution(
   connection: DatabaseSync,
-  input: {
-    readonly operation: LedgerConflictOperation;
-    readonly conflict: LedgerConflict;
-    readonly requestId: string | undefined;
-    readonly remoteAddressHash: string | undefined;
-  },
-): void {
-  const action = input.operation.action === "CONFIRM_VARIANT"
+  current: LedgerConflict,
+  request: LedgerConflictOperationRequest,
+  now: number,
+  context: Pick<ResolveLedgerConflictInput, "conflictOperationId" | "requestId" | "remoteAddressHash">,
+): ResolveLedgerConflictResult {
+  const { conflictOperationId: operationId, requestId, remoteAddressHash } = context;
+  const { json, fingerprint } = encodeEvidence(ledgerConflictOperationEvidence(request));
+  if (Buffer.byteLength(json, "utf8") > 8192) {
+    throw new RangeError("ledger conflict operation request exceeds the persistence limit");
+  }
+  const inserted = addConflictOperation(connection).run(
+    operationId, ledgerConflictOperationKey(operationId, request), request.conflictId,
+    fingerprint, json, request.action, request.actorType, request.actorId, request.reason,
+    Math.max(now, current.createdAt),
+  );
+  assertChangedOnce(inserted.changes, "ledger conflict operation insert");
+  const operation = readConflictOperation(connection, operationId) ??
+    invalidState("inserted ledger conflict operation cannot be read");
+  const conflict = requireConflict(connection, current.conflictId);
+  const automatic = request.actorType === "SYSTEM";
+  const terminal = automatic ? conflict.status === "RESOLVED" : conflict.status !== "OPEN";
+  if (!terminal || conflict.resolutionOperationId !== operation.conflictOperationId) {
+    throw new Error(automatic
+      ? "confirmed page variant conflict was not resolved"
+      : "ledger conflict operation did not reach a terminal state");
+  }
+
+  const action = operation.action === "CONFIRM_VARIANT"
     ? "ledger.conflict_variant_confirmed"
-    : input.operation.action === "KEEP_EXISTING"
+    : operation.action === "KEEP_EXISTING"
       ? "ledger.conflict_existing_kept"
       : "ledger.conflict_isolation_acknowledged";
   appendAuditEvent(connection, {
-    occurredAt: input.operation.createdAt,
-    actorType: input.operation.actorType,
-    actorId: input.operation.actorId ?? undefined,
+    occurredAt: operation.createdAt,
+    actorType: operation.actorType,
+    actorId: operation.actorId ?? undefined,
     action,
     outcome: "SUCCESS",
     subjectType: "ledger_conflict",
-    subjectId: input.conflict.conflictId,
-    requestId: input.requestId,
-    remoteAddressHash: input.remoteAddressHash,
+    subjectId: conflict.conflictId,
+    requestId,
+    remoteAddressHash,
     details: {
-      conflict_operation_id: input.operation.conflictOperationId,
-      conflict_type: input.conflict.conflictType,
-      resolution_action: input.operation.action,
-      terminal_status: input.conflict.status,
+      conflict_operation_id: operation.conflictOperationId,
+      conflict_type: conflict.conflictType,
+      resolution_action: operation.action,
+      terminal_status: conflict.status,
     },
   });
+  return Object.freeze({ operation, conflict, replayed: false });
 }
 
 function confirmPageVariantConflict(
@@ -2041,22 +2008,7 @@ function confirmPageVariantConflict(
     actorId: null,
     reason: "consecutive signed response confirmed the retained page variant",
   });
-  const operation = insertConflictOperation(connection, {
-    conflictOperationId: randomUUID(),
-    operationKey: `system:confirm_variant:${conflict.conflictId}`,
-    request,
-    now: Math.max(now, conflict.createdAt),
-  });
-  const resolved = requireConflict(connection, conflict.conflictId);
-  if (resolved.status !== "RESOLVED" || resolved.resolutionOperationId !== operation.conflictOperationId) {
-    throw new Error("confirmed page variant conflict was not resolved");
-  }
-  appendConflictResolutionAudit(connection, {
-    operation,
-    conflict: resolved,
-    requestId: undefined,
-    remoteAddressHash: undefined,
-  });
+  applyConflictResolution(connection, conflict, request, now, { conflictOperationId: randomUUID() });
 }
 
 function summarizeConflicts(

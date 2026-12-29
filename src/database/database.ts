@@ -43,6 +43,7 @@ import {
   type LedgerConflictType,
   conflictFingerprint,
   ledgerConflictOperationEvidence,
+  ledgerConflictOperationKey,
   normalizeProviderIdentity,
   pageVariantConflictFingerprint,
   parseOccurredAtWithPrecision,
@@ -2643,16 +2644,15 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
     resolved_at: bigint | number | null;
   }>) {
     try {
-      const request = encodeEvidence(ledgerConflictOperationEvidence({
+      const input = {
         conflictId: row.conflict_id,
         action: row.action,
         actorType: row.actor_type,
         actorId: row.actor_id,
         reason: row.reason,
-      }));
-      const operationKey = row.actor_type === "SYSTEM"
-        ? `system:confirm_variant:${row.conflict_id}`
-        : `admin:${row.conflict_operation_id}`;
+      };
+      const request = encodeEvidence(ledgerConflictOperationEvidence(input));
+      const operationKey = ledgerConflictOperationKey(row.conflict_operation_id, input);
       const actionMatchesConflict =
         (row.conflict_type === "RAW_PAGE_VARIANT" &&
           row.action === "CONFIRM_VARIANT" && row.actor_type === "SYSTEM" &&

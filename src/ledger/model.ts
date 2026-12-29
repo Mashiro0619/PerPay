@@ -589,6 +589,10 @@ export function ledgerConflictOperationRequest(
   });
 }
 
+export function ledgerConflictOperationKey(operationId: string, request: LedgerConflictOperationRequest): string {
+  return request.actorType === "SYSTEM" ? `system:confirm_variant:${request.conflictId}` : `admin:${operationId}`;
+}
+
 export function ledgerConflictOperationEvidence(
   request: LedgerConflictOperationRequest,
 ): Readonly<Record<string, unknown>> {
