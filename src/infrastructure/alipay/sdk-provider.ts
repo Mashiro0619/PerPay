@@ -8,15 +8,10 @@ import {
 } from "alipay-sdk";
 
 import { parseStrictJsonDocument } from "../../http/strict-json.ts";
-import {
-  AlipayProviderError,
-  classifyTransportError,
-  getHeader,
-  type AlipayProviderErrorOptions,
-} from "./errors.ts";
+import { AlipayProviderError, classifyTransportError } from "./errors.ts";
 import { NodeV3Transport } from "./node-transport.ts";
 import { parseAccountLogPage, validatePageRequest } from "./provider.ts";
-import { SdkTransportDispatcher, responseError } from "./sdk-dispatcher.ts";
+import { SdkTransportDispatcher } from "./sdk-dispatcher.ts";
 import {
   ACCOUNT_LOG_QUERY_PATH,
   DEFAULT_ACCOUNT_LOG_PAGE_SIZE,
@@ -26,7 +21,6 @@ import {
   type AccountLogPageRequest,
   type AlipayLedgerProviderOptions,
   type LedgerProvider,
-  type RawV3Response,
   type V3Transport,
 } from "./types.ts";
 import { parseV3Keys } from "./v3.ts";
@@ -114,85 +108,34 @@ export class SdkAlipayLedgerProvider implements LedgerProvider {
         agent: dispatcher as unknown as NonNullable<AlipayCURLOptions["agent"]>,
       });
     } catch (error) {
-      const response = dispatcher.response;
       if (dispatcher.failure !== null) {
-        const failure = classifyTransportError(dispatcher.failure);
-        if (response && failure.rawBody === null) {
-          throw responseError(response, requestId, {
-            kind: failure.kind,
-            code: failure.code,
-            message: failure.message,
-            status: failure.status ?? undefined,
-            traceId: failure.traceId ?? undefined,
-            retryAfterSeconds: failure.retryAfterSeconds ?? undefined,
-            signatureVerified: failure.signatureVerified,
-            ...(failure.validationReason ? { validationReason: failure.validationReason } : {}),
-          });
-        }
-        throw failure;
+        throw dispatcher.error(classifyTransportError(dispatcher.failure));
       }
-      if (response && error instanceof AlipayRequestError) {
-        if (error.code === "response-signature-verify-error") {
-          throw responseError(response, requestId, {
-            kind: "signature_invalid",
-            code: "response_signature_invalid",
-            message: "provider response signature verification failed",
-            signatureVerified: false,
-          });
-        }
-        if (error.code === "response-alipay-sn-verify-error") {
-          throw responseError(response, requestId, {
-            kind: "signature_invalid",
-            code: "response_certificate_mismatch",
-            message: "provider response certificate did not match the configured certificate",
-            signatureVerified: false,
-          });
-        }
+      if (dispatcher.response && error instanceof AlipayRequestError) {
+        if (error.code === "response-signature-verify-error") throw dispatcher.error("invalidSignature");
+        if (error.code === "response-alipay-sn-verify-error") throw dispatcher.error("certificateMismatch");
       }
       // curl parses JSON only after its response signature verification succeeds.
-      if (response && error instanceof SyntaxError) {
-        throw invalidJsonResponse(response, requestId);
-      }
-      const failure = {
-        kind: "invalid_response",
-        code: "response_invalid_shape",
-        message: "provider SDK returned an unexpected failure",
-        signatureVerified: null,
-      } satisfies AlipayProviderErrorOptions;
-      throw response ? responseError(response, requestId, failure) : new AlipayProviderError(failure);
+      if (dispatcher.response && error instanceof SyntaxError) throw dispatcher.error("invalidJson");
+      throw dispatcher.error("unexpected");
     }
 
     const response = dispatcher.response;
-    if (!response) {
-      throw new AlipayProviderError({
-        kind: "invalid_response",
-        code: "response_invalid_shape",
-        message: "provider SDK completed without response evidence",
-      });
-    }
+    if (!response) throw dispatcher.error("noResponse");
     let document: ReturnType<typeof parseStrictJsonDocument>;
     try {
       document = parseStrictJsonDocument(response.body);
     } catch {
-      throw invalidJsonResponse(response, requestId);
+      throw dispatcher.error("invalidJson");
     }
     return parseAccountLogPage(document.value, input, {
       status: response.status,
       headers: response.headers,
       body: document.text,
-      traceId: getHeader(response.headers, "alipay-trace-id") ?? requestId,
+      traceId: dispatcher.traceId,
       signatureVerified: true,
     });
   }
-}
-
-function invalidJsonResponse(response: RawV3Response, requestId: string): AlipayProviderError {
-  return responseError(response, requestId, {
-    kind: "invalid_response",
-    code: "response_invalid_json",
-    message: "provider returned invalid JSON",
-    signatureVerified: true,
-  });
 }
 
 function validateAuthPart(value: string, name: string): void {

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 import { Dispatcher } from "urllib";
 
-import { AlipayProviderError, classifyHttpResponse, getHeader, type AlipayProviderErrorOptions } from "./errors.ts";
+import { AlipayProviderError, classifyHttpResponse, type AlipayProviderErrorOptions } from "./errors.ts";
 import { validateRawResponse } from "./provider.ts";
 import { normalizeV3Headers } from "./headers.ts";
 import {
   ACCOUNT_LOG_QUERY_PATH,
   type RawV3Response,
+  type V3HeaderValue,
   type SignedV3Request,
   type V3Transport,
 } from "./types.ts";
@@ -49,6 +50,32 @@ export class SdkTransportDispatcher extends Dispatcher {
   get response(): RawV3Response | null { return this.#response; }
   get failure(): unknown { return this.#failure; }
 
+  // Response headers have already been normalized and checked for duplicate names.
+  get traceId(): string {
+    return unique(this.#response?.headers["alipay-trace-id"]) ?? this.#options.requestId;
+  }
+
+  error(reason: keyof typeof responseErrors | AlipayProviderError): AlipayProviderError {
+    const response = this.#response;
+    const failure: AlipayProviderErrorOptions | AlipayProviderError =
+      typeof reason === "string" ? responseErrors[reason] : reason;
+    if (failure instanceof AlipayProviderError && failure.rawBody !== null) return failure;
+    if (!response) return failure instanceof AlipayProviderError ? failure : new AlipayProviderError(failure);
+
+    return new AlipayProviderError({
+      kind: failure.kind,
+      code: failure.code,
+      message: failure.message,
+      signatureVerified: failure.signatureVerified,
+      status: failure.status ?? response.status,
+      traceId: failure.traceId ?? this.traceId,
+      retryAfterSeconds: failure.retryAfterSeconds ?? undefined,
+      ...(failure.validationReason ? { validationReason: failure.validationReason } : {}),
+      responseHeaders: response.headers,
+      rawBody: Buffer.from(response.body).toString("utf8"),
+    });
+  }
+
   override dispatch(options: Dispatcher.DispatchOptions, handler: Dispatcher.DispatchHandler): boolean {
     requireLegacyHandler(handler);
     if (this.#started || this.#closed) {
@@ -75,7 +102,19 @@ export class SdkTransportDispatcher extends Dispatcher {
     }));
     // Keep the original bytes even if the SDK rejects the response or the caller cancels.
     this.#response = response;
-    validateSdkResponse(response, requestId, expectedAlipayCertSn);
+    const { headers } = response;
+    if (response.status < 200 || response.status >= 300) {
+      throw classifyHttpResponse(response, this.traceId);
+    }
+    if (headers["content-encoding"] !== undefined && unique(headers["content-encoding"]) !== "identity") {
+      throw this.error("unsupportedEncoding");
+    }
+    for (const name of ["alipay-timestamp", "alipay-nonce", "alipay-signature"]) {
+      if (!unique(headers[name])) throw this.error("missingSignature");
+    }
+    if (expectedAlipayCertSn !== undefined && unique(headers["alipay-sn"]) !== expectedAlipayCertSn) {
+      throw this.error("certificateMismatch");
+    }
     this.#throwIfAborted();
 
     const rawHeaders: Buffer[] = [];
@@ -199,48 +238,52 @@ function prepareRequest(options: Dispatcher.DispatchOptions, requestId: string):
   });
 }
 
-function validateSdkResponse(response: RawV3Response, requestId: string, expectedAlipayCertSn: string | undefined): void {
-  if (response.status < 200 || response.status >= 300) {
-    throw classifyHttpResponse(response, getHeader(response.headers, "alipay-trace-id") ?? requestId);
-  }
-  const encoding = getHeader(response.headers, "content-encoding");
-  if (response.headers["content-encoding"] !== undefined && encoding !== "identity") {
-    throw responseError(response, requestId, {
-      kind: "invalid_response",
-      code: "response_invalid_shape",
-      message: "provider response uses an unsupported content encoding",
-      signatureVerified: null,
-    });
-  }
-  for (const header of ["alipay-timestamp", "alipay-nonce", "alipay-signature"]) {
-    if (!getHeader(response.headers, header)) {
-      throw responseError(response, requestId, {
-        kind: "signature_invalid",
-        code: "response_signature_missing",
-        message: "provider response is missing a unique signature header",
-        signatureVerified: false,
-      });
-    }
-  }
-  if (expectedAlipayCertSn !== undefined && getHeader(response.headers, "alipay-sn") !== expectedAlipayCertSn) {
-    throw responseError(response, requestId, {
-      kind: "signature_invalid",
-      code: "response_certificate_mismatch",
-      message: "provider response certificate did not match the configured certificate",
-      signatureVerified: false,
-    });
-  }
+function unique(value: V3HeaderValue | undefined): string | null {
+  if (typeof value === "string") return value;
+  return value?.length === 1 ? value[0] ?? null : null;
 }
 
-export function responseError(response: RawV3Response, requestId: string, details: AlipayProviderErrorOptions): AlipayProviderError {
-  return new AlipayProviderError({
-    ...details,
-    status: details.status ?? response.status,
-    traceId: details.traceId ?? getHeader(response.headers, "alipay-trace-id") ?? requestId,
-    rawBody: Buffer.from(response.body).toString("utf8"),
-    responseHeaders: response.headers,
-  });
-}
+const responseErrors = {
+  missingSignature: {
+    kind: "signature_invalid",
+    code: "response_signature_missing",
+    message: "provider response is missing a unique signature header",
+    signatureVerified: false,
+  },
+  invalidSignature: {
+    kind: "signature_invalid",
+    code: "response_signature_invalid",
+    message: "provider response signature verification failed",
+    signatureVerified: false,
+  },
+  certificateMismatch: {
+    kind: "signature_invalid",
+    code: "response_certificate_mismatch",
+    message: "provider response certificate did not match the configured certificate",
+    signatureVerified: false,
+  },
+  invalidJson: {
+    kind: "invalid_response",
+    code: "response_invalid_json",
+    message: "provider returned invalid JSON",
+    signatureVerified: true,
+  },
+  unsupportedEncoding: {
+    kind: "invalid_response",
+    code: "response_invalid_shape",
+    message: "provider response uses an unsupported content encoding",
+  },
+  unexpected: {
+    kind: "invalid_response",
+    code: "response_invalid_shape",
+    message: "provider SDK returned an unexpected failure",
+  },
+  noResponse: {
+    kind: "invalid_response",
+    code: "response_invalid_shape",
+    message: "provider SDK completed without response evidence",
+  },
+} satisfies Record<string, AlipayProviderErrorOptions>;
 
 function configurationError(message: string): AlipayProviderError {
   return new AlipayProviderError({ kind: "configuration", code: "configuration_invalid", message });
