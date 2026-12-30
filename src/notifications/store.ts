@@ -10,7 +10,7 @@ import {
   siteClientIdSchema,
 } from "../sites/model.ts";
 import { normalizeListQuery, DELIVERY_SORT_FIELDS, type DeliverySort, type ListQuery, type ListPosition } from "../shared/list-query.ts";
-import { lastStatement, statementFor } from "../database/statement.ts";
+import { lastStatement, statementFor, type StoredColumns } from "../database/statement.ts";
 import { deliverySearch, listKeyset, listCreatedDates, listSearch } from "../database/list-query.ts";
 import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
@@ -800,28 +800,11 @@ interface EventRow {
   readonly event_created_at: bigint | number;
 }
 
-interface DeliveryRow {
-  readonly delivery_id: string;
+type DeliveryRow = Omit<StoredColumns<WebhookDelivery>, "event_id"> & {
   readonly outbox_event_id: string;
-  readonly target_id: string;
-  readonly generation: bigint | number;
-  readonly predecessor_delivery_id: string | null;
-  readonly request_key: string;
   readonly request_fingerprint: string;
-  readonly requested_by_type: "SYSTEM" | "ADMIN";
-  readonly requested_by_actor_id: string | null;
-  readonly reason: string | null;
-  readonly status: WebhookDelivery["status"];
-  readonly attempt_count: bigint | number;
-  readonly next_attempt_at: bigint | number;
   readonly lease_token: string | null;
-  readonly lease_expires_at: bigint | number | null;
-  readonly acknowledged_at: bigint | number | null;
-  readonly dead_lettered_at: bigint | number | null;
-  readonly last_error_code: string | null;
-  readonly created_at: bigint | number;
-  readonly updated_at: bigint | number;
-}
+};
 
 interface DeliverySummaryRow extends DeliveryRow {
   readonly latest_delivery_id: string;
@@ -848,40 +831,12 @@ type DetailRow = ClaimRow & {
   readonly redelivery_blocked_reason: RedeliveryBlockedReason;
 };
 
-interface AttemptRow {
-  readonly protocol: "native" | "epay_v1" | "epay_v2";
+type AttemptRow = Omit<StoredColumns<Required<WebhookAttempt>>, "native_version" | "key_id"> & {
   readonly native_version: number | bigint | null;
-  readonly previous_key_id: string | null;
-  readonly request_method: "GET" | "POST";
-  readonly request_url: string | null;
-  readonly request_fingerprint: string | null;
-  readonly attempt_id: string;
-  readonly delivery_id: string;
-  readonly attempt_number: bigint | number;
-  readonly key_version: bigint | number;
   readonly key_id: string | null;
-  readonly lease_token: string;
-  readonly request_timestamp: bigint | number;
-  readonly request_body_fingerprint: string;
-  readonly outcome: WebhookAttemptOutcome;
-  readonly resolved_addresses_fingerprint: string | null;
-  readonly connected_address: string | null;
-  readonly http_status: bigint | number | null;
-  readonly response_bytes: bigint | number | null;
-  readonly response_fingerprint: string | null;
-  readonly ack_code: string | null;
-  readonly error_code: string | null;
-  readonly started_at: bigint | number;
-  readonly finished_at: bigint | number | null;
-}
+};
 
-interface SigningKeyRow {
-  readonly key_version: bigint | number;
-  readonly key_id: string;
-  readonly secret_fingerprint: string;
-  readonly activated_at: bigint | number;
-  readonly retired_at: bigint | number | null;
-}
+type SigningKeyRow = StoredColumns<WebhookSigningKey>;
 
 function attemptQuery(single: boolean) {
   return statementFor(`
@@ -902,21 +857,28 @@ const attemptsByPage = attemptQuery(false);
 
 function deliveryDetails(connection: DatabaseSync, rows: DetailRow[]): WebhookDeliveryDetail[] {
   if (!rows.length) return [];
+  if (rows.length === 1) {
+    const row = rows[0]!;
+    const attempts = attemptsById(connection).all(row.delivery_id) as unknown as AttemptRow[];
+    return [mapDetail(row, attempts.map(mapAttempt))];
+  }
   const ids = rows.map(row => row.delivery_id);
-  const attempts = (ids.length === 1
-    ? attemptsById(connection).all(ids[0]!)
-    : attemptsByPage(connection).all(JSON.stringify(ids))) as unknown as AttemptRow[];
+  const attempts = attemptsByPage(connection).all(JSON.stringify(ids)) as unknown as AttemptRow[];
   const grouped = new Map(ids.map(id => [id, [] as WebhookAttempt[]]));
   for (const attempt of attempts) grouped.get(attempt.delivery_id)!.push(mapAttempt(attempt));
-  return rows.map(row => ({
+  return rows.map(row => mapDetail(row, grouped.get(row.delivery_id)!));
+}
+
+function mapDetail(row: DetailRow, attempts: WebhookAttempt[]): WebhookDeliveryDetail {
+  return {
     isLatest: row.latest_delivery_id === row.delivery_id,
     latestDeliveryId: row.latest_delivery_id,
     redeliveryBlockedReason: row.redelivery_blocked_reason,
     delivery: mapDelivery(row),
     event: mapEvent(row),
     target: mapTarget(row),
-    attempts: grouped.get(row.delivery_id)!,
-  }));
+    attempts,
+  };
 }
 
 function readActiveSigningKey(connection: DatabaseSync, clientId: string): WebhookSigningKey | null {

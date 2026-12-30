@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: MIT
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 
+type ColumnName<Key extends string> = Key extends `${infer Head}${infer Tail}`
+  ? `${Head extends Lowercase<Head> ? Head : `_${Lowercase<Head>}`}${ColumnName<Tail>}`
+  : Key;
+
+type StoredValue<T> = T extends number | boolean ? number | bigint : T;
+
+// Only for direct scalar columns. Aliases, nullable joins and encoded values
+// belong in the query's own row type. Keep runtime validation in the mapper.
+export type StoredColumns<T extends Record<keyof T, string | number | boolean | null>> = {
+  readonly [K in keyof T & string as ColumnName<K>]: StoredValue<T[K]>;
+};
+
 /** Declare a fixed hot query once. Each connection binds fresh inputs on every synchronous call. */
 export function statementFor(sql: string) {
   const statements = new WeakMap<DatabaseSync, StatementSync>();
