@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertCircleIcon,
@@ -59,6 +59,7 @@ import {
   CHECKOUT_BANNER_ALIGN_LABELS,
   CHECKOUT_BRAND_ACCENT_LABELS,
   CHECKOUT_BRAND_ACCENTS,
+  CHECKOUT_THEME_FIELD_LABELS,
   CHECKOUT_CARD_STYLE_LABELS,
   CHECKOUT_CARD_WIDTH_LABELS,
   CHECKOUT_CONFIRMED_GUIDE_BODY_MAX_LENGTH,
@@ -121,6 +122,7 @@ import {
   studioControls,
   studioTargets,
   type FlagField,
+  type StudioDraftField,
   type StudioRailTab,
   type StudioTextField,
 } from "./studio-targets";
@@ -155,10 +157,11 @@ const DESIGNER_HEX_SWATCHES: ReadonlyArray<{ readonly hex: string; readonly labe
   { hex: "#18181b", label: "曜石黑" },
 ];
 
-function isHexInputInvalid(raw: string): boolean {
-  const trimmed = raw.trim();
-  return trimmed.length > 0 && !normalizeCheckoutHexColor(trimmed);
-}
+const DEFAULT_BRAND = {
+  checkout_brand_color: null,
+  checkout_brand_secondary_color: null,
+  checkout_brand_accent: "default",
+} as const;
 
 function ColorSwatchDot({ hex }: { hex: string }) {
   return (
@@ -171,40 +174,35 @@ function ColorSwatchDot({ hex }: { hex: string }) {
 const COLOR_FIELDS = {
   checkout_brand_color: {
     label: "主色 HEX",
-    ariaLabel: "自定义品牌主色",
     fallback: "#1677ff",
     placeholder: "#1677ff",
     clear: null,
   },
   checkout_brand_secondary_color: {
     label: "渐变副色",
-    ariaLabel: "自定义渐变副色",
     fallback: "#0284c7",
     placeholder: "自动",
     clear: "自动",
   },
   checkout_bg_color_light: {
     label: "浅色底色",
-    ariaLabel: "自定义浅色底色",
     fallback: "#f5f5f5",
     placeholder: "默认",
     clear: "清除",
   },
   checkout_bg_color_dark: {
     label: "深色底色",
-    ariaLabel: "自定义深色底色",
     fallback: "#0d1117",
     placeholder: "默认",
     clear: "清除",
   },
   checkout_qr_fg_color: {
     label: "码点颜色（自动调整对比度）",
-    ariaLabel: "自定义二维码前景色",
     fallback: "#2f2f2c",
     placeholder: "默认 #2f2f2c",
     clear: "恢复炭黑",
   },
-};
+} satisfies Record<Exclude<StudioDraftField, "checkout_custom_css">, unknown>;
 type ColorFieldKey = keyof typeof COLOR_FIELDS;
 const COLOR_FIELD_KEYS = Object.keys(COLOR_FIELDS) as ColorFieldKey[];
 
@@ -224,86 +222,6 @@ const MOBILE_PANE_OPTIONS: ReadonlyArray<readonly ["editor" | "preview", string]
   ["editor", "配置"],
   ["preview", "预览"],
 ];
-
-function HexColorField(props: {
-  field: ColorFieldKey;
-  value: string | null;
-  draft: string;
-  disabled: boolean;
-  trailing?: ReactNode;
-  errorMessage?: string;
-  className?: string;
-  onStage: (raw: string) => void;
-  onCommit: (next: string | null) => void;
-}) {
-  const meta = COLOR_FIELDS[props.field];
-  const ariaLabel = meta.ariaLabel;
-  const primary = props.field === "checkout_brand_color";
-  const invalid = isHexInputInvalid(props.draft);
-  return (
-    <div className={cn("flex flex-col gap-1", props.className)}>
-      {primary ? (
-        <span className="text-[11px] text-muted-foreground">{meta.label}</span>
-      ) : (
-        <span className="flex items-center justify-between text-[11px] text-muted-foreground">
-          <span>{meta.label}</span>
-          {props.value && !props.disabled && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => props.onCommit(null)}
-              className="h-auto px-1 py-0 text-[10px] font-normal text-muted-foreground"
-            >
-              {meta.clear}
-            </Button>
-          )}
-        </span>
-      )}
-      <div className="flex items-center gap-1.5">
-        <Input
-          type="color"
-          aria-label={primary ? "自定义品牌主色取色器" : ariaLabel}
-          value={props.value ?? meta.fallback}
-          disabled={props.disabled}
-          onChange={(e) => {
-            const hex = normalizeCheckoutHexColor(e.target.value);
-            if (hex) props.onCommit(hex);
-          }}
-          className="checkout-color-input size-7 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5 md:h-7"
-        />
-        <Input
-          value={props.draft}
-          disabled={props.disabled}
-          placeholder={meta.placeholder}
-          maxLength={7}
-          aria-label={`${ariaLabel}十六进制色值`}
-          aria-invalid={invalid || undefined}
-          className={cn(
-            "h-7 font-mono text-[11px]",
-            props.field === "checkout_qr_fg_color" && "flex-1",
-            invalid && "border-destructive focus-visible:ring-destructive/30",
-          )}
-          onChange={(e) => {
-            const raw = e.target.value;
-            props.onStage(raw);
-            const committed = normalizeCheckoutHexColor(raw);
-            if (committed !== undefined) props.onCommit(committed);
-          }}
-          onBlur={() =>
-            props.onStage(
-              invalid ? (props.value ?? "") : (normalizeCheckoutHexColor(props.draft) ?? ""),
-            )
-          }
-        />
-        {props.trailing}
-      </div>
-      {invalid && props.errorMessage && (
-        <p className="text-[11px] text-destructive">{props.errorMessage}</p>
-      )}
-    </div>
-  );
-}
 
 type ChoiceLayout =
   | { inline: true; label: string; className?: string }
@@ -424,9 +342,9 @@ export function CheckoutStudio({
   const [themeLibraryOpen, setThemeLibraryOpen] = useState(false);
   const [dockAutoFocus, setDockAutoFocus] = useState(0);
   const [revealed, setRevealed] = useState<{ section: string } | null>(null);
-  const cssDraft = drafts.checkout_custom_css ?? display.checkout_custom_css ?? "";
-  const getColorDraft = (key: ColorFieldKey) => drafts[key] ?? display[key] ?? "";
-  const isColorInvalid = (key: ColorFieldKey) => isHexInputInvalid(getColorDraft(key));
+  const draftValue = (key: StudioDraftField) => drafts[key] ?? display[key] ?? "";
+  const cssDraft = draftValue("checkout_custom_css");
+  const isColorInvalid = (key: ColorFieldKey) => normalizeCheckoutHexColor(draftValue(key)) === undefined;
   const hasInvalidHexDraft = COLOR_FIELD_KEYS.some(isColorInvalid);
   const cssValidation = useMemo(() => sanitizeCheckoutCustomCss(cssDraft), [cssDraft]);
   const hasInvalidDraft = !cssValidation.ok || hasInvalidHexDraft;
@@ -585,14 +503,74 @@ export function CheckoutStudio({
     return () => controller.abort();
   }, [edit, logoFile]);
 
-  const colorFieldProps = (field: ColorFieldKey) => ({
-    field,
-    value: display[field],
-    draft: getColorDraft(field),
-    disabled,
-    onStage: (raw: string) => stage(field, raw),
-    onCommit: (color: string | null) => patch({ [field]: color }),
-  });
+  function colorField(field: ColorFieldKey) {
+    const meta = COLOR_FIELDS[field];
+    const primary = field === "checkout_brand_color";
+    const qr = field === "checkout_qr_fg_color";
+    const ariaLabel = qr ? "自定义二维码前景色" : CHECKOUT_THEME_FIELD_LABELS[field];
+    const value = display[field];
+    const draft = draftValue(field);
+    const normalized = normalizeCheckoutHexColor(draft);
+    const invalid = normalized === undefined;
+    const commit = (color: string | null) => patch({ [field]: color });
+    return (
+      <div className={cn("flex flex-col gap-1", qr && "border-t border-border/60 pt-2")}>
+        {primary ? (
+          <span className="text-[11px] text-muted-foreground">{meta.label}</span>
+        ) : (
+          <span className="flex items-center justify-between text-[11px] text-muted-foreground">
+            <span>{meta.label}</span>
+            {value && !disabled && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => commit(null)}
+                className="h-auto px-1 py-0 text-[10px] font-normal text-muted-foreground"
+              >
+                {meta.clear}
+              </Button>
+            )}
+          </span>
+        )}
+        <div className="flex items-center gap-1.5">
+          <Input
+            type="color"
+            aria-label={primary ? "自定义品牌主色取色器" : ariaLabel}
+            value={value ?? meta.fallback}
+            disabled={disabled}
+            onChange={(e) => {
+              const hex = normalizeCheckoutHexColor(e.target.value);
+              if (hex) commit(hex);
+            }}
+            className="checkout-color-input size-7 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5 md:h-7"
+          />
+          <Input
+            value={draft}
+            disabled={disabled}
+            placeholder={meta.placeholder}
+            maxLength={7}
+            aria-label={`${ariaLabel}十六进制色值`}
+            aria-invalid={invalid || undefined}
+            className={cn(
+              "h-7 font-mono text-[11px]",
+              qr && "flex-1",
+              invalid && "border-destructive focus-visible:ring-destructive/30",
+            )}
+            onChange={(e) => {
+              const raw = e.target.value;
+              stage(field, raw, normalizeCheckoutHexColor(raw));
+            }}
+            onBlur={() => stage(field, (invalid ? value : normalized) ?? "")}
+          />
+          {qr && calibratedQrFg && <ColorSwatchDot hex={calibratedQrFg} />}
+        </div>
+        {qr && invalid && (
+          <p className="text-[11px] text-destructive">请按 #1677ff 格式填写，离开输入框后会还原无效值。</p>
+        )}
+      </div>
+    );
+  }
 
   const controls = studioControls(display, disabled, patch);
 
@@ -696,14 +674,10 @@ export function CheckoutStudio({
     );
   }
 
-  const updateCssDraft = (next: string) => {
-    stage("checkout_custom_css", next);
-    if (!next.trim()) {
-      patch({ checkout_custom_css: null });
-    } else if (sanitizeCheckoutCustomCss(next).ok) {
-      patch({ checkout_custom_css: next });
-    }
-  };
+  function updateCssDraft(raw: string) {
+    const next = !raw.trim() ? null : sanitizeCheckoutCustomCss(raw).ok ? raw : undefined;
+    stage("checkout_custom_css", raw, next);
+  }
 
   const updateFaqEntry = (index: number, updates: Partial<CheckoutFaqItem>) => {
     patch({
@@ -1049,7 +1023,7 @@ export function CheckoutStudio({
                             patch(preset.patch, { coalesce: false });
                             resetPreviewTheme({
                               lastPreset: preset.id,
-                              drafts: { checkout_custom_css: cssDraft },
+                              drafts: drafts.checkout_custom_css === undefined ? {} : { checkout_custom_css: cssDraft },
                               activeTarget: null,
                             });
                           }}
@@ -1212,13 +1186,7 @@ export function CheckoutStudio({
                             type="button"
                             variant="ghost"
                             size="xs"
-                            onClick={() =>
-                              patch({
-                                checkout_brand_color: null,
-                                checkout_brand_secondary_color: null,
-                                checkout_brand_accent: "default",
-                              })
-                            }
+                            onClick={() => patch(DEFAULT_BRAND)}
                             className="h-auto px-1 py-0 text-[11px] font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
                           >
                             恢复默认
@@ -1240,16 +1208,10 @@ export function CheckoutStudio({
                             aria-label={`选择品牌色 ${swatch.label}`}
                             aria-pressed={active}
                             title={`${swatch.label} (${swatch.hex})`}
-                            onClick={() =>
-                              patch(
-                                {
-                                  checkout_brand_color: swatch.hex,
-                                  checkout_brand_secondary_color: null,
-                                  checkout_brand_accent: "default",
-                                },
-                                { coalesce: false },
-                              )
-                            }
+                            onClick={() => patch(
+                              { ...DEFAULT_BRAND, checkout_brand_color: swatch.hex },
+                              { coalesce: false },
+                            )}
                             className={cn(
                               "h-8 w-full justify-center rounded-lg border p-1 transition-all",
                               active
@@ -1265,8 +1227,8 @@ export function CheckoutStudio({
 
                     {/* Primary + Secondary Gradient Hex Pickers */}
                     <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2 pt-0.5">
-                      <HexColorField {...colorFieldProps("checkout_brand_color")} />
-                      <HexColorField {...colorFieldProps("checkout_brand_secondary_color")} />
+                      {colorField("checkout_brand_color")}
+                      {colorField("checkout_brand_secondary_color")}
                     </div>
 
                     {(isColorInvalid("checkout_brand_color") ||
@@ -1301,16 +1263,10 @@ export function CheckoutStudio({
                               size="xs"
                               disabled={disabled}
                               aria-pressed={active}
-                              onClick={() =>
-                                patch(
-                                  {
-                                    checkout_brand_accent: accent,
-                                    checkout_brand_color: null,
-                                    checkout_brand_secondary_color: null,
-                                  },
-                                  { coalesce: false },
-                                )
-                              }
+                              onClick={() => patch(
+                                { ...DEFAULT_BRAND, checkout_brand_accent: accent },
+                                { coalesce: false },
+                              )}
                               className={cn(
                                 "h-auto gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium",
                                 active
@@ -1340,8 +1296,8 @@ export function CheckoutStudio({
                       buttonClassName="w-full px-2 py-1.5 text-[11px] transition-colors"
                     />
                     <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2 pt-1">
-                      <HexColorField {...colorFieldProps("checkout_bg_color_light")} />
-                      <HexColorField {...colorFieldProps("checkout_bg_color_dark")} />
+                      {colorField("checkout_bg_color_light")}
+                      {colorField("checkout_bg_color_dark")}
                     </div>
                     {(isColorInvalid("checkout_bg_color_light") ||
                       isColorInvalid("checkout_bg_color_dark")) && (
@@ -1404,12 +1360,7 @@ export function CheckoutStudio({
                         />
                       ))}
                       {/* QR Foreground Color */}
-                      <HexColorField
-                        {...colorFieldProps("checkout_qr_fg_color")}
-                        className="border-t border-border/60 pt-2"
-                        trailing={calibratedQrFg && <ColorSwatchDot hex={calibratedQrFg} />}
-                        errorMessage="请按 #1677ff 格式填写，离开输入框后会还原无效值。"
-                      />
+                      {colorField("checkout_qr_fg_color")}
                     </div>
                   </section>
                 </>

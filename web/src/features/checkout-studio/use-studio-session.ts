@@ -93,8 +93,14 @@ export function useStudioSession(owner: string, value: StudioInput, onChange: (n
     edit({ ...changes, previewTheme: { value: cursor.current.display.checkout_theme_mode } });
   }
 
-  function stage(field: StudioDraftField, text: string) {
-    edit({ drafts: { ...cursor.current.drafts, [field]: text } });
+  function stage(field: StudioDraftField, text: string, normalized?: string | null) {
+    const { display, drafts } = cursor.current;
+    // Publishing a changed value already retires the draft in receive().
+    if (normalized !== undefined && normalized !== display[field]) {
+      patch({ [field]: normalized });
+    } else if (text !== (drafts[field] ?? display[field] ?? "")) {
+      edit({ drafts: { ...drafts, [field]: text } });
+    }
   }
 
   function publish(next: Display, history: History & { drafts?: LocalEdits["drafts"] }) {
