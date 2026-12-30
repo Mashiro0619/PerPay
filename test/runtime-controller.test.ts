@@ -443,6 +443,43 @@ it("gates manual scans on the active runtime and invalidates requests on transit
   } finally { await runtime.stop(); }
 });
 
+it("drains all workers and reports a failed scan invalidation to both shutdown callers", async t => {
+  const provider = parseProviderKeys({
+    environment: "PRODUCTION", appId: "stop-clock", privateKey: privatePem, publicKey: platformPem,
+    timeoutMilliseconds: 8000, scanIntervalMilliseconds: 60000, activeScanIntervalMilliseconds: 8000,
+    safetyLagMilliseconds: 10000, maximumSuccessAgeMilliseconds: 120000,
+  });
+  const accounts = ["a", "b"].map(id => makeAccount(provider, { id }));
+  const pending = Promise.withResolvers<LedgerScanResult>();
+  const stopped: string[] = [];
+  t.mock.method(LedgerIngestScheduler.prototype, "trigger", () => pending.promise);
+  for (const scheduler of [LedgerIngestScheduler, ReconciliationScheduler, WebhookScheduler]) {
+    t.mock.method(scheduler.prototype, "start", async () => {});
+    t.mock.method(scheduler.prototype, "stop", async () => { stopped.push(scheduler.name); });
+  }
+  let now = 2_000_000_000_000;
+  const runtime = new RuntimeController({
+    database: {} as never, orders: { initialize() {} } as never, clock: () => now,
+    accounts: () => accounts, sites: {} as never, reconciliation: {} as never, webhooks: {} as never,
+    ledger: { providerIdentity: () => ({ providerAccountKey: "primary", boundAt: 1 }) } as never,
+  });
+  await runtime.start(unconfiguredSettings);
+  for (const { id } of accounts) runtime.requestLedgerScan(id);
+  now = NaN;
+  const [first, second] = await Promise.allSettled([runtime.stop(), runtime.stop()]);
+  pending.reject(new Error("late scan failure"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(first.status, "rejected");
+  assert.equal(second.status, "rejected");
+  assert.equal(first.reason, second.reason);
+  assert(first.reason instanceof AggregateError);
+  assert.equal(first.reason.errors.length, accounts.length);
+  assert(first.reason.errors.every(error => error instanceof RangeError));
+  assert.deepEqual(stopped.sort(), [
+    "LedgerIngestScheduler", "LedgerIngestScheduler", "ReconciliationScheduler", "WebhookScheduler",
+  ]);
+});
+
 it("rejects concurrent retries of the same delivery and aborts in-flight retries on stop", async (t) => {
   t.mock.method(WebhookScheduler.prototype, "start", async () => ({
     reason: "startup", processed: 0, acknowledged: 0, failed: 0, pending: false,

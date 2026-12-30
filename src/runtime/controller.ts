@@ -228,18 +228,32 @@ export class RuntimeController {
       lastSuccessAt, lastErrorCode: health?.lastErrorCode ?? null, collectionReady: ready };
   }
 
-  #invalidateScans(): void {
-    for (const worker of this.#accountWorkers.values()) worker.manualScanner.invalidate();
+  #invalidateScans(failures?: unknown[]): void {
+    function invalidate(scanner: LedgerManualScanner) {
+      try { scanner.invalidate(); }
+      catch (error) {
+        if (!failures) throw error;
+        failures.push(error);
+      }
+    }
+    for (const worker of this.#accountWorkers.values()) invalidate(worker.manualScanner);
     const single = this.#accountWorker();
     if (single) this.#ledgerManualScanner = single.manualScanner;
-    else this.#ledgerManualScanner.invalidate();
+    else invalidate(this.#ledgerManualScanner);
   }
 
   stop(): Promise<void> {
-    if (!this.#shutdown) {
-      this.#shutdown = this.#enqueue(() => this.#stopSchedulers());
-      this.#invalidateScans();
-    }
+    if (this.#shutdown) return this.#shutdown;
+    const failures: unknown[] = [];
+    this.#shutdown = this.#enqueue(async () => {
+      const results = await Promise.allSettled([this.#stopPaymentSchedulers(), this.#stopWebhookScheduler()]);
+      for (const result of results) {
+        if (result.status === "rejected") failures.push(result.reason);
+      }
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) throw new AggregateError(failures, "runtime workers could not be stopped");
+    });
+    this.#invalidateScans(failures);
     return this.#shutdown;
   }
 
@@ -605,18 +619,6 @@ export class RuntimeController {
       this.#pausedReconciliationHealth = null;
       throw error;
     }
-  }
-
-  async #stopSchedulers(): Promise<void> {
-    const results = await Promise.allSettled([
-      this.#stopPaymentSchedulers(),
-      this.#stopWebhookScheduler(),
-    ]);
-    const failures = results
-      .filter((result): result is PromiseRejectedResult => result.status === "rejected")
-      .map((result) => result.reason);
-    if (failures.length === 1) throw failures[0];
-    if (failures.length > 1) throw new AggregateError(failures, "runtime workers could not be stopped");
   }
 
   async #stopPaymentSchedulers(): Promise<void> {

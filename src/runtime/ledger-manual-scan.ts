@@ -62,9 +62,12 @@ export class LedgerManualScanner {
   }
 
   invalidate(): void {
-    if (!this.#entry) return;
-    if (this.#entry.value.finished_at === null) this.#fail(this.#entry, "runtime_changed");
-    else if (this.#entry.value.error_code !== "runtime_changed") this.#entry = null;
+    const entry = this.#entry;
+    if (!entry) return;
+    // Detach first so a failed timestamp cannot leave a live request behind.
+    this.#entry = null;
+    if (entry.value.finished_at === null) this.#fail(entry, "runtime_changed");
+    if (entry.value.error_code === "runtime_changed") this.#entry = entry;
   }
 
   #refresh(entry: Entry): void {
@@ -87,7 +90,7 @@ export class LedgerManualScanner {
       const operation = entry.scheduler.trigger("admin_manual");
       this.#refresh(entry);
       const result = await operation;
-      if (entry.value.finished_at !== null) return;
+      if (this.#entry !== entry || entry.value.finished_at !== null) return;
       if (!entry.stillCurrent()) { this.#fail(entry, "runtime_changed"); return; }
       const attempt = entry.scheduler.health().lastAttemptAt;
       entry.value = { ...entry.value, state: result.status === "FAILED" ? "FAILED" : "COMPLETED",
@@ -95,7 +98,7 @@ export class LedgerManualScanner {
         finished_at: new Date(this.#clock()).toISOString(), next_attempt_at: null,
         outcome: result.status, error_code: result.errorCode, ingest_run_id: result.ingestRunId };
     } catch {
-      if (entry.value.finished_at !== null) return;
+      if (this.#entry !== entry || entry.value.finished_at !== null) return;
       this.#fail(entry, !entry.stillCurrent() ? "runtime_changed" :
         entry.scheduler.health().lastErrorCode === "scan_schedule_unavailable" ? "scan_schedule_unavailable" : "scan_failed");
     }
