@@ -25,7 +25,7 @@ export function isFieldTarget(target: EventTarget | null) {
 
 export function useWindowShortcut(enabled: boolean, run: (event: KeyboardEvent) => void) {
   const handle = useEffectEvent((event: KeyboardEvent) => {
-    if (enabled && !event.isComposing) run(event);
+    if (enabled && !event.isComposing && typeof event.key === "string") run(event);
   });
 
   useEffect(() => {

@@ -1,9 +1,21 @@
 import { startTransition, Suspense, useLayoutEffect, useState } from "react";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, renderHook, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { expect, it } from "vitest";
 import { DetailSheet } from "../src/components/detail-sheet";
 import { TooltipProvider } from "../src/components/ui/tooltip";
+import { useWindowShortcut } from "../src/hooks/use-window-shortcut";
+
+it("only passes named keys outside composition to active window shortcuts", () => {
+  const keys: string[] = [];
+  const { unmount } = renderHook(() => useWindowShortcut(true, event => keys.push(event.key)));
+  window.dispatchEvent(new Event("keydown"));
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", isComposing: true }));
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "k" }));
+  unmount();
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "j" }));
+  expect(keys).toEqual(["k"]);
+});
 
 it("keeps the committed record during exit when another record suspended", async () => {
   const pending = new Promise<never>(() => {});
