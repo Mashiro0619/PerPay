@@ -684,9 +684,8 @@ export class ReconciliationStore {
       if (
         entry.currency !== order.currency ||
         manualLedgerBlocked(connection, entry.ledger_entry_id) ||
-        !connection.prepare(`SELECT 1 FROM payment_orders AS orders WHERE orders.order_id = ? AND ${manualOrderEligibilitySql("orders")}`).get(order.order_id) ||
         ((order.payment_status === "DISPUTED" || history.previousRefundOrderIds.length > 0) && reason === null) ||
-        !manualOrderUsesProviderAccount(connection, order.order_id, entry.ledger_entry_id)
+        !manualPair(connection).get(entry.ledger_entry_id, order.order_id)
       ) {
         throw new ReconciliationError("match_state_conflict", "manual settlement facts are not eligible");
       }
@@ -1836,20 +1835,13 @@ function requireOrderDecision(connection: DatabaseSync, orderId: string): OrderD
   return row;
 }
 
-function manualOrderUsesProviderAccount(
-  connection: DatabaseSync,
-  orderId: string,
-  ledgerEntryId: string,
-): boolean {
-  return connection
-    .prepare(
-      `SELECT 1 AS present
-         FROM payment_orders AS orders
-         JOIN ledger_entries AS entry ON entry.ledger_entry_id = ?
-        WHERE orders.order_id = ? AND ${manualProviderAccountEligibilitySql(connection, "orders", "entry")}`,
-    )
-    .get(ledgerEntryId, orderId) !== undefined;
-}
+const manualPair = identityStatement(db => `
+  SELECT 1 FROM payment_orders AS orders
+    JOIN ledger_entries AS entry ON entry.ledger_entry_id = ?
+   WHERE orders.order_id = ?
+     AND ${manualOrderEligibilitySql("orders")}
+     AND ${manualProviderAccountEligibilitySql(db, "orders", "entry")}
+`);
 
 type SettlementProof =
   | Pick<MatchCandidate, "candidateId" | "evidenceType" | "evidence">
