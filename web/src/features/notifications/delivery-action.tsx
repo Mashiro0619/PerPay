@@ -5,9 +5,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { safeUrlOrigin } from "@/components/detail-layout";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { toast } from "@/components/ui/toast";
 import { useDetailActions } from "@/lib/detail-actions";
-import { useOperationKey } from "@/lib/idempotency";
 import { webhookEventLabel } from "@/lib/labels";
 import { redeliverWebhook, retryWebhook } from "@/lib/site-api";
 import { canRedeliverWebhook } from "@/lib/webhook-actions";
@@ -31,16 +29,16 @@ export function DeliveryAction({
   const [actions, run] = useDetailActions("delivery", siteId, id);
   const pending = actions.length > 0;
   const [open, setOpen] = useState(false);
-  const getKey = useOperationKey();
   const size = compact ? "xs" : "sm";
 
   if (status === "RETRY_WAIT" && detail.is_latest && !detail.redelivery_blocked_reason) {
     const RetryIcon = pending ? Spinner : RefreshCwIcon;
     function retry() {
       if (pending) return;
-      return run("send", "重试失败", async () => {
-        await retryWebhook(siteId, id);
-        toast.add({ title: compact ? "已安排立即重试通知" : "已安排立即重试", type: "success" });
+      return run("send", {
+        failure: "重试失败",
+        success: compact ? "已安排立即重试通知" : "已安排立即重试",
+        send: () => retryWebhook(siteId, id),
       });
     }
     return (
@@ -55,12 +53,12 @@ export function DeliveryAction({
 
   function redeliver(reason: string) {
     if (pending) return;
-    return run("send", "补发失败", async () => {
-      const redelivery_id = getKey({ siteId, id, reason });
-      await redeliverWebhook(siteId, id, { redelivery_id, reason });
-      setOpen(false);
-      getKey.reset();
-      toast.add({ title: compact ? "已创建补发通知任务" : "已安排补发", type: "success" });
+    return run("send", {
+      failure: "补发失败",
+      success: compact ? "已创建补发通知任务" : "已安排补发",
+      payload: { siteId, id, reason },
+      send: redelivery_id => redeliverWebhook(siteId, id, { redelivery_id, reason }),
+      onSuccess: () => setOpen(false),
     });
   }
 

@@ -60,7 +60,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
 import {
@@ -72,7 +71,6 @@ import {
 import { useDetailPair } from "@/hooks/use-detail-pair";
 import { useDetailActions, useReminderAction } from "@/lib/detail-actions";
 import { DeliveryAction } from "@/features/notifications/delivery-action";
-import { useOperationKey } from "@/lib/idempotency";
 import {
   CHECKOUT_STATUS_META,
   EXCEPTION_TYPE_LABEL,
@@ -339,7 +337,6 @@ function OrderPane({
   const { demoReadOnly } = useAuth();
   const { siteName, settings } = useWorkspace();
   const systemName = settings?.display.system_name?.trim() || "PerPay";
-  const getOpKey = useOperationKey();
   // A failed refetch temporarily replaces the note with the retry screen.
   const noteExpanded = useRef(false);
   const [dialog, setDialog] = useState<OrderDialog | null>(null);
@@ -417,12 +414,10 @@ function OrderPane({
   ) {
     if (!dialog || staleOrder || pending.includes(dialog.kind)) return;
     const target = "id" in dialog ? dialog.kind + ":" + dialog.id : dialog.kind;
-    return run(dialog.kind, failure, async () => {
-      await send(getOpKey(payload, target));
-      toast.add({ title: success, type: "success" });
-      dismiss(false);
-      getOpKey.reset(target);
-    }, onError);
+    return run(dialog.kind, {
+      target, payload, failure, success, send, onError,
+      onSuccess: () => dismiss(false),
+    });
   }
 
   const handleClose = (reason: string) =>

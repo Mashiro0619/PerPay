@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { DetailLink } from "@/components/detail-navigation";
 import {
@@ -39,7 +39,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import {
   ledgerAmount,
@@ -50,7 +49,6 @@ import {
 import { useDetailPair } from "@/hooks/use-detail-pair";
 import { buildConflictComparison, type ConflictComparisonRow } from "@/lib/conflict-comparison";
 import { useDetailActions, useReminderAction } from "@/lib/detail-actions";
-import { useOperationKey } from "@/lib/idempotency";
 import { auditFieldLabel } from "@/lib/audit-fields";
 import {
   candidateStatusSpec,
@@ -718,7 +716,6 @@ export function ExceptionDetailView({
 export function ConflictDetailView({ conflictId, ...display }: IssueDisplay & { conflictId: string }) {
   const { mode = "page", backTo, backLabel = "返回待处理" } = display;
   const { demoReadOnly } = useAuth();
-  const getOpKey = useOperationKey();
   const [resolveAction, setResolveAction] = useState<LedgerConflictAdminAction | null>(null);
   const [resolving, resolve] = useDetailActions("resolve-conflict", conflictId);
   const reminder = useReminderAction(null, "LEDGER_CONFLICT", conflictId);
@@ -756,17 +753,16 @@ export function ConflictDetailView({ conflictId, ...display }: IssueDisplay & { 
 
   const handleResolve = (reason: string) => {
     if (!resolveAction) return;
-    return resolve("resolve", "处理失败", async () => {
-      const opId = getOpKey({ conflictId, action: resolveAction, reason });
-      await result(
-        api.resolveLedgerConflict({
-          path: { conflictId },
-          body: { conflict_operation_id: opId, action: resolveAction, reason },
-        }),
-      );
-      toast.add({ title: "账本冲突已处理", type: "success" });
-      setResolveAction(null);
-      getOpKey.reset();
+    const payload = { action: resolveAction, reason };
+    return resolve("resolve", {
+      failure: "处理失败",
+      success: "账本冲突已处理",
+      payload: { conflictId, ...payload },
+      send: conflict_operation_id => result(api.resolveLedgerConflict({
+        path: { conflictId },
+        body: { conflict_operation_id, ...payload },
+      })),
+      onSuccess: () => setResolveAction(null),
     });
   };
 
@@ -1058,14 +1054,8 @@ export function MatchDetailView({
   backLabel?: string;
 }) {
   const { demoReadOnly } = useAuth();
-  const getOpKey = useOperationKey();
   const [reverseOpen, setReverseOpen] = useState(false);
   const [reversing, reverse] = useDetailActions("reverse-match", siteId, paymentMatchId);
-
-  useEffect(() => {
-    setReverseOpen(false);
-    getOpKey.reset();
-  }, [paymentMatchId, getOpKey]);
 
   const query = useQuery({
     queryKey: ["match-detail", siteId, paymentMatchId],
@@ -1084,13 +1074,12 @@ export function MatchDetailView({
 
   const handleReverse = (reason: string) => {
     if (staleMatch) return;
-    const targetMatchId = m.payment_match_id;
-    return reverse("reverse", "撤销失败", async () => {
-      const opId = getOpKey({ paymentMatchId: targetMatchId, reason });
-      await submitReverseMatch(siteId, targetMatchId, { financial_operation_id: opId, reason });
-      toast.add({ title: "已撤销收款关联", type: "success" });
-      setReverseOpen(false);
-      getOpKey.reset();
+    return reverse("reverse", {
+      failure: "撤销失败",
+      success: "已撤销收款关联",
+      payload: { paymentMatchId, reason },
+      send: financial_operation_id => submitReverseMatch(siteId, paymentMatchId, { financial_operation_id, reason }),
+      onSuccess: () => setReverseOpen(false),
     });
   };
 
