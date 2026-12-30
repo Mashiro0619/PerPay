@@ -265,6 +265,27 @@ describe("creation dates and order CSV", () => {
     });
   });
 
+  it("releases cancelled waiters before an active read completes and drains on shutdown", async () => {
+    await withHttpFixture(async f => {
+      const stop = f.database.retainReader();
+      const db = f.database.read(connection => connection);
+      const signal = new AbortController().signal;
+      const first = searchRows(db, "SELECT 1", [], signal);
+      const controller = new AbortController();
+      const waiting = Array.from({ length: 7 }, () =>
+        assert.rejects(searchRows(db, "SELECT 2", [], controller.signal), { name: "AbortError" }));
+      await assert.rejects(searchRows(db, "SELECT 3", [], signal), SearchBusyError);
+      controller.abort();
+      await Promise.all(waiting);
+      const last = searchRows(db, "SELECT 4 AS n", [], signal);
+      const closing = stop();
+      await assert.rejects(searchRows(db, "SELECT 5", [], signal), /closing/);
+      await first;
+      assert.deepEqual(await last, [{ n: 4n }]);
+      await closing;
+    });
+  });
+
   it("isolates queued read connections and recovers after a failed statement", async () => {
     await withHttpFixture(async f => {
       const signal = new AbortController().signal;

@@ -102,6 +102,7 @@ import {
   inspectDatabaseStorageHeadroom,
   inspectStorageHeadroom,
 } from "../infrastructure/storage/capacity.ts";
+import { retainReader } from "./search.ts";
 import { StartupLeaseHeartbeat } from "./startup-lease-heartbeat.ts";
 import { assertChangedOnce } from "./statement.ts";
 import { configureTemporaryStorage, hasTables, immediateTransaction, openIntegrityDatabase, tableExists } from "./connection.ts";
@@ -172,6 +173,7 @@ export class AppDatabase {
   readonly #leaseHeartbeat: NodeJS.Timeout;
   readonly #onLeaseLost: (() => void) | undefined;
   readonly #file: { dev: bigint; ino: bigint };
+  #closeReader: (() => Promise<void>) | undefined;
   #leaseRetry: NodeJS.Timeout | undefined;
   #leaseRetries = 0;
   readonly #clock: OrderClock;
@@ -334,6 +336,19 @@ export class AppDatabase {
     }
   }
 
+  /** Keep the HTTP reader until the host drains all requests, including on restore. */
+  retainReader() {
+    this.#closeReader ??= retainReader(this.#connection, () => {
+      this.assertAvailable();
+      const file = statSync(this.#databasePath, { bigint: true });
+      if (file.dev !== this.#file.dev || file.ino !== this.#file.ino) {
+        this.#loseLease("database_replaced");
+        throw new DatabaseLeaseUnavailable("database file changed during a background read");
+      }
+    });
+    return this.#closeReader;
+  }
+
   /** Runs a synchronous read through the single application connection. */
   read<T>(operation: DatabaseReadOperation<T>): T {
     this.assertAvailable();
@@ -414,6 +429,7 @@ export class AppDatabase {
       return;
     }
     this.#closed = true;
+    void this.#closeReader?.();
     clearInterval(this.#leaseHeartbeat);
     clearTimeout(this.#leaseRetry);
     try {
@@ -453,6 +469,7 @@ export class AppDatabase {
   #loseLease(reason: string): void {
     if (this.#leaseLost) return;
     this.#leaseLost = true;
+    void this.#closeReader?.();
     clearInterval(this.#leaseHeartbeat);
     clearTimeout(this.#leaseRetry);
     this.#logLease("database_lease_lost", reason);

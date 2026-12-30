@@ -42,7 +42,8 @@ import {
   readLedgerConflictPageQuery, readOrderWebhookDeliveryPageQuery,
   readPaymentMatchHistoryPageQuery, readWebhookDeliveryPageQuery, siteFilter,
 } from "./admin-list-query.ts";
-import { readAdminLedgerPage, readAdminLedgerDetail } from "../ledger/admin-query.ts";
+import { readLedgerPage } from "../database/search.ts";
+import { readAdminLedgerDetail } from "../ledger/admin-query.ts";
 import { adminLedgerEntryAccount, adminLedgerEntryEnvironment, readAdminLedgerPageQuery, encodeAdminLedgerCursor } from "./admin-ledger-query.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 
@@ -1772,9 +1773,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({ data }, result.created ? 201 : 200);
   }, { bindSite: true });
 
-  admin("GET", "/ledger/entries", (context) => {
+  admin("GET", "/ledger/entries", async context => {
     const query = readAdminLedgerPageQuery(new URL(context.req.url).searchParams, null);
-    const page = readAdminLedgerPage(dependencies.database, query);
+    const page = await dependencies.database.read(db => readLedgerPage(db, query, context.req.raw.signal));
+    requireCurrentSession(context, dependencies.identity, false);
     return context.json({ data: page.items, page: { next_cursor: encodeAdminLedgerCursor(page.next_cursor, query) }, environment: query.environment });
   });
 
@@ -2320,8 +2322,9 @@ function triggerScheduler(
 function requireCurrentSession(
   context: Context<AppEnvironment>,
   identity: IdentityService,
+  touch = true,
 ): AuthenticatedSession {
-  const current = identity.authenticate(context.get("adminSession").token);
+  const current = identity.authenticate(context.get("adminSession").token, { touch });
   if (!current) throw new HttpApiError(401, "session_invalid", "会话不存在或已过期");
   context.set("adminSession", current);
   return current;

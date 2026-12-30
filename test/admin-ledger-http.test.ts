@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { Worker } from "node:worker_threads";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
@@ -69,6 +70,33 @@ describe("administrator read-only ledger HTTP", () => {
         assert.equal((await f.app.request(PATH + "/" + id, { headers: { cookie: auth.cookie } })).status, 404);
       }
       assert.equal((await f.app.request(PATH + "/" + group.ledger_entry_id + "?q=a", { headers: { cookie: auth.cookie } })).status, 422);
+    });
+  });
+
+  it("does not return ledger data to a session revoked during the background read", async t => {
+    await withHttpFixture(async f => {
+      const close = f.database.retainReader();
+      try {
+        const auth = await login(f.app);
+        const request = () => f.app.request(PATH, { headers: { cookie: auth.cookie } });
+        assert.equal((await request()).status, 200);
+        f.recordCredit("new-credit", 1000, 10);
+        const fresh = await request();
+        assert.equal(((await fresh.json()) as Page).data[0]!.external_event_id, "new-credit");
+
+        const token = auth.cookie.match(/perpay_session=([^;]+)/)![1]!;
+        const session = f.services.identity.authenticate(token)!;
+        const post = Worker.prototype.postMessage;
+        t.mock.method(Worker.prototype, "postMessage", function (this: Worker, job: unknown) {
+          post.call(this, job);
+          if (job && typeof job === "object" && "kind" in job && job.kind === "ledger") f.services.identity.logout(session);
+        });
+        const revoked = await request();
+        assert.equal(revoked.status, 401);
+        assert.equal(((await revoked.json()) as { error: { code: string } }).error.code, "session_invalid");
+      } finally {
+        await close();
+      }
     });
   });
 

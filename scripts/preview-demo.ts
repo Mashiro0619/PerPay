@@ -500,6 +500,7 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
     host = await createApplicationHost(config, async maintenance => {
       const currentDb = await AppDatabase.open(config.databasePath, { masterKey: config.masterKey });
       database = currentDb;
+      const closeReader = currentDb.retainReader();
       let recorder: ActivityRecorder | undefined;
       let backupHealth: ReturnType<typeof createAsyncBackupHealthProvider> | undefined;
       const pendingRetryTimers = new Set<NodeJS.Timeout>();
@@ -507,6 +508,7 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
         for (const timer of pendingRetryTimers) clearTimeout(timer);
         pendingRetryTimers.clear();
         try {
+          await closeReader();
           await backupHealth?.stop();
         } finally {
           recorder?.stop();

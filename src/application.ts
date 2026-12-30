@@ -33,6 +33,7 @@ export async function startApplication(
 ): Promise<RunningApplication> {
   const startedAt = new Date();
   const database = await AppDatabase.open(config.databasePath, { masterKey: config.masterKey, onLeaseLost });
+  const closeReader = database.retainReader();
   let activity: ActivityRecorder | undefined;
   let runtime: RuntimeController | undefined;
   let backupHealth: ReturnType<typeof createAsyncBackupHealthProvider> | undefined;
@@ -41,6 +42,7 @@ export async function startApplication(
     const results = await Promise.allSettled([
       runtime?.stop(),
       backupHealth?.stop(),
+      closeReader(),
     ]);
     const failures = results
       .filter((result): result is PromiseRejectedResult => result.status === "rejected")
