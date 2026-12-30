@@ -22,7 +22,10 @@ import {
 import { naturalCollator, shortId } from "@/lib/format";
 import { extractSiteScope } from "@/lib/scope";
 import { fetchWorkItemsSummary } from "@/lib/site-api";
+import { indexSiteStatus } from "@/lib/site-collection";
 import { useAuth } from "./auth";
+
+const EMPTY_ACCOUNTS: readonly AlipayAccount[] = [];
 
 export const sitesKey = ["sites"] as const;
 export const statusKey = ["status"] as const;
@@ -46,6 +49,7 @@ interface WorkspaceContextValue {
   readonly sitesLoaded: boolean;
   readonly sitesHasMore: boolean;
   readonly accounts: readonly AlipayAccount[];
+  readonly siteStatus: ReturnType<typeof indexSiteStatus>;
   readonly status: SystemStatus | null;
   readonly statusError: unknown;
   readonly refetchStatus: () => void;
@@ -189,6 +193,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const workItemCount = workQuery.isError ? undefined : inScope
     ? workItemsSummaryQuery.data?.data.total
     : workSummary?.total;
+  const accounts = status?.alipay_accounts ?? EMPTY_ACCOUNTS;
+  const siteStatus = useMemo(() => indexSiteStatus(accounts), [accounts]);
   const value = useMemo<WorkspaceContextValue>(
     () => ({
       studio,
@@ -198,7 +204,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       sitesLoading: sitesQuery.isPending,
       sitesLoaded: sitesQuery.isSuccess,
       sitesHasMore,
-      accounts: status?.alipay_accounts ?? [],
+      accounts,
+      siteStatus,
       status,
       statusError: statusQuery.error,
       refetchStatus: statusQuery.refetch,
@@ -222,6 +229,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       sitesQuery.isPending,
       sitesQuery.isSuccess,
       sitesHasMore,
+      accounts,
+      siteStatus,
       status,
       statusQuery.error,
       statusQuery.refetch,

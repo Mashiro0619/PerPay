@@ -9,7 +9,7 @@ import {
   PlusIcon,
 } from "lucide-react";
 import { cn } from "cn";
-import { api, isAccessLostError, result, type AlipayAccount, type ListSiteOverviewResponse } from "@/api/client";
+import { api, isAccessLostError, result, type ListSiteOverviewResponse } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
 import { cursorPagination, DataTable, PageButtons, type ColumnDef } from "@/components/data-table";
 import { ErrorState } from "@/components/error-state";
@@ -48,8 +48,8 @@ import { usePagedList } from "@/hooks/use-cursor-pagination";
 import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { count, formatPercent, money } from "@/lib/format";
+import type { LabelSpec } from "@/lib/labels";
 import { siteBasePath } from "@/lib/scope";
-import { indexAccountsBySite, siteCollectionStatus } from "@/lib/site-collection";
 
 type SiteOverviewRow = ListSiteOverviewResponse["data"][number];
 
@@ -92,7 +92,7 @@ function pickOption<T extends string>(
 
 function describeSiteRow(
   row: SiteOverviewRow,
-  accounts: readonly AlipayAccount[],
+  statusSpec: LabelSpec,
   totalAmountCents: number,
   showShare: boolean,
 ) {
@@ -100,7 +100,7 @@ function describeSiteRow(
     row,
     baseTo: siteBasePath(row.client_id),
     publicId: row.api_client_id ?? row.client_id,
-    statusSpec: siteCollectionStatus(row.accepting_orders, accounts),
+    statusSpec,
     amount: money(row.confirmed_amount_cents),
     share: showShare ? formatPercent(row.confirmed_amount_cents, totalAmountCents) : null,
     confirmed: count(row.confirmed_count),
@@ -148,6 +148,37 @@ function WorkItemsBadge({ item, compact, className }: {
       <span aria-hidden="true" className="size-1.5 rounded-full bg-warning-foreground" />
       {compact ? label : `待处理 ${label}`}
     </Badge>
+  );
+}
+
+function renderSiteCard(item: SiteRowView) {
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <span className="min-w-0 grow basis-28 truncate font-medium text-foreground">
+          {item.row.name}
+        </span>
+        <StatusPill spec={item.statusSpec} size="xs" className="shrink-0" />
+      </div>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 tabular-nums">
+        <span className="text-base font-semibold text-foreground wrap-anywhere">
+          {item.amount}
+        </span>
+        <span className="text-xs text-muted-foreground">
+          确认 {item.confirmed}
+          {item.share ? ` · 占比 ${item.share}` : ""}
+        </span>
+      </div>
+      <div
+        className={cn(
+          "flex min-h-5 flex-wrap items-center gap-x-2 text-xs text-muted-foreground",
+          item.row.work_items > 0 && "pr-24",
+        )}
+      >
+        <span>回调{item.notify}</span>
+        <span>待付 {item.pending}</span>
+      </div>
+    </div>
   );
 }
 
@@ -347,7 +378,7 @@ const SiteGridCard = memo(function SiteGridCard(item: SiteRowView & {
 export function SitesPage() {
   const navigate = useNavigate();
   const { demoReadOnly, session } = useAuth();
-  const { accounts } = useWorkspace();
+  const { siteStatus } = useWorkspace();
   const isMobile = useIsMobile();
   const { searchParams, searchRef, patchParams, cancelPendingSearch } =
     useListSearchParams(DEFAULT_PARAMS);
@@ -393,11 +424,16 @@ export function SitesPage() {
   const countsStale = Boolean(query.error && displayCounts);
 
   const rows = currentPage?.data ?? EMPTY_ROWS;
-  const accountsBySite = useMemo(() => indexAccountsBySite(accounts), [accounts]);
-  const pageAmount = rows.reduce((sum, row) => sum + row.confirmed_amount_cents, 0);
-  const totalAmount = currentPage?.total_confirmed_amount_cents ?? pageAmount;
-  const totalConfirmedCount = rows.reduce((sum, row) => sum + row.confirmed_count, 0);
-  const totalWorkItems = rows.reduce((sum, row) => sum + row.work_items, 0);
+  const totals = useMemo(() => {
+    const sum = { amount: 0, confirmed: 0, work: 0 };
+    for (const row of rows) {
+      sum.amount += row.confirmed_amount_cents;
+      sum.confirmed += row.confirmed_count;
+      sum.work += row.work_items;
+    }
+    return sum;
+  }, [rows]);
+  const totalAmount = currentPage?.total_confirmed_amount_cents ?? totals.amount;
   const totalSites = displayCounts?.total ?? rows.length;
   const nextCursor = currentPage?.page.next_cursor ?? null;
   const { hasPrev } = paging;
@@ -427,9 +463,9 @@ export function SitesPage() {
   const siteItems = useMemo(
     () =>
       rows.map((row) =>
-        describeSiteRow(row, accountsBySite.get(row.client_id) ?? [], totalAmount, totalSites > 1),
+        describeSiteRow(row, siteStatus(row.client_id, row.accepting_orders), totalAmount, totalSites > 1),
       ),
-    [rows, accountsBySite, totalAmount, totalSites],
+    [rows, siteStatus, totalAmount, totalSites],
   );
   const listColumns = useMemo(() => buildSiteColumns(range), [range]);
 
@@ -595,10 +631,10 @@ export function SitesPage() {
           </div>
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs">
             <span>{count(totalSites)} 个网站</span>
-            <span>已确认 {count(totalConfirmedCount)} 笔</span>
-            {totalWorkItems > 0 && (
+            <span>已确认 {count(totals.confirmed)} 笔</span>
+            {totals.work > 0 && (
               <span title="各业务网站名下的待处理合计，不含未归属站点的全局账本事项">
-                站内待处理 {count(totalWorkItems)} 项
+                站内待处理 {count(totals.work)} 项
               </span>
             )}
           </div>
@@ -629,36 +665,9 @@ export function SitesPage() {
           onRowClick={(item) => void navigate(item.baseTo)}
           pagination={pagination}
           footerSummary={
-            !showSiteSummary && <span className="tabular-nums">本页合计 {money(pageAmount)}</span>
+            !showSiteSummary && <span className="tabular-nums">本页合计 {money(totals.amount)}</span>
           }
-          renderMobileCard={(item) => (
-            <div className="flex flex-col gap-1">
-              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                <span className="min-w-0 grow basis-28 truncate font-medium text-foreground">
-                  {item.row.name}
-                </span>
-                <StatusPill spec={item.statusSpec} size="xs" className="shrink-0" />
-              </div>
-              <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 tabular-nums">
-                <span className="text-base font-semibold text-foreground wrap-anywhere">
-                  {item.amount}
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  确认 {item.confirmed}
-                  {item.share ? ` · 占比 ${item.share}` : ""}
-                </span>
-              </div>
-              <div
-                className={cn(
-                  "flex min-h-5 flex-wrap items-center gap-x-2 text-xs text-muted-foreground",
-                  item.row.work_items > 0 && "pr-24",
-                )}
-              >
-                <span>回调{item.notify}</span>
-                <span>待付 {item.pending}</span>
-              </div>
-            </div>
-          )}
+          renderMobileCard={renderSiteCard}
           renderMobileActions={(item) => (
             <WorkItemsBadge
               item={item}

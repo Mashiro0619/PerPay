@@ -81,13 +81,30 @@ it("keeps transiently unavailable workspace data but hides it when access is ref
   let status = 503;
   vi.stubGlobal("fetch", async () => apiError("unavailable", "读取失败", status));
   const result = workspace();
+  expect(result.current.accounts).toHaveLength(1);
+  expect(result.current.siteStatus("site_101", true).label).toBe("账号待核对");
+  act(() => {
+    const sites = [{ client_id: "site_101" }];
+    queryClient.setQueryData(statusKey, {
+      data: {
+        alipay_accounts: [
+          { ...alipayAccount, sites },
+          { ...alipayAccount, sites, id: "disabled", enabled: false },
+        ],
+        work_items: { total: 8 },
+      },
+    });
+  });
+  await waitFor(() => expect(result.current.siteStatus("site_101", true).label).toBe("查账未就绪"));
   const refresh = () => act(async () => {
     await queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== sessionKey[0] });
   });
   await refresh();
   await waitFor(() => expect(result.current.statusError).toMatchObject({ status: 503 }));
   expect(result.current.activeSite?.client_id).toBe("site_101");
-  expect(result.current.accounts).toHaveLength(1);
+  expect(result.current.accounts).toHaveLength(2);
+  expect(result.current.siteStatus("site_101", false).label).toBe("已暂停");
+  expect(result.current.siteStatus("site_101", true).label).toBe("查账未就绪");
   expect(result.current.settings).toEqual(settings);
 
   status = 403;
@@ -95,6 +112,7 @@ it("keeps transiently unavailable workspace data but hides it when access is ref
   await waitFor(() => expect(result.current.statusError).toMatchObject({ status: 403 }));
   expect(result.current.activeSite).toBeNull();
   expect(result.current.accounts).toHaveLength(0);
+  expect(result.current.siteStatus("site_101", true).label).toBe("账号待核对");
   expect(result.current.settings).toBeNull();
   expect(result.current.status).toBeNull();
   expect(result.current.workItemCount).toBeUndefined();

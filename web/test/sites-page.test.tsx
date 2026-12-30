@@ -1,11 +1,12 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { api, queryClient } from "../src/api/client";
+import { indexSiteStatus } from "../src/lib/site-collection";
 import { SitesPage } from "../src/pages/sites-page";
 import { renderInRouter } from "./admin-render";
 
 vi.mock("../src/context/auth", () => ({ useAuth: () => ({ session: {}, demoReadOnly: false }) }));
-vi.mock("../src/context/workspace", () => ({ useWorkspace: () => ({ accounts: [] }) }));
+vi.mock("../src/context/workspace", () => ({ useWorkspace: () => ({ accounts: [], siteStatus: indexSiteStatus([]) }) }));
 
 afterEach(() => { vi.restoreAllMocks(); });
 

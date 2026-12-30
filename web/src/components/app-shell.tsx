@@ -69,7 +69,7 @@ import { useAuth } from "@/context/auth";
 import { useDraftNavigation } from "@/context/drafts";
 import { useSiteOptions, useWorkspace } from "@/context/workspace";
 import { shortId, shortcutLabel } from "@/lib/format";
-import { boundAccounts, indexAccountsBySite, siteCollectionStatus } from "@/lib/site-collection";
+import { boundAccounts, siteCollectionStatus } from "@/lib/site-collection";
 import { scopedPath, stripSiteScope, switchScopePath } from "@/lib/scope";
 import { getSystemHealthBadges } from "@/lib/system-health";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -126,17 +126,16 @@ const dotColor = (tone?: string) => tone === "success" ? "bg-success-foreground"
   : tone === "warning" ? "bg-warning-foreground" : "bg-muted-foreground/50";
 
 const WorkspaceChoices = memo(function WorkspaceChoices({
-  open, search, setSearch, searchable, siteCount, accountsBySite, selectScope,
+  open, search, setSearch, searchable, siteCount, selectScope,
 }: {
   open: boolean;
   search: string;
   setSearch: (value: string) => void;
   searchable: boolean;
   siteCount: string;
-  accountsBySite: ReturnType<typeof indexAccountsBySite>;
   selectScope: (id: string | null) => void;
 }) {
-  const { siteId, sitesHasMore } = useWorkspace();
+  const { siteId, sitesHasMore, siteStatus } = useWorkspace();
   const { options, loading, failed } = useSiteOptions(open ? search : "");
   const trimmedSearch = search.trim();
   const accepting: typeof options = [];
@@ -148,7 +147,7 @@ const WorkspaceChoices = memo(function WorkspaceChoices({
   const renderSiteItem = (site: (typeof options)[number]) => {
     const active = siteId === site.client_id;
     const accepting = site.configuration.accepting_orders;
-    const status = siteCollectionStatus(accepting, accountsBySite.get(site.client_id) ?? []);
+    const status = siteStatus(site.client_id, accepting);
     const publicId = site.api_client_id ?? site.client_id;
     const monogram = siteMonogram(site.configuration.name, publicId);
     return (
@@ -286,8 +285,7 @@ function WorkspaceBrandSwitcher() {
   const navigate = useNavigate();
   const systemName = useSystemName();
   const { demoReadOnly } = useAuth();
-  const { siteId, activeSite, sites, sitesLoaded, sitesHasMore, accounts } = useWorkspace();
-  const accountsBySite = useMemo(() => indexAccountsBySite(accounts), [accounts]);
+  const { siteId, activeSite, sites, sitesLoaded, sitesHasMore, siteStatus } = useWorkspace();
   const { isMobile, state, setOpenMobile } = useSidebar();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -321,9 +319,7 @@ function WorkspaceBrandSwitcher() {
     : !activeSite
       ? "单站点"
       : activePublicId ?? "单站点";
-  const activeStatus = activeSite && siteCollectionStatus(
-    activeSite.configuration.accepting_orders, accountsBySite.get(activeSite.client_id) ?? [],
-  );
+  const activeStatus = activeSite && siteStatus(activeSite.client_id, activeSite.configuration.accepting_orders);
 
   return (
     <Popover
@@ -417,7 +413,6 @@ function WorkspaceBrandSwitcher() {
             setSearch={setSearch}
             searchable={searchable}
             siteCount={siteCount}
-            accountsBySite={accountsBySite}
             selectScope={selectScope}
           />
         </Command>
