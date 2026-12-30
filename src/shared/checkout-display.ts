@@ -56,34 +56,21 @@ export const CHECKOUT_BG_OVERLAY_MIN = 0;
 export const CHECKOUT_BG_OVERLAY_MAX = 80;
 export const DEFAULT_CHECKOUT_BG_OVERLAY = 35;
 
-export function isCheckoutAutoReturnSeconds(
-  value: unknown,
-): value is number | null {
-  return (
-    value === null ||
-    (typeof value === "number" &&
-      Number.isSafeInteger(value) &&
-      value >= CHECKOUT_AUTO_RETURN_MIN_SECONDS &&
-      value <= CHECKOUT_AUTO_RETURN_MAX_SECONDS)
-  );
+function integerInRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
+export function isCheckoutAutoReturnSeconds(value: unknown): value is number | null {
+  return value === null ||
+    integerInRange(value, CHECKOUT_AUTO_RETURN_MIN_SECONDS, CHECKOUT_AUTO_RETURN_MAX_SECONDS);
 }
 
 export function isCheckoutBgBlur(value: unknown): value is number {
-  return (
-    typeof value === "number" &&
-    Number.isSafeInteger(value) &&
-    value >= CHECKOUT_BG_BLUR_MIN &&
-    value <= CHECKOUT_BG_BLUR_MAX
-  );
+  return integerInRange(value, CHECKOUT_BG_BLUR_MIN, CHECKOUT_BG_BLUR_MAX);
 }
 
 export function isCheckoutBgOverlay(value: unknown): value is number {
-  return (
-    typeof value === "number" &&
-    Number.isSafeInteger(value) &&
-    value >= CHECKOUT_BG_OVERLAY_MIN &&
-    value <= CHECKOUT_BG_OVERLAY_MAX
-  );
+  return integerInRange(value, CHECKOUT_BG_OVERLAY_MIN, CHECKOUT_BG_OVERLAY_MAX);
 }
 
 function choice<const T extends readonly string[]>(values: T, initial: NoInfer<T[number]>) {
@@ -106,8 +93,6 @@ function labeledOptions<const Rows extends readonly (readonly [value: string, la
   return [values, Object.freeze(labels)] as const;
 }
 
-const localeOption = choice(CHECKOUT_LOCALES, DEFAULT_CHECKOUT_LOCALE);
-
 export const [CHECKOUT_THEME_MODES, CHECKOUT_THEME_MODE_LABELS] = labeledOptions(
   ["system", "跟随买家系统"],
   ["light", "默认浅色"],
@@ -115,8 +100,6 @@ export const [CHECKOUT_THEME_MODES, CHECKOUT_THEME_MODE_LABELS] = labeledOptions
 );
 export type CheckoutThemeMode = (typeof CHECKOUT_THEME_MODES)[number];
 export const DEFAULT_CHECKOUT_THEME_MODE: CheckoutThemeMode = "system";
-const themeModeOption = choice(CHECKOUT_THEME_MODES, DEFAULT_CHECKOUT_THEME_MODE);
-export const isCheckoutThemeMode = themeModeOption.accepts;
 
 export const [CHECKOUT_BRAND_ACCENTS, CHECKOUT_BRAND_ACCENT_LABELS] = labeledOptions(
   ["default", "默认黑白"],
@@ -127,7 +110,6 @@ export const [CHECKOUT_BRAND_ACCENTS, CHECKOUT_BRAND_ACCENT_LABELS] = labeledOpt
   ["rose", "玫红"],
   ["amber", "暖琥珀"],
 );
-const brandAccentOption = choice(CHECKOUT_BRAND_ACCENTS, "default");
 export type CheckoutBrandAccent = (typeof CHECKOUT_BRAND_ACCENTS)[number];
 
 export const [CHECKOUT_DESKTOP_LAYOUTS, CHECKOUT_DESKTOP_LAYOUT_LABELS] = labeledOptions(
@@ -140,7 +122,6 @@ export const [CHECKOUT_DESKTOP_LAYOUTS, CHECKOUT_DESKTOP_LAYOUT_LABELS] = labele
   ["compact", "居中单栏"],
   ["receipt", "精品票据"],
 );
-const desktopLayoutOption = choice(CHECKOUT_DESKTOP_LAYOUTS, "split");
 export type CheckoutDesktopLayout = (typeof CHECKOUT_DESKTOP_LAYOUTS)[number];
 
 export const CHECKOUT_DESKTOP_LAYOUT_DESCRIPTIONS: Readonly<
@@ -164,7 +145,6 @@ export const [CHECKOUT_SURFACE_STYLES, CHECKOUT_SURFACE_STYLE_LABELS] = labeledO
   ["grid", "细网格纹"],
   ["dots", "纸感波点"],
 );
-const surfaceStyleOption = choice(CHECKOUT_SURFACE_STYLES, "clean");
 export type CheckoutSurfaceStyle = (typeof CHECKOUT_SURFACE_STYLES)[number];
 
 export const [CHECKOUT_CARD_STYLES, CHECKOUT_CARD_STYLE_LABELS] = labeledOptions(
@@ -173,15 +153,12 @@ export const [CHECKOUT_CARD_STYLES, CHECKOUT_CARD_STYLE_LABELS] = labeledOptions
   ["glass", "毛玻璃"],
   ["flat", "扁平极简"],
 );
-const cardStyleOption = choice(CHECKOUT_CARD_STYLES, "elevated");
 export type CheckoutCardStyle = (typeof CHECKOUT_CARD_STYLES)[number];
 
 export const CHECKOUT_CORNER_STYLES = ["sharp", "rounded", "soft"] as const;
-const cornerStyleOption = choice(CHECKOUT_CORNER_STYLES, "rounded");
 export type CheckoutCornerStyle = (typeof CHECKOUT_CORNER_STYLES)[number];
 
 export const CHECKOUT_FONT_STYLES = ["sans", "serif", "mono"] as const;
-const fontStyleOption = choice(CHECKOUT_FONT_STYLES, "sans");
 export type CheckoutFontStyle = (typeof CHECKOUT_FONT_STYLES)[number];
 
 export const [CHECKOUT_BUTTON_STYLES, CHECKOUT_BUTTON_STYLE_LABELS] = labeledOptions(
@@ -190,7 +167,6 @@ export const [CHECKOUT_BUTTON_STYLES, CHECKOUT_BUTTON_STYLE_LABELS] = labeledOpt
   ["soft", "轻透柔色"],
   ["outline", "线性描边"],
 );
-const buttonStyleOption = choice(CHECKOUT_BUTTON_STYLES, "solid");
 export type CheckoutButtonStyle = (typeof CHECKOUT_BUTTON_STYLES)[number];
 
 export const [CHECKOUT_LOGO_SHAPES, CHECKOUT_LOGO_SHAPE_LABELS] = labeledOptions(
@@ -198,7 +174,6 @@ export const [CHECKOUT_LOGO_SHAPES, CHECKOUT_LOGO_SHAPE_LABELS] = labeledOptions
   ["circle", "正圆徽章"],
   ["wide", "横版商标"],
 );
-const logoShapeOption = choice(CHECKOUT_LOGO_SHAPES, "rounded");
 export type CheckoutLogoShape = (typeof CHECKOUT_LOGO_SHAPES)[number];
 
 export const [CHECKOUT_QR_DOT_STYLES, CHECKOUT_QR_DOT_STYLE_LABELS] = labeledOptions(
@@ -207,7 +182,6 @@ export const [CHECKOUT_QR_DOT_STYLES, CHECKOUT_QR_DOT_STYLE_LABELS] = labeledOpt
 );
 export type CheckoutQrDotStyle = (typeof CHECKOUT_QR_DOT_STYLES)[number];
 export const DEFAULT_CHECKOUT_QR_DOT_STYLE: CheckoutQrDotStyle = "square";
-const qrDotStyleOption = choice(CHECKOUT_QR_DOT_STYLES, DEFAULT_CHECKOUT_QR_DOT_STYLE);
 
 export const [CHECKOUT_QR_CENTER_BADGES, CHECKOUT_QR_CENTER_BADGE_LABELS] = labeledOptions(
   ["none", "无图标"],
@@ -216,14 +190,12 @@ export const [CHECKOUT_QR_CENTER_BADGES, CHECKOUT_QR_CENTER_BADGE_LABELS] = labe
 );
 export type CheckoutQrCenterBadge = (typeof CHECKOUT_QR_CENTER_BADGES)[number];
 export const DEFAULT_CHECKOUT_QR_CENTER_BADGE: CheckoutQrCenterBadge = "none";
-const qrCenterBadgeOption = choice(CHECKOUT_QR_CENTER_BADGES, DEFAULT_CHECKOUT_QR_CENTER_BADGE);
 
 export const [CHECKOUT_QR_FRAME_STYLES, CHECKOUT_QR_FRAME_STYLE_LABELS] = labeledOptions(
   ["minimal", "白框"],
   ["accent", "描边"],
   ["standee", "立牌"],
 );
-const qrFrameStyleOption = choice(CHECKOUT_QR_FRAME_STYLES, "minimal");
 export type CheckoutQrFrameStyle = (typeof CHECKOUT_QR_FRAME_STYLES)[number];
 
 export const [CHECKOUT_BANNER_HEIGHTS, CHECKOUT_BANNER_HEIGHT_LABELS] = labeledOptions(
@@ -231,14 +203,12 @@ export const [CHECKOUT_BANNER_HEIGHTS, CHECKOUT_BANNER_HEIGHT_LABELS] = labeledO
   ["md", "标准 (156px)"],
   ["lg", "大气 (212px)"],
 );
-const bannerHeightOption = choice(CHECKOUT_BANNER_HEIGHTS, "md");
 export type CheckoutBannerHeight = (typeof CHECKOUT_BANNER_HEIGHTS)[number];
 
 export const [CHECKOUT_BANNER_ALIGNS, CHECKOUT_BANNER_ALIGN_LABELS] = labeledOptions(
   ["left", "左对齐"],
   ["center", "居中展示"],
 );
-const bannerAlignOption = choice(CHECKOUT_BANNER_ALIGNS, "left");
 export type CheckoutBannerAlign = (typeof CHECKOUT_BANNER_ALIGNS)[number];
 
 export const [CHECKOUT_QR_SIZES, CHECKOUT_QR_SIZE_LABELS] = labeledOptions(
@@ -246,7 +216,6 @@ export const [CHECKOUT_QR_SIZES, CHECKOUT_QR_SIZE_LABELS] = labeledOptions(
   ["md", "中码"],
   ["lg", "大码"],
 );
-const qrSizeOption = choice(CHECKOUT_QR_SIZES, "md");
 export type CheckoutQrSize = (typeof CHECKOUT_QR_SIZES)[number];
 
 export const [CHECKOUT_DENSITIES, CHECKOUT_DENSITY_LABELS] = labeledOptions(
@@ -254,7 +223,6 @@ export const [CHECKOUT_DENSITIES, CHECKOUT_DENSITY_LABELS] = labeledOptions(
   ["comfortable", "舒适"],
   ["spacious", "宽松"],
 );
-const densityOption = choice(CHECKOUT_DENSITIES, "comfortable");
 export type CheckoutDensity = (typeof CHECKOUT_DENSITIES)[number];
 
 export const [CHECKOUT_CARD_WIDTHS, CHECKOUT_CARD_WIDTH_LABELS] = labeledOptions(
@@ -262,14 +230,12 @@ export const [CHECKOUT_CARD_WIDTHS, CHECKOUT_CARD_WIDTH_LABELS] = labeledOptions
   ["standard", "标准"],
   ["wide", "宽屏"],
 );
-const cardWidthOption = choice(CHECKOUT_CARD_WIDTHS, "standard");
 export type CheckoutCardWidth = (typeof CHECKOUT_CARD_WIDTHS)[number];
 
 export const [CHECKOUT_AMOUNT_EMPHASES, CHECKOUT_AMOUNT_EMPHASIS_LABELS] = labeledOptions(
   ["standard", "常规克制"],
   ["hero", "视觉焦点"],
 );
-const amountEmphasisOption = choice(CHECKOUT_AMOUNT_EMPHASES, "standard");
 export type CheckoutAmountEmphasis = (typeof CHECKOUT_AMOUNT_EMPHASES)[number];
 
 export const [CHECKOUT_NOTICE_TONES, CHECKOUT_NOTICE_TONE_LABELS] = labeledOptions(
@@ -278,7 +244,6 @@ export const [CHECKOUT_NOTICE_TONES, CHECKOUT_NOTICE_TONE_LABELS] = labeledOptio
   ["danger", "防骗警告"],
   ["success", "优惠"],
 );
-const noticeToneOption = choice(CHECKOUT_NOTICE_TONES, "info");
 export type CheckoutNoticeTone = (typeof CHECKOUT_NOTICE_TONES)[number];
 
 export const [CHECKOUT_SUMMARY_BLOCKS, CHECKOUT_SUMMARY_BLOCK_LABELS] = labeledOptions(
@@ -358,37 +323,37 @@ const privateField = field("private", null as string | null);
 // values have dedicated server checks. Sharing a theme needs a separate allowlist.
 export const CHECKOUT_FIELDS = {
   checkout_theme_id: privateField,
-  checkout_theme_mode: themeModeOption,
-  checkout_desktop_layout: desktopLayoutOption,
+  checkout_theme_mode: choice(CHECKOUT_THEME_MODES, DEFAULT_CHECKOUT_THEME_MODE),
+  checkout_desktop_layout: choice(CHECKOUT_DESKTOP_LAYOUTS, "split"),
   checkout_split_reverse: disabled,
-  checkout_brand_accent: brandAccentOption,
+  checkout_brand_accent: choice(CHECKOUT_BRAND_ACCENTS, "default"),
   checkout_brand_color: color,
   checkout_brand_secondary_color: color,
   checkout_bg_color_light: color,
   checkout_bg_color_dark: color,
-  checkout_surface_style: surfaceStyleOption,
-  checkout_card_style: cardStyleOption,
-  checkout_card_width: cardWidthOption,
-  checkout_density: densityOption,
-  checkout_corner_style: cornerStyleOption,
-  checkout_font_style: fontStyleOption,
-  checkout_amount_emphasis: amountEmphasisOption,
-  checkout_button_style: buttonStyleOption,
+  checkout_surface_style: choice(CHECKOUT_SURFACE_STYLES, "clean"),
+  checkout_card_style: choice(CHECKOUT_CARD_STYLES, "elevated"),
+  checkout_card_width: choice(CHECKOUT_CARD_WIDTHS, "standard"),
+  checkout_density: choice(CHECKOUT_DENSITIES, "comfortable"),
+  checkout_corner_style: choice(CHECKOUT_CORNER_STYLES, "rounded"),
+  checkout_font_style: choice(CHECKOUT_FONT_STYLES, "sans"),
+  checkout_amount_emphasis: choice(CHECKOUT_AMOUNT_EMPHASES, "standard"),
+  checkout_button_style: choice(CHECKOUT_BUTTON_STYLES, "solid"),
   checkout_button_pill: disabled,
   checkout_logo_png_base64: privateField,
-  checkout_logo_shape: logoShapeOption,
-  checkout_qr_dot_style: qrDotStyleOption,
-  checkout_qr_center_badge: qrCenterBadgeOption,
-  checkout_qr_frame_style: qrFrameStyleOption,
+  checkout_logo_shape: choice(CHECKOUT_LOGO_SHAPES, "rounded"),
+  checkout_qr_dot_style: choice(CHECKOUT_QR_DOT_STYLES, DEFAULT_CHECKOUT_QR_DOT_STYLE),
+  checkout_qr_center_badge: choice(CHECKOUT_QR_CENTER_BADGES, DEFAULT_CHECKOUT_QR_CENTER_BADGE),
+  checkout_qr_frame_style: choice(CHECKOUT_QR_FRAME_STYLES, "minimal"),
   checkout_qr_fg_color: color,
-  checkout_qr_size: qrSizeOption,
+  checkout_qr_size: choice(CHECKOUT_QR_SIZES, "md"),
   checkout_bg_blur: field("blur", DEFAULT_CHECKOUT_BG_BLUR),
   checkout_bg_overlay: field("overlay", DEFAULT_CHECKOUT_BG_OVERLAY),
-  checkout_banner_height: bannerHeightOption,
-  checkout_banner_align: bannerAlignOption,
+  checkout_banner_height: choice(CHECKOUT_BANNER_HEIGHTS, "md"),
+  checkout_banner_align: choice(CHECKOUT_BANNER_ALIGNS, "left"),
   checkout_custom_css: field("css", null as string | null),
   checkout_support_qr_label: text(CHECKOUT_SUPPORT_QR_LABEL_MAX_LENGTH),
-  checkout_locale: localeOption,
+  checkout_locale: choice(CHECKOUT_LOCALES, DEFAULT_CHECKOUT_LOCALE),
   checkout_show_locale_toggle: disabled,
   checkout_auto_return_seconds: field("return", DEFAULT_CHECKOUT_AUTO_RETURN_SECONDS),
   checkout_name: identity,
@@ -409,7 +374,7 @@ export const CHECKOUT_FIELDS = {
   checkout_payment_instructions: text(),
   checkout_adjustment_hint: text(),
   checkout_notice: text(),
-  checkout_notice_tone: noticeToneOption,
+  checkout_notice_tone: choice(CHECKOUT_NOTICE_TONES, "info"),
   checkout_trust_badges: field("badges", [] as string[]),
   checkout_pay_heading: text(CHECKOUT_PAY_HEADING_MAX_LENGTH),
   checkout_query_button_label: text(CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH),
@@ -424,6 +389,8 @@ export const CHECKOUT_FIELDS = {
   checkout_disputed_detail: text(),
   checkout_closed_detail: text(),
 };
+
+export const isCheckoutThemeMode = CHECKOUT_FIELDS.checkout_theme_mode.accepts;
 
 type Fields = typeof CHECKOUT_FIELDS;
 type KeysExcept<Kind> = keyof {
@@ -690,40 +657,40 @@ function displayFields(
     item.highlights, CHECKOUT_HIGHLIGHTS_MAX_COUNT, CHECKOUT_HIGHLIGHT_MAX_LENGTH,
   );
   return {
-    theme_mode: themeModeOption.read(item.theme_mode, strict),
-    desktop_layout: desktopLayoutOption.read(item.desktop_layout, strict),
+    theme_mode: fields.checkout_theme_mode.read(item.theme_mode, strict),
+    desktop_layout: fields.checkout_desktop_layout.read(item.desktop_layout, strict),
     split_reverse: flag(item.split_reverse, fields.checkout_split_reverse),
-    brand_accent: brandAccentOption.read(item.brand_accent, strict),
+    brand_accent: fields.checkout_brand_accent.read(item.brand_accent, strict),
     brand_color: color(item.brand_color),
     brand_secondary_color: color(item.brand_secondary_color),
     bg_color_light: color(item.bg_color_light),
     bg_color_dark: color(item.bg_color_dark),
-    surface_style: surfaceStyleOption.read(item.surface_style, strict),
-    card_style: cardStyleOption.read(item.card_style, strict),
-    card_width: cardWidthOption.read(item.card_width, strict),
-    density: densityOption.read(item.density, strict),
-    corner_style: cornerStyleOption.read(item.corner_style, strict),
-    font_style: fontStyleOption.read(item.font_style, strict),
-    amount_emphasis: amountEmphasisOption.read(item.amount_emphasis, strict),
-    button_style: buttonStyleOption.read(item.button_style, strict),
+    surface_style: fields.checkout_surface_style.read(item.surface_style, strict),
+    card_style: fields.checkout_card_style.read(item.card_style, strict),
+    card_width: fields.checkout_card_width.read(item.card_width, strict),
+    density: fields.checkout_density.read(item.density, strict),
+    corner_style: fields.checkout_corner_style.read(item.corner_style, strict),
+    font_style: fields.checkout_font_style.read(item.font_style, strict),
+    amount_emphasis: fields.checkout_amount_emphasis.read(item.amount_emphasis, strict),
+    button_style: fields.checkout_button_style.read(item.button_style, strict),
     button_pill: flag(item.button_pill, fields.checkout_button_pill),
     logo_version: checked(item.logo_version, isCheckoutLogoVersion, null),
-    logo_shape: logoShapeOption.read(item.logo_shape, strict),
-    qr_dot_style: qrDotStyleOption.read(item.qr_dot_style, strict),
-    qr_center_badge: qrCenterBadgeOption.read(item.qr_center_badge, strict),
-    qr_frame_style: qrFrameStyleOption.read(item.qr_frame_style, strict),
+    logo_shape: fields.checkout_logo_shape.read(item.logo_shape, strict),
+    qr_dot_style: fields.checkout_qr_dot_style.read(item.qr_dot_style, strict),
+    qr_center_badge: fields.checkout_qr_center_badge.read(item.qr_center_badge, strict),
+    qr_frame_style: fields.checkout_qr_frame_style.read(item.qr_frame_style, strict),
     qr_fg_color: color(item.qr_fg_color),
-    qr_size: qrSizeOption.read(item.qr_size, strict),
+    qr_size: fields.checkout_qr_size.read(item.qr_size, strict),
     bg_blur: checked(item.bg_blur, isCheckoutBgBlur, DEFAULT_CHECKOUT_BG_BLUR),
     bg_overlay: checked(item.bg_overlay, isCheckoutBgOverlay, DEFAULT_CHECKOUT_BG_OVERLAY),
-    banner_height: bannerHeightOption.read(item.banner_height, strict),
-    banner_align: bannerAlignOption.read(item.banner_align, strict),
+    banner_height: fields.checkout_banner_height.read(item.banner_height, strict),
+    banner_align: fields.checkout_banner_align.read(item.banner_align, strict),
     custom_css: normalizeCheckoutCustomCss(css) ?? null,
     banner_version: checked(item.banner_version, isCheckoutAssetVersion, null),
     background_version: checked(item.background_version, isCheckoutAssetVersion, null),
     support_qr_version: checked(item.support_qr_version, isCheckoutAssetVersion, null),
     support_qr_label: copy(item.support_qr_label, fields.checkout_support_qr_label),
-    locale: localeOption.read(item.locale, strict),
+    locale: fields.checkout_locale.read(item.locale, strict),
     show_locale_toggle: flag(item.show_locale_toggle, fields.checkout_show_locale_toggle),
     auto_return_seconds: checked(
       item.auto_return_seconds,
@@ -753,7 +720,7 @@ function displayFields(
       ? null
       : copy(item.adjustment_hint, fields.checkout_adjustment_hint),
     notice: copy(item.notice, fields.checkout_notice),
-    notice_tone: noticeToneOption.read(item.notice_tone, strict),
+    notice_tone: fields.checkout_notice_tone.read(item.notice_tone, strict),
     trust_badges: normalized(item.trust_badges, badges, []),
     pay_heading: copy(item.pay_heading, fields.checkout_pay_heading),
     query_button_label: copy(item.query_button_label, fields.checkout_query_button_label),
@@ -1081,20 +1048,46 @@ export function exportCheckoutThemeJson(
   return JSON.stringify(envelope, null, 2);
 }
 
-// Keep import validation in label order. Ranges, custom CSS and block order
-// have their own error messages and are handled after the scalar settings.
-function scalarThemeFields() {
+// Compile the allowlist in import order. CSS keeps its own sanitizer and
+// diagnostics after both block lists.
+function themeInputFields() {
   const fields = [];
   for (const key of Object.keys(CHECKOUT_THEME_FIELD_LABELS) as (keyof CheckoutThemeConfig)[]) {
     const rule = CHECKOUT_FIELDS[key];
-    if (rule.kind === "color" || rule.kind === "flag" || rule.kind === "choice") {
-      fields.push({ key, rule, label: CHECKOUT_THEME_FIELD_LABELS[key] });
-    }
+    const label = CHECKOUT_THEME_FIELD_LABELS[key];
+    if (rule.kind === "css") continue;
+    fields.push({ key, ...themeInputRule(rule, label) });
   }
   return fields;
 }
 
-const themeInput = /* @__PURE__ */ scalarThemeFields();
+type ThemeRule = Exclude<Fields[keyof CheckoutThemeConfig], { kind: "css" }>;
+
+function themeInputRule(rule: ThemeRule, label: string): {
+  read: (value: unknown) => unknown;
+  error: string;
+} {
+  function checked(accepts: (value: unknown) => boolean, error: string) {
+    return { read: (value: unknown) => accepts(value) ? value : undefined, error };
+  }
+  switch (rule.kind) {
+    case "choice": return checked(rule.accepts, `${label}取值无效。`);
+    case "flag": return checked((v) => typeof v === "boolean", `${label}必须为布尔值。`);
+    case "color": return { read: normalizeCheckoutHexColor, error: `${label}必须是 #RRGGBB 格式。` };
+    case "blur": return checked(isCheckoutBgBlur, "背景模糊度必须为 0–24 的整数。");
+    case "overlay": return checked(isCheckoutBgOverlay, "背景遮罩深度必须为 0–80 的整数。");
+    case "summary": return {
+      read: (value: unknown) => normalizeCheckoutBlockOrder(value, CHECKOUT_SUMMARY_BLOCKS),
+      error: "左侧区块排序格式无效。",
+    };
+    case "payment": return {
+      read: (value: unknown) => normalizeCheckoutBlockOrder(value, CHECKOUT_PAYMENT_BLOCKS),
+      error: "付款区排序格式无效。",
+    };
+  }
+}
+
+const themeInput = /* @__PURE__ */ themeInputFields();
 
 /**
  * Safely parses a JSON theme file (either full envelope `{ schema, config }` or raw config object),
@@ -1134,49 +1127,12 @@ export function parseCheckoutThemeJson(
   }
 
   const out: Record<string, unknown> = {};
-  for (const { key, rule, label } of themeInput) {
+  for (const { key, read, error } of themeInput) {
     const value = source[key];
     if (value === undefined) continue;
-    if (rule.kind === "color") {
-      const hex = normalizeCheckoutHexColor(value);
-      if (hex === undefined) return { ok: false, error: `${label}必须是 #RRGGBB 格式。` };
-      out[key] = hex;
-    } else if (rule.kind === "flag") {
-      if (typeof value !== "boolean") return { ok: false, error: `${label}必须为布尔值。` };
-      out[key] = value;
-    } else {
-      if (!rule.accepts(value)) return { ok: false, error: `${label}取值无效。` };
-      out[key] = value;
-    }
-  }
-
-  if (source.checkout_bg_blur !== undefined) {
-    if (!isCheckoutBgBlur(source.checkout_bg_blur)) {
-      return { ok: false, error: "背景模糊度必须为 0–24 的整数。" };
-    }
-    out.checkout_bg_blur = source.checkout_bg_blur;
-  }
-  if (source.checkout_bg_overlay !== undefined) {
-    if (!isCheckoutBgOverlay(source.checkout_bg_overlay)) {
-      return { ok: false, error: "背景遮罩深度必须为 0–80 的整数。" };
-    }
-    out.checkout_bg_overlay = source.checkout_bg_overlay;
-  }
-  if (source.checkout_summary_blocks !== undefined) {
-    const blocks = normalizeCheckoutBlockOrder(
-      source.checkout_summary_blocks,
-      CHECKOUT_SUMMARY_BLOCKS,
-    );
-    if (!blocks) return { ok: false, error: "左侧区块排序格式无效。" };
-    out.checkout_summary_blocks = blocks;
-  }
-  if (source.checkout_payment_blocks !== undefined) {
-    const blocks = normalizeCheckoutBlockOrder(
-      source.checkout_payment_blocks,
-      CHECKOUT_PAYMENT_BLOCKS,
-    );
-    if (!blocks) return { ok: false, error: "付款区排序格式无效。" };
-    out.checkout_payment_blocks = blocks;
+    const normalized = read(value);
+    if (normalized === undefined) return { ok: false, error };
+    out[key] = normalized;
   }
 
   if (source.checkout_custom_css !== undefined) {
