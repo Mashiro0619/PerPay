@@ -1,6 +1,6 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import {
-  checkedInteger, notifyObserver, schedulerClock, SchedulerProgress,
+  checkedInteger, notifyObserver, schedulerClock, SchedulerProgress, SchedulerRuns,
   startInterval, TRIGGER_REASON, type SchedulerHealth,
 } from "../infrastructure/scheduling.ts";
 import { MAX_RECONCILIATION_BATCH_SIZE } from "./model.ts";
@@ -80,10 +80,9 @@ export class ReconciliationScheduler {
   >();
   #timer: NodeJS.Timeout | null = null;
   #sweepRetryTimer: NodeJS.Timeout | null = null;
-  #inFlight: Promise<ReconciliationRunResult> | null = null;
+  readonly #runs = new SchedulerRuns<ReconciliationRunResult>();
   #sweepRequested = false;
   #cursor: ReconciliationSweepCursor | null = null;
-  #stopped = false;
   readonly #progress = new SchedulerProgress();
 
   constructor(options: ReconciliationSchedulerOptions) {
@@ -109,14 +108,14 @@ export class ReconciliationScheduler {
   }
 
   start(): Promise<ReconciliationRunResult> {
-    if (this.#stopped) return Promise.reject(new Error("reconciliation scheduler is stopped"));
+    if (this.#runs.stopped) return Promise.reject(new Error("reconciliation scheduler is stopped"));
     this.#timer ??= startInterval(this.#intervalMilliseconds, () => this.triggerSweep("scheduled"));
     return this.triggerSweep("startup");
   }
 
   triggerSweep(reason = "manual"): Promise<ReconciliationRunResult> {
     if (!TRIGGER_REASON.test(reason)) throw new RangeError("reconciliation reason is invalid");
-    if (this.#stopped) return Promise.reject(new Error("reconciliation scheduler is stopped"));
+    if (this.#runs.stopped) return Promise.reject(new Error("reconciliation scheduler is stopped"));
     this.#sweepRequested = true;
     return this.#ensureRun(reason);
   }
@@ -125,7 +124,7 @@ export class ReconciliationScheduler {
     if (!IDENTIFIER_PATTERN.test(orderId)) {
       return Promise.reject(new RangeError("reconciliation order ID is invalid"));
     }
-    if (this.#stopped) return Promise.reject(new Error("reconciliation scheduler is stopped"));
+    if (this.#runs.stopped) return Promise.reject(new Error("reconciliation scheduler is stopped"));
     const scheduled = this.#scheduledOrderRetries.get(orderId);
     if (scheduled) {
       clearTimeout(scheduled.timer);
@@ -144,10 +143,10 @@ export class ReconciliationScheduler {
     // Newly scanned entries can precede a cursor started before the buyer clicked.
     if (work) work.cursor = null;
     await run;
-    while (!this.#stopped && work && this.#pendingOrders.get(orderId) === work) {
+    while (!this.#runs.stopped && work && this.#pendingOrders.get(orderId) === work) {
       await this.#ensureRun("checkout_check");
     }
-    if (this.#stopped || !work || work.failed) {
+    if (this.#runs.stopped || !work || work.failed) {
       throw new Error("order reconciliation did not complete");
     }
   }
@@ -159,41 +158,35 @@ export class ReconciliationScheduler {
 
   health(): ReconciliationSchedulerHealth {
     return Object.freeze({
-      ...this.#progress.snapshot(this.#inFlight !== null),
+      ...this.#progress.snapshot(this.#runs.size > 0),
       pendingOrders: this.#pendingOrders.size + this.#scheduledOrderRetries.size,
       continuationPending: this.#hasContinuation(),
     });
   }
 
-  async stop(): Promise<void> {
-    if (this.#stopped) {
-      await this.#inFlight;
-      return;
-    }
-    this.#stopped = true;
-    if (this.#timer) clearInterval(this.#timer);
-    this.#timer = null;
-    if (this.#sweepRetryTimer) clearTimeout(this.#sweepRetryTimer);
-    this.#sweepRetryTimer = null;
-    for (const retry of this.#scheduledOrderRetries.values()) clearTimeout(retry.timer);
-    this.#scheduledOrderRetries.clear();
-    this.#pendingOrders.clear();
-    this.#sweepRequested = false;
-    try {
-      await this.#inFlight;
-    } catch {
-      // Operational errors are already retained in scheduler health.
-    }
-    this.#sweepRequested = false;
-    this.#cursor = null;
-    this.#progress.state = "stopped";
+  stop(): Promise<void> {
+    return this.#runs.stop(() => {
+      if (this.#timer) clearInterval(this.#timer);
+      this.#timer = null;
+      if (this.#sweepRetryTimer) clearTimeout(this.#sweepRetryTimer);
+      this.#sweepRetryTimer = null;
+      for (const retry of this.#scheduledOrderRetries.values()) clearTimeout(retry.timer);
+      this.#scheduledOrderRetries.clear();
+      this.#pendingOrders.clear();
+      this.#sweepRequested = false;
+    }, () => {
+      this.#sweepRequested = false;
+      this.#cursor = null;
+      this.#progress.state = "stopped";
+    });
   }
 
   #ensureRun(reason: string): Promise<ReconciliationRunResult> {
-    if (this.#inFlight) return this.#inFlight;
+    const current = this.#runs.current;
+    if (current) return current;
     const previousState = this.#progress.state;
     const { activity } = this.#options;
-    const operation = Promise.resolve().then(() => activity
+    const execute = () => Promise.resolve().then(() => activity
       ? activity.runTask("reconciliation.sweep", {}, () => this.#run(reason), result => {
         const unchanged = previousState === "healthy" && this.#progress.state === "healthy" &&
           ["scheduled", "ledger_scan", "coalesced"].includes(reason) && result.failures === 0 && result.autoSettled === 0 &&
@@ -204,19 +197,17 @@ export class ReconciliationScheduler {
         };
       })
       : this.#run(reason));
-    this.#inFlight = operation.finally(() => {
-      this.#inFlight = null;
-      if (!this.#stopped && (this.#canSweep() || this.#pendingOrders.size > 0)) {
+    return this.#runs.run(execute, () => {
+      if (!this.#runs.stopped && (this.#canSweep() || this.#pendingOrders.size > 0)) {
         queueMicrotask(() => {
-          if (!this.#stopped) void this.#ensureRun("coalesced").catch(() => undefined);
+          if (!this.#runs.stopped) void this.#ensureRun("coalesced").catch(() => undefined);
         });
       }
     });
-    return this.#inFlight;
   }
 
   #canSweep(): boolean {
-    return !this.#stopped && (this.#sweepRequested || this.#cursor !== null) && this.#sweepRetryTimer === null;
+    return !this.#runs.stopped && (this.#sweepRequested || this.#cursor !== null) && this.#sweepRetryTimer === null;
   }
 
   async #run(reason: string): Promise<ReconciliationRunResult> {
@@ -268,7 +259,7 @@ export class ReconciliationScheduler {
       // A continuation must not consume a new scan request. New receipts may
       // sort before the cursor and need a pass from the head after we finish.
       if (this.#cursor === null) this.#sweepRequested = false;
-      while (!this.#stopped && processedEntries < this.#maximumEntriesPerRun) {
+      while (!this.#runs.stopped && processedEntries < this.#maximumEntriesPerRun) {
         let sliceDeadline = performance.now() + SWEEP_SLICE_MILLISECONDS;
         const limit = Math.min(
           this.#batchSize,
@@ -276,11 +267,11 @@ export class ReconciliationScheduler {
         );
         let page;
         try {
-          while (!this.#stopped && this.#store.indexPendingPage?.()) {
+          while (!this.#runs.stopped && this.#store.indexPendingPage?.()) {
             await yieldToEventLoop();
             sliceDeadline = performance.now() + SWEEP_SLICE_MILLISECONDS;
           }
-          if (this.#stopped) break;
+          if (this.#runs.stopped) break;
           page = this.#store.pendingLedgerPage(this.#cursor, limit);
         } catch (error) {
           failures += 1;
@@ -296,7 +287,7 @@ export class ReconciliationScheduler {
             await yieldToEventLoop();
             sliceDeadline = performance.now() + SWEEP_SLICE_MILLISECONDS;
           }
-          if (this.#stopped) break;
+          if (this.#runs.stopped) break;
           try {
             const result = this.#store.reconcileEntry(ledgerEntryId);
             if (result.kind === "auto_settled") settled(1);
@@ -307,7 +298,7 @@ export class ReconciliationScheduler {
           }
           processedEntries += 1;
         }
-        if (this.#stopped) break;
+        if (this.#runs.stopped) break;
         if (!page.hasMore) {
           this.#cursor = null;
           break;
@@ -320,7 +311,7 @@ export class ReconciliationScheduler {
 
     if (failures > 0) {
       this.#progress.fail(runErrorCode ?? "reconciliation_item_failed");
-    } else if (this.#stopped) {
+    } else if (this.#runs.stopped) {
       // A paused provider checks the last completed run before it can switch.
       this.#progress.state = "stopped";
     } else if (this.#sweepRetryTimer !== null) {
@@ -344,19 +335,19 @@ export class ReconciliationScheduler {
   }
 
   #scheduleSweepRetry(): void {
-    if (this.#stopped || this.#sweepRetryTimer !== null) return;
+    if (this.#runs.stopped || this.#sweepRetryTimer !== null) return;
     // Retry failed reads at the configured sweep cadence, preserving the cursor.
     const timer = setTimeout(() => {
       if (this.#sweepRetryTimer !== timer) return;
       this.#sweepRetryTimer = null;
-      if (!this.#stopped) void this.#ensureRun("sweep_retry").catch(() => undefined);
+      if (!this.#runs.stopped) void this.#ensureRun("sweep_retry").catch(() => undefined);
     }, this.#intervalMilliseconds);
     timer.unref();
     this.#sweepRetryTimer = timer;
   }
 
   #scheduleOrderRetry(orderId: string, retryNumber: number): void {
-    if (this.#stopped || retryNumber > this.#maximumOrderRetryAttempts) return;
+    if (this.#runs.stopped || retryNumber > this.#maximumOrderRetryAttempts) return;
     const delay = Math.min(
       this.#orderRetryBaseMilliseconds * 2 ** (retryNumber - 1),
       MAXIMUM_ORDER_RETRY_DELAY_MILLISECONDS,
@@ -365,7 +356,7 @@ export class ReconciliationScheduler {
       const scheduled = this.#scheduledOrderRetries.get(orderId);
       if (!scheduled || scheduled.timer !== timer) return;
       this.#scheduledOrderRetries.delete(orderId);
-      if (this.#stopped) return;
+      if (this.#runs.stopped) return;
       this.#pendingOrders.set(orderId, { previousFailures: retryNumber, cursor: null, failed: false });
       void this.#ensureRun("order_retry").catch(() => undefined);
     }, delay);

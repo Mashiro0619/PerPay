@@ -1,5 +1,5 @@
 import {
-  checkedInteger, notifyObserver, schedulerClock, SchedulerProgress,
+  checkedInteger, notifyObserver, schedulerClock, SchedulerProgress, SchedulerRuns,
 } from "../infrastructure/scheduling.ts";
 import type { LedgerScanGate } from "./scan-gate.ts";
 import type { ActivityRecorder } from "../audit/activity.ts";
@@ -74,9 +74,8 @@ export class LedgerIngestScheduler {
   #resolvedIntervalMilliseconds: number;
   #scheduled: (Schedule & { timer: NodeJS.Timeout }) | null = null;
   #lastCompletedAt: number | null = null;
-  #current: Promise<LedgerScanResult> | null = null;
+  readonly #runs = new SchedulerRuns<LedgerScanResult>();
   #started = false;
-  #stopped = false;
   readonly #progress = new SchedulerProgress<"catching_up">();
   #normalContinuationCode: "normal_continuation" | "request_budget_exhausted" | null = null;
   #recordRecovery = false;
@@ -95,7 +94,7 @@ export class LedgerIngestScheduler {
 
   start(): void {
     if (this.#started) throw new Error("ledger scheduler is already started");
-    if (this.#stopped) throw new Error("ledger scheduler cannot be restarted after stop");
+    if (this.#runs.stopped) throw new Error("ledger scheduler cannot be restarted after stop");
     this.#started = true;
     void this.trigger("startup").catch(() => undefined);
   }
@@ -103,7 +102,7 @@ export class LedgerIngestScheduler {
   /** Order activity may change a normal wait, never a continuation or retry deadline. */
   refreshSchedule(): void {
     const previous = this.#scheduled;
-    if (!this.#started || this.#stopped || this.#current || previous?.kind !== "normal") return;
+    if (!this.#started || this.#runs.stopped || this.#runs.size || previous?.kind !== "normal") return;
     const interval = this.#readIntervalMilliseconds();
     if (interval === previous.interval) return;
     const now = this.#clock();
@@ -114,10 +113,11 @@ export class LedgerIngestScheduler {
   }
 
   trigger(reason = "manual"): Promise<LedgerScanResult> {
-    if (!this.#started || this.#stopped) {
+    if (!this.#started || this.#runs.stopped) {
       return Promise.reject(new Error("ledger scheduler is not running"));
     }
-    if (this.#current) return this.#current;
+    const current = this.#runs.current;
+    if (current) return current;
     try {
       return this.#trigger(reason);
     } catch (error) {
@@ -163,6 +163,10 @@ export class LedgerIngestScheduler {
     this.#progress.lastAttemptAt = attemptStartedAt;
     const previousState = this.#progress.state;
     this.#progress.state = "running";
+    return this.#runs.run(() => this.#scan(reason, previousState, attemptStartedAt));
+  }
+
+  #scan(reason: string, previousState: LedgerSchedulerState, attemptStartedAt: number) {
     const { activity, service, providerAccountKey } = this.#options;
     const scan = () => service.run(reason);
     const execution = activity
@@ -178,7 +182,7 @@ export class LedgerIngestScheduler {
             } };
         })
       : scan();
-    const operation = execution
+    return execution
       .then((result) => {
         if (result.status === "SKIPPED" || result.errorCode === "scan_aborted") {
           this.#progress.state = previousState;
@@ -215,51 +219,40 @@ export class LedgerIngestScheduler {
         this.#scheduleNext(null);
         this.#rejectPending(error);
         throw error;
-      })
-      .finally(() => {
-        this.#current = null;
       });
-    this.#current = operation;
-    return operation;
   }
 
-  async stop(): Promise<void> {
-    if (this.#stopped) {
-      if (this.#unpersistedSchedule !== null && this.#current === null) this.#persistSchedule();
-      return;
-    }
-    this.#stopped = true;
-    this.#rejectPending(new Error("ledger scheduler stopped"));
-    this.#clearTimer();
-    this.#options.service.stop();
-    try {
-      await this.#current;
-      await this.#options.service.waitForIdle();
-    } catch {
-      // Health and the configured error observer already retain the failure.
-    }
-    this.#progress.state = "stopped";
-    // A graceful stop must not silently discard an uncommitted provider deadline.
-    if (this.#unpersistedSchedule !== null) this.#persistSchedule();
+  stop(): Promise<void> {
+    return this.#runs.stop(() => {
+      this.#rejectPending(new Error("ledger scheduler stopped"));
+      this.#clearTimer();
+      this.#options.service.stop();
+    }, async () => {
+      // A failed scan must still leave the provider idle before replacement.
+      try { await this.#options.service.waitForIdle(); }
+      catch { /* The scan failure is already recorded in health. */ }
+      this.#progress.state = "stopped";
+      if (this.#unpersistedSchedule !== null) this.#persistSchedule();
+    });
   }
 
   nextRunAt(): number | null { return this.#scheduled?.nextRunAt ?? null; }
 
   /** Join the next scheduled result without accelerating the account cadence. */
   waitForNextScan(): Promise<LedgerScanResult> {
-    if (!this.#started || this.#stopped) return Promise.reject(new Error("ledger scheduler is not running"));
+    if (!this.#started || this.#runs.stopped) return Promise.reject(new Error("ledger scheduler is not running"));
     return this.#waitForNextScan();
   }
 
   /** Diagnostic scan deadline; a storage recovery timer is not a provider attempt. */
   nextScanAt(): number | null {
-    if (!this.#started || this.#stopped || this.#current ||
+    if (!this.#started || this.#runs.stopped || this.#runs.size ||
         this.#scheduled?.kind === "storage" || this.#unpersistedSchedule) return null;
     return this.nextRunAt();
   }
 
   health(): LedgerSchedulerHealth {
-    return Object.freeze(this.#progress.snapshot(this.#current !== null));
+    return Object.freeze(this.#progress.snapshot(this.#runs.size > 0));
   }
 
   #waitForNextScan(): Promise<LedgerScanResult> {
@@ -284,7 +277,7 @@ export class LedgerIngestScheduler {
     this.#progress.lastErrorCode = "scan_schedule_unavailable";
     this.#rejectPending(error);
     this.#notifyUnexpected(error);
-    if (!this.#started || this.#stopped) return;
+    if (!this.#started || this.#runs.stopped) return;
     // Retry storage, not the provider. Explicit requests cannot hammer the store
     // or postpone an already scheduled recovery attempt.
     try {
@@ -300,7 +293,7 @@ export class LedgerIngestScheduler {
 
   #storageRecovered(): void {
     if (!this.#beforeStorageFailure) return;
-    if (!this.#stopped) this.#progress.state = this.#beforeStorageFailure.state;
+    if (!this.#runs.stopped) this.#progress.state = this.#beforeStorageFailure.state;
     this.#progress.lastErrorCode = this.#beforeStorageFailure.errorCode;
     this.#beforeStorageFailure = null;
   }
@@ -354,7 +347,7 @@ export class LedgerIngestScheduler {
   }
 
   #armSchedule({ nextRunAt, interval, kind }: Schedule): void {
-    if (!this.#started || this.#stopped) return;
+    if (!this.#started || this.#runs.stopped) return;
     this.#clearTimer();
     const timer = this.#setTimeout(() => {
       if (this.#scheduled?.timer !== timer) return;

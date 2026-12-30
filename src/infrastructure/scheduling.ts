@@ -57,3 +57,47 @@ export class SchedulerProgress<ExtraState extends string = never> {
 }
 
 export type SchedulerHealth = ReturnType<SchedulerProgress["snapshot"]>;
+
+/** Publish accepted work before calling a provider, observer or transport.
+ * Closing stops admission immediately. Every caller joins the same drain,
+ * while a failed final persistence step remains retryable.
+ */
+export class SchedulerRuns<T> {
+  readonly #active = new Set<Promise<T>>();
+  #stopped = false;
+  #closing: Promise<void> | undefined;
+
+  get stopped() { return this.#stopped; }
+  get size() { return this.#active.size; }
+  get current() { return this.#active.values().next().value; }
+
+  run(start: () => Promise<T>, released?: () => void): Promise<T> {
+    if (this.#stopped) return Promise.reject(new Error("scheduler is stopped"));
+    const task = Promise.withResolvers<T>();
+    const result = task.promise.finally(() => {
+      this.#active.delete(result);
+      released?.();
+    });
+    this.#active.add(result);
+    try { task.resolve(start()); }
+    catch (error) { task.reject(error); }
+    return result;
+  }
+
+  stop(cancel: () => void, finish: () => void | Promise<void>): Promise<void> {
+    if (this.#closing) return this.#closing;
+    const drain = Promise.withResolvers<void>();
+    this.#stopped = true;
+    this.#closing = drain.promise;
+    this.#drain(cancel, finish).then(drain.resolve, error => {
+      this.#closing = undefined;
+      drain.reject(error);
+    });
+    return drain.promise;
+  }
+
+  async #drain(cancel: () => void, finish: () => void | Promise<void>) {
+    try { cancel(); } finally { await Promise.allSettled(this.#active); }
+    await finish();
+  }
+}

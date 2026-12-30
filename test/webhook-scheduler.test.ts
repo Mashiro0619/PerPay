@@ -11,6 +11,26 @@ import {
 import type { WebhookProcessResult } from "../src/notifications/service.ts";
 
 describe("WebhookScheduler", () => {
+  it("reserves the entire batch before a processor can trigger another dispatch", async () => {
+    let joined: Promise<WebhookRunResult> | undefined;
+    let calls = 0;
+    const scheduler = createScheduler({
+      processor: {
+        concurrency: 2,
+        async processOne() {
+          if (++calls === 1) joined = scheduler.trigger("nested");
+          return noWork();
+        },
+      },
+    });
+    try {
+      const first = scheduler.trigger();
+      await Promise.all([first, joined]);
+      assert.equal(calls, 2);
+      assert.equal(joined, first);
+    } finally { await scheduler.stop(); }
+  });
+
   it("reports failures before a slow site finishes and bounds every overlapping batch", async () => {
     const slow = deferred<WebhookProcessResult>();
     let calls = 0;

@@ -1,6 +1,6 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import {
-  checkedInteger, notifyObserver, schedulerClock, SchedulerProgress,
+  checkedInteger, notifyObserver, schedulerClock, SchedulerProgress, SchedulerRuns,
   startInterval, TRIGGER_REASON, type SchedulerHealth,
 } from "../infrastructure/scheduling.ts";
 import type { WebhookProcessResult } from "./service.ts";
@@ -66,9 +66,8 @@ export class WebhookScheduler {
   readonly #maximumDeliveriesPerRun: number;
   readonly #clock: () => number;
   #timer: NodeJS.Timeout | null = null;
-  readonly #runs = new Set<Promise<WebhookRunResult>>();
+  readonly #runs = new SchedulerRuns<WebhookRunResult>();
   #workers = 0;
-  #stopped = false;
   readonly #progress = new SchedulerProgress();
   readonly #abortController = new AbortController();
 
@@ -80,7 +79,7 @@ export class WebhookScheduler {
   }
 
   start(): Promise<WebhookRunResult> {
-    if (this.#stopped) return Promise.reject(new Error("webhook scheduler is stopped"));
+    if (this.#runs.stopped) return Promise.reject(new Error("webhook scheduler is stopped"));
     this.#timer ??= startInterval(this.#intervalMilliseconds, () => this.trigger("scheduled"));
     return this.trigger("startup");
   }
@@ -89,13 +88,19 @@ export class WebhookScheduler {
     if (!TRIGGER_REASON.test(reason)) {
       return Promise.reject(new RangeError("webhook reason is invalid"));
     }
-    if (this.#stopped) return Promise.reject(new Error("webhook scheduler is stopped"));
+    if (this.#runs.stopped) return Promise.reject(new Error("webhook scheduler is stopped"));
     // Free slots can serve other sites without extending a slow batch's lifetime.
     const available = (this.#options.service.concurrency ?? 1) - this.#workers;
-    const current = this.#runs.values().next().value;
+    const current = this.#runs.current;
     if (available <= 0 && current) return current;
     this.#progress.lastAttemptAt = this.#clock();
     if (this.#progress.lastErrorCode === null) this.#progress.state = "running";
+    return this.#runs.run(() => this.#dispatch(reason, available), () => {
+      if (!this.#runs.size && this.#progress.state === "running") this.#progress.state = "healthy";
+    });
+  }
+
+  #dispatch(reason: string, available: number) {
     const run = () => this.#run(reason, this.#abortController.signal, available);
     const { activity } = this.#options;
     const execution = activity
@@ -104,7 +109,7 @@ export class WebhookScheduler {
         details: { processed: result.processed, acknowledged: result.acknowledged, failed: result.failed, pending: result.pending },
       }))
       : run();
-    const operation = execution
+    return execution
       .then(({ result, counts }) => {
         // A concurrent empty poll cannot clear another batch's failure.
         if (this.#runs.size === 1) {
@@ -120,22 +125,15 @@ export class WebhookScheduler {
         this.#progress.fail("webhook_scheduler_failed");
         notifyObserver(this.#options.onUnexpectedError, error);
         throw error;
-      })
-      .finally(() => {
-        this.#runs.delete(operation);
-        if (!this.#runs.size && this.#progress.state === "running") this.#progress.state = "healthy";
       });
-    this.#runs.add(operation);
-    return operation;
   }
 
-  async stop(): Promise<void> {
-    this.#stopped = true;
-    if (this.#timer) clearInterval(this.#timer);
-    this.#timer = null;
-    this.#abortController.abort();
-    await Promise.allSettled(this.#runs);
-    this.#progress.state = "stopped";
+  stop(): Promise<void> {
+    return this.#runs.stop(() => {
+      if (this.#timer) clearInterval(this.#timer);
+      this.#timer = null;
+      this.#abortController.abort();
+    }, () => { this.#progress.state = "stopped"; });
   }
 
   health(): WebhookSchedulerHealth {
@@ -191,8 +189,9 @@ export class WebhookScheduler {
         if (remaining > 0 && !signal.aborted) await yieldToEventLoop();
       }
     };
-    await Promise.all(Array.from({ length: Math.min(available, remaining) }, async () => {
-      this.#workers++;
+    const slots = Math.min(available, remaining);
+    this.#workers += slots;
+    await Promise.all(Array.from({ length: slots }, async () => {
       try {
         await worker();
       } catch (error) {

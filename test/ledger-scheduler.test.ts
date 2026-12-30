@@ -7,6 +7,37 @@ import type { LedgerIngestService, LedgerScanResult } from "../src/ledger/servic
 const START = 2_000_000_000_000;
 
 describe("adaptive ledger scheduler", () => {
+  it("joins concurrent shutdowns until a failing scan and its service have drained", async () => {
+    const scan = Promise.withResolvers<LedgerScanResult>();
+    const idle = Promise.withResolvers<void>();
+    let stopped = 0;
+    const scheduler = new LedgerIngestScheduler({
+      intervalMilliseconds: 30_000,
+      service: {
+        run: () => scan.promise,
+        stop: () => { stopped++; },
+        waitForIdle: () => idle.promise,
+      } as unknown as LedgerIngestService,
+    });
+    scheduler.start();
+    const closed: number[] = [];
+    const first = scheduler.stop().then(() => closed.push(1));
+    const second = scheduler.stop().then(() => closed.push(2));
+    try {
+      await flush();
+      assert.deepEqual(closed, []);
+      scan.reject(new Error("aborted"));
+      await flush();
+      assert.deepEqual(closed, []);
+    } finally {
+      scan.resolve(result());
+      idle.resolve();
+      await Promise.all([first, second]);
+    }
+    assert.equal(stopped, 1);
+    assert.equal(scheduler.health().state, "stopped");
+  });
+
   it("shortens the idle wait without postponing it on repeated order notifications", async () => {
     await withScheduler(async ({ scheduler, timers, calls, interval }) => {
       assert.equal(calls.length, 1);
