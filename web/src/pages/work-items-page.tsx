@@ -665,6 +665,7 @@ export function WorkItemsPage() {
             type="button"
             variant="ghost"
             disabled={isPlaceholder}
+            data-detail-trigger={key}
             aria-current={current ? "true" : undefined}
             onClick={() => selectAt(index, "row")}
             className={cn(

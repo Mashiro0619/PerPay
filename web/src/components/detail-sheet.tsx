@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { isFieldTarget, shortcutBlocked, useWindowShortcut } from "@/hooks/use-window-shortcut";
 import { Link, useNavigate } from "react-router";
 import { ArrowUpRightIcon, ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, CornerUpLeftIcon, XIcon } from "lucide-react";
@@ -78,6 +78,12 @@ export function DetailSheet({
   }
 
   const visible = panes.length > 0;
+  // A responsive list can replace the opening button while the sheet is open.
+  const [trigger, setTrigger] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (visible) setTrigger(document.activeElement?.getAttribute("data-detail-trigger") ?? null);
+  }, [visible]);
+
   useWindowShortcut(visible, (event) => {
     const key = event.key.toLowerCase();
     if (key !== "j" && key !== "k" && key !== "o") return;
@@ -115,6 +121,9 @@ export function DetailSheet({
       <SheetContent
         ref={popupRef}
         initialFocus={popupRef}
+        finalFocus={trigger
+          ? () => document.querySelector<HTMLElement>(`[data-detail-trigger="${CSS.escape(trigger)}"]`)
+          : undefined}
         side="right"
         showCloseButton={false}
         aria-labelledby={titleId}

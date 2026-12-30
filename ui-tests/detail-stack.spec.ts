@@ -225,6 +225,46 @@ test("related drawers open to the left, scroll independently and keep older reco
   await expect(top.getByRole("heading", { name: "对应流水" })).toBeVisible();
 });
 
+test("recent orders restore the opening row after a round trip across layouts", async ({ page, manifest }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await login(page, manifest);
+  await page.goto(manifest.origin + "/admin/");
+  const panel = page.getByRole("tabpanel", { name: "近期订单" });
+  const rows = panel.locator("tbody tr:visible td:first-child button");
+  await rows.nth(1).focus();
+  await page.keyboard.press("Enter");
+  const drawer = page.locator("[data-detail-pane]");
+  await expect(drawer).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator("main [role=tabpanel] li > button:visible").first()).toBeVisible();
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(page.locator("main [role=tabpanel] tbody tr:visible").first()).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+  await expect(rows.nth(1)).toBeFocused();
+});
+
+test("the mobile inbox restores its trigger after resizing with a linked order open", async ({ page, manifest }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page, manifest);
+  await page.goto(manifest.origin + "/admin/work-items?type=NOTIFICATION_FAILURE");
+  const row = page.locator("main button:visible").filter({ has: page.locator(".wrap-anywhere") }).nth(1);
+  await row.focus();
+  await page.keyboard.press("Enter");
+  const panes = page.locator("[data-detail-pane]");
+  await panes.getByText("关联订单", { exact: true }).click();
+  await expect(panes).toHaveCount(2);
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(page.locator("main .work-items-scroll").first()).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(row).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panes).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(panes).toHaveCount(0);
+  await expect(row).toBeFocused();
+});
+
 test("a cold mobile inbox keeps the same notification when widening to the desktop inspector", async ({ page, manifest }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page, manifest);

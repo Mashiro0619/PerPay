@@ -866,6 +866,7 @@ function RecentOrders({
                 >
                   <TableCell className="max-w-[260px] pl-4 font-medium">
                     <Button
+                      data-detail-trigger={row.order_id}
                       type="button"
                       variant="link"
                       onClick={(e) => {
@@ -914,6 +915,7 @@ function RecentOrders({
               <Button
                 type="button"
                 variant="ghost"
+                data-detail-trigger={row.order_id}
                 onClick={() => select(row.order_id)}
                 className="flex h-auto w-full flex-col items-stretch rounded-none border-0 px-3 py-3 text-left whitespace-normal hover:bg-muted/45 focus-visible:ring-2 focus-visible:ring-inset"
               >
