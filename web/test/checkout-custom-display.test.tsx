@@ -370,6 +370,33 @@ describe("admin-customizable checkout display and copy", () => {
     reversedRender.unmount();
   });
 
+  it("selects FAQ in the interactive studio and expands answers in the full preview", () => {
+    const onSelect = vi.fn();
+    const initial: CheckoutInitial = {
+      checkout: makeOrder({ faq: [{ q: "多久到账？", a: "确认后到账。" }] }),
+      previewMode: true,
+      serverTime: epoch,
+      initialError: null,
+      apiUrl,
+      qrUrl: "",
+      qrAvailable: false,
+    };
+    const { rerender } = render(<CheckoutApp initial={initial} previewInteractive onPreviewSelect={onSelect} />);
+    const question = screen.getByRole("button", { name: "多久到账？" });
+    fireEvent.click(screen.getByText("多久到账？"));
+    expect(onSelect.mock.calls).toEqual([["faq"]]);
+    expect(question).toHaveAttribute("aria-expanded", "false");
+
+    rerender(<CheckoutApp initial={initial} />);
+    fireEvent.click(question);
+    expect(question).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("确认后到账。")).toBeVisible();
+    fireEvent.click(question);
+    expect(question).toHaveAttribute("aria-expanded", "false");
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("renders rich blocks (trust badges, highlights, native FAQ, custom headings, footer, confirmed guide, block reordering) and distinct mobile CTA hierarchy", () => {
     const { container, unmount } = render(checkout({
       subtitle: "7×24 小时自动发货",
