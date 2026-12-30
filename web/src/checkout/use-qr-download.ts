@@ -18,6 +18,8 @@ type TransferState = "idle" | "saving" | "copying" | "copied";
 
 interface Transfer {
   pending: boolean;
+  copying: boolean;
+  silent?: boolean;
   canvas?: HTMLCanvasElement;
   url?: string;
   revokeTimer?: number;
@@ -130,6 +132,14 @@ export function useQrDownload(
     clearTimeout(session.current?.active?.messageTimer);
     setMessage(null);
   }, []);
+  // Text and PNG copies compete for the same clipboard. A requested file
+  // download can still finish, but must not replace newer text feedback.
+  function beforeTextCopy() {
+    const work = session.current?.active;
+    if (work?.pending && work.copying) return cancel();
+    if (work?.pending) work.silent = true;
+    clearMessage();
+  }
   useLayoutEffect(() => {
     if (!available) return;
     const events = new AbortController();
@@ -149,10 +159,11 @@ export function useQrDownload(
     const owner = session.current;
     if (owner?.resource !== resource || owner.active?.pending || document.hidden) return;
     dispose(owner.active);
-    const work: Transfer = { pending: true };
-    owner.active = work;
-    setStatus(mode);
     const copying = mode === "copying";
+    const work: Transfer = { pending: true, copying };
+    owner.active = work;
+    setMessage(null);
+    setStatus(mode);
     const valid = () => owner.active === work && work.pending && !document.hidden;
 
     function finish(success: boolean, text: Message) {
@@ -160,8 +171,10 @@ export function useQrDownload(
       work.pending = false;
       if (!success) dispose(work);
       setStatus(success && copying ? "copied" : "idle");
-      setMessage(text);
-      work.messageTimer = window.setTimeout(() => setMessage(null), success ? 3000 : 3500);
+      if (!work.silent) {
+        setMessage(text);
+        work.messageTimer = window.setTimeout(() => setMessage(null), success ? 3000 : 3500);
+      }
       if (success && copying) work.copiedTimer = window.setTimeout(() => setStatus("idle"), 2000);
       if (work.url) work.revokeTimer = window.setTimeout(() => revoke(work), 60000);
     }
@@ -215,6 +228,7 @@ export function useQrDownload(
     save: () => transfer("saving"),
     copy: () => transfer("copying"),
     cancel,
+    beforeTextCopy,
     clearMessage,
   };
 }

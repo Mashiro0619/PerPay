@@ -1162,6 +1162,23 @@ describe("checkout shadcn view and PNG lifecycle", () => {
     expect(encode).toHaveBeenCalledOnce();
   });
 
+  it.each(["copy", "save"])("keeps a newer amount copy ahead of a pending QR %s", async mode => {
+    let png: Promise<Blob> | undefined;
+    vi.stubGlobal("ClipboardItem", class {
+      constructor(data: Record<string, Promise<Blob>>) { png = data["image/png"]; }
+    });
+    mockClipboard({ write: vi.fn(async () => {}), writeText: vi.fn(async () => {}) });
+    const view = prepareDownload();
+    view.openDialog();
+    fireEvent.click(screen.getByRole("button", { name: mode === "copy" ? "复制二维码" : "保存二维码" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭二维码" }));
+    await act(async () => { fireEvent.click(view.container.querySelector("[data-payable-amount]")!); });
+    view.resolvePng();
+    if (mode === "copy") await expect(png).rejects.toThrow("qr_render_cancelled");
+    else expect(view.click).toHaveBeenCalledOnce();
+    expect(view.container.querySelector("[data-qr-toast]")).toHaveTextContent("已复制应付金额 ¥10.01");
+  });
+
   it("lets the user retry a PNG conversion without hiding the QR", () => {
     const view = prepareDownload();
     view.startSave();
@@ -1699,6 +1716,38 @@ describe("mobile one-click Alipay launch", () => {
     expect(screen.queryByRole("button", { name: "打开支付宝" })).not.toBeInTheDocument();
     expect(container.querySelector("[data-checkout-action-feedback]")).not.toHaveTextContent("保存二维码");
   });
+
+  it.each(["zoom", "unsupported", "disabled", "hint expired"])(
+    "retires pending launch navigation and clipboard fallback after %s",
+    async cause => {
+      const navigate = trackSpy(vi.spyOn(alipayLaunch, "navigateToAlipayScheme").mockImplementation(() => {}));
+      const copy = Promise.withResolvers<void>();
+      mockTextClipboard(() => copy.promise);
+      const fallback = mockExecCommand();
+      const expired = cause === "hint expired";
+      const pending = pendingFetch();
+      const { container } = renderCheckout(initial(
+        expired ? { checkout: alipayOrder() } : { alipayLaunchAvailable: true },
+      ));
+      const launch = screen.getByRole(expired ? "link" : "button", { name: "打开支付宝" });
+      launch.addEventListener("click", event => event.preventDefault(), { once: true });
+      fireEvent.click(launch);
+      if (expired) {
+        await advance(5000);
+        expect(container.querySelector("[data-checkout-action-feedback]")).toBeEmptyDOMElement();
+      } else {
+        if (cause === "zoom") fireEvent.click(container.querySelector("[data-qr-trigger]")!);
+        const next = cause === "disabled"
+          ? { ...alipayOrder(), display: orderDisplay({ show_alipay_launch: false }) }
+          : alipayOrder();
+        await pending.settle(cause === "unsupported" ? response() : response(next));
+        if (cause === "zoom") expect(screen.getByRole("dialog", { name: "付款二维码" })).toBeVisible();
+      }
+      await act(async () => copy.reject(new Error("clipboard denied")));
+      expect(navigate).not.toHaveBeenCalled();
+      expect(fallback).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["amount", "orderNo"])("keeps a newer %s copy ahead of a deferred launch", async field => {
     const navigate = trackSpy(vi.spyOn(alipayLaunch, "navigateToAlipayScheme").mockImplementation(() => {}));

@@ -361,7 +361,7 @@ export function CheckoutApp({
   });
   const {
     canLaunchAlipay, directLaunchUrl, launchingAlipay, offerSave,
-    copiedField, copyMessage, actionFeedback, copyField, launchAlipay, checkPayment, transferQr,
+    copiedField, copyMessage, actionFeedback, copyField, launchAlipay, checkPayment, prepareQrDialog, transferQr,
   } = useCheckoutActions(session, download, cents, Boolean(initial.alipayLaunchAvailable));
 
   const {
@@ -395,6 +395,7 @@ export function CheckoutApp({
 
   function openQrDialog(trigger: HTMLButtonElement | null) {
     if (isPreview && previewInteractive) return;
+    prepareQrDialog();
     lastZoomTrigger.current = trigger;
     setExpanded(true);
   }

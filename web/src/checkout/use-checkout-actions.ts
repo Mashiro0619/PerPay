@@ -55,22 +55,24 @@ export function useCheckoutActions(
   }
 
   function showHint(value: LaunchHint) {
+    if (!("cents" in value)) gestures.launch.cancel();
     setLaunch({ phase: "attempted", hint: value });
     setCopyResult(null);
     download.clearMessage();
   }
 
-  async function copyField(field: CopyResult["field"] | "launch", amount = cents) {
+  async function copyField(field: CopyResult["field"] | "launch", amount = cents, launching?: () => boolean) {
     if (isPreview) return false;
     if (field !== "launch" && launch.phase === "checking") retireLaunch();
     const own = gestures.clipboard.begin();
     const value = field === "orderNo" ? order?.merchant_order_no : (amount / 100).toFixed(2);
     const current = () => {
-      if (!own() || document.hidden) return false;
+      if (!own() || document.hidden || (launching && !launching())) return false;
       if (field === "orderNo") return controller.getSnapshot().order?.merchant_order_no === value;
       return controller.currentPayment()?.payable_amount_cents === amount;
     };
     if (!value || !current()) return false;
+    download.beforeTextCopy();
     const copied = await copyCheckoutAmount(value, current);
     if (!current()) return false;
     if (field !== "launch") {
@@ -87,9 +89,10 @@ export function useCheckoutActions(
       return;
     }
     if (!event && launch.phase === "checking") return;
-    const own = gestures.launch.begin();
+    const active = gestures.launch.begin();
+    const own = () => active() && controller.getSnapshot().order?.display?.show_alipay_launch !== false;
     // Clipboard permission and the direct link both require the original click.
-    const copying = copyField("launch");
+    const copying = copyField("launch", cents, own);
     if (isAlipaySchemeBlockedBrowser(navigator.userAgent)) {
       event?.preventDefault();
       showHint({ status: "wechatBlocked" });
@@ -115,7 +118,7 @@ export function useCheckoutActions(
       const url = code && alipayQrLaunchUrl(code);
       if (!url || !code) return showHint({ status: "unsupported" });
       const amount = latest.payable_amount_cents;
-      const copied = await (amount === cents ? copying : copyField("launch", amount));
+      const copied = await (amount === cents ? copying : copyField("launch", amount, own));
       // Polls can change either payment fact while the clipboard is pending.
       const current = controller.currentPayment();
       if (!own() || current?.payable_amount_cents !== amount || current.collection_code_payload !== code) return;
@@ -135,6 +138,11 @@ export function useCheckoutActions(
     void controller.refresh(true);
   }
 
+  function prepareQrDialog() {
+    if (launch.phase === "checking") retireLaunch();
+    gestures.clipboard.cancel();
+  }
+
   function transferQr(mode: "copy" | "save") {
     retireLaunch();
     gestures.clipboard.cancel();
@@ -142,11 +150,11 @@ export function useCheckoutActions(
   }
 
   useEffect(() => {
-    if (!canPay) {
+    if (!canPay || !display.show_alipay_launch) {
       gestures.launch.cancel();
       setLaunch(idle);
     }
-  }, [canPay, gestures]);
+  }, [canPay, display.show_alipay_launch, gestures]);
   useEffect(() => {
     if (!state.feedback) return;
     gestures.clipboard.cancel();
@@ -185,6 +193,6 @@ export function useCheckoutActions(
   return {
     canLaunchAlipay, directLaunchUrl, launchingAlipay: launch.phase === "checking",
     offerSave: !canLaunchAlipay || launch.phase !== "idle",
-    copiedField, copyMessage, actionFeedback, copyField, launchAlipay, checkPayment, transferQr,
+    copiedField, copyMessage, actionFeedback, copyField, launchAlipay, checkPayment, prepareQrDialog, transferQr,
   };
 }
