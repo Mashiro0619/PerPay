@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
 import {
   GlobeIcon,
@@ -90,26 +90,39 @@ function pickOption<T extends string>(
   return options.find((opt) => opt.value === raw)?.value;
 }
 
-function describeSiteRow(
-  row: SiteOverviewRow,
-  statusSpec: LabelSpec,
-  totalAmountCents: number,
-  showShare: boolean,
+function describeSites(
+  source: readonly SiteOverviewRow[],
+  siteStatus: (id: string, accepting: boolean) => LabelSpec,
+  totalSites: number,
+  catalogAmount: number | undefined,
 ) {
-  return {
-    row,
+  let amount = 0;
+  let confirmed = 0;
+  let work = 0;
+  for (const row of source) {
+    amount += row.confirmed_amount_cents;
+    confirmed += row.confirmed_count;
+    work += row.work_items;
+  }
+  const totalAmount = catalogAmount ?? amount;
+  const rows = source.map((row) => ({
+    id: row.client_id,
+    name: row.name,
+    workItems: row.work_items,
+    notificationsEnabled: row.notifications_enabled,
     baseTo: siteBasePath(row.client_id),
     publicId: row.api_client_id ?? row.client_id,
-    statusSpec,
+    statusSpec: siteStatus(row.client_id, row.accepting_orders),
     amount: money(row.confirmed_amount_cents),
-    share: showShare ? formatPercent(row.confirmed_amount_cents, totalAmountCents) : null,
+    share: totalSites > 1 ? formatPercent(row.confirmed_amount_cents, totalAmount) : null,
     confirmed: count(row.confirmed_count),
     pending: count(row.pending_orders),
     notify: row.notifications_enabled ? "已开启" : "未开启",
-  };
+  }));
+  return { rows, totalAmount, amount, confirmed, work };
 }
 
-type SiteRowView = ReturnType<typeof describeSiteRow>;
+type SiteRowView = ReturnType<typeof describeSites>["rows"][number];
 
 function SiteIdCopy({ value, className }: { value: string; className?: string }) {
   return (
@@ -128,15 +141,15 @@ function WorkItemsBadge({ item, compact, className }: {
   compact?: boolean;
   className?: string;
 }) {
-  const { name, work_items } = item.row;
-  if (work_items <= 0) {
+  const { name, workItems } = item;
+  if (workItems <= 0) {
     return compact ? <span className="text-xs text-muted-foreground tabular-nums">0</span> : null;
   }
-  const label = count(work_items);
+  const label = count(workItems);
   return (
     <Badge
       variant="outline"
-      title={compact ? undefined : `查看 ${name} 的 ${work_items} 条待处理事项`}
+      title={compact ? undefined : `查看 ${name} 的 ${workItems} 条待处理事项`}
       className={cn("gap-1.5 text-xs tabular-nums hover:bg-muted", className)}
       render={
         <Link
@@ -156,7 +169,7 @@ function renderSiteCard(item: SiteRowView) {
     <div className="flex flex-col gap-1">
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <span className="min-w-0 grow basis-28 truncate font-medium text-foreground">
-          {item.row.name}
+          {item.name}
         </span>
         <StatusPill spec={item.statusSpec} size="xs" className="shrink-0" />
       </div>
@@ -172,7 +185,7 @@ function renderSiteCard(item: SiteRowView) {
       <div
         className={cn(
           "flex min-h-5 flex-wrap items-center gap-x-2 text-xs text-muted-foreground",
-          item.row.work_items > 0 && "pr-24",
+          item.workItems > 0 && "pr-24",
         )}
       >
         <span>回调{item.notify}</span>
@@ -190,7 +203,7 @@ function buildSiteColumns(range: RangeDays): ColumnDef<SiteRowView>[] {
       className: "min-w-[160px]",
       cell: (item) => (
         <div className="flex w-0 min-w-full flex-col gap-0.5">
-          <span className="truncate font-medium text-foreground">{item.row.name}</span>
+          <span className="truncate font-medium text-foreground">{item.name}</span>
           <SiteIdCopy value={item.publicId} />
         </div>
       ),
@@ -209,7 +222,7 @@ function buildSiteColumns(range: RangeDays): ColumnDef<SiteRowView>[] {
         <span
           className={cn(
             "text-xs",
-            item.row.notifications_enabled ? "text-foreground" : "text-muted-foreground",
+            item.notificationsEnabled ? "text-foreground" : "text-muted-foreground",
           )}
         >
           {item.notify}
@@ -298,14 +311,14 @@ const SiteGridCard = memo(function SiteGridCard(item: SiteRowView & {
         >
           <div className="flex min-w-0 grow basis-28 flex-col gap-0.5">
             <h2
-              title={item.row.name}
+              title={item.name}
               className="min-w-0 truncate text-base font-semibold tracking-tight text-foreground"
             >
               <Link
                 to={item.baseTo}
                 className="inline-flex min-h-6 max-w-full items-center truncate rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <span className="truncate">{item.row.name}</span>
+                <span className="truncate">{item.name}</span>
               </Link>
             </h2>
             <SiteIdCopy value={item.publicId} className="min-h-5 max-w-full sm:min-h-6" />
@@ -323,7 +336,7 @@ const SiteGridCard = memo(function SiteGridCard(item: SiteRowView & {
                     variant="ghost"
                     size="icon-xs"
                     className="text-muted-foreground hover:text-foreground"
-                    aria-label={`${item.row.name} 配置菜单`}
+                    aria-label={`${item.name} 配置菜单`}
                   />
                 }
               >
@@ -400,41 +413,33 @@ export function SitesPage() {
   });
   const query = useQuery({
     queryKey: paging.queryKey,
-    placeholderData: keepPreviousData,
     queryFn: ({ signal }) => result(api.listSiteOverview({ query: paging.params, signal })),
   });
 
   const accessible = Boolean(session) && !isAccessLostError(query.error);
-  const currentPage = accessible && !query.isPlaceholderData ? query.data : undefined;
-  // Counts cover the whole catalog. Keep them across filters and page loads, never across a denial.
-  const [cachedCounts, setCachedCounts] = useState<{
-    total: number;
-    accepting: number | undefined;
-  } | null>(null);
-  if (!accessible && cachedCounts) {
-    setCachedCounts(null);
-  } else if (
-    currentPage?.total_sites !== undefined &&
-    (cachedCounts?.total !== currentPage.total_sites ||
-      cachedCounts.accepting !== currentPage.total_accepting_sites)
-  ) {
-    setCachedCounts({ total: currentPage.total_sites, accepting: currentPage.total_accepting_sites });
+  const loading = query.isPending || query.isPlaceholderData;
+  const currentPage = accessible && !loading ? query.data : undefined;
+  // Only the counts span page changes. Never reuse another filter's rows or
+  // retrieve a prior session's counts from the query cache after a denial.
+  const [counts, setCounts] = useState<Record<StatusFilter, number | undefined>>();
+  const all = currentPage?.total_sites;
+  const accepting = currentPage?.total_accepting_sites;
+  if (!accessible && counts) {
+    setCounts(undefined);
+  } else if (all !== undefined && (counts?.all !== all || counts.accepting !== accepting)) {
+    setCounts({ all, accepting, paused: accepting === undefined ? undefined : Math.max(0, all - accepting) });
   }
-  const displayCounts = accessible ? cachedCounts : null;
-  const countsStale = Boolean(query.error && displayCounts);
+  const tabCounts = accessible ? counts : undefined;
+  const countsStale = Boolean(query.error && tabCounts);
 
-  const rows = currentPage?.data ?? EMPTY_ROWS;
-  const totals = useMemo(() => {
-    const sum = { amount: 0, confirmed: 0, work: 0 };
-    for (const row of rows) {
-      sum.amount += row.confirmed_amount_cents;
-      sum.confirmed += row.confirmed_count;
-      sum.work += row.work_items;
-    }
-    return sum;
-  }, [rows]);
-  const totalAmount = currentPage?.total_confirmed_amount_cents ?? totals.amount;
-  const totalSites = displayCounts?.total ?? rows.length;
+  const source = currentPage?.data ?? EMPTY_ROWS;
+  const totalSites = tabCounts?.all ?? source.length;
+  const catalogAmount = currentPage?.total_confirmed_amount_cents;
+  const totals = useMemo(
+    () => describeSites(source, siteStatus, totalSites, catalogAmount),
+    [source, siteStatus, totalSites, catalogAmount],
+  );
+  const { rows, totalAmount } = totals;
   const nextCursor = currentPage?.page.next_cursor ?? null;
   const { hasPrev } = paging;
   const isRefetching = query.isFetching && !query.isPending;
@@ -444,14 +449,6 @@ export function SitesPage() {
   const showSiteSummary = !hasPrev && !nextCursor && statusTab === "all" && !trimmedQ &&
     rows.length === totalSites && rows.length > 1 && totalAmount > 0;
 
-  const tabCounts: Record<StatusFilter, number | undefined> = {
-    all: displayCounts?.total,
-    accepting: displayCounts?.accepting,
-    paused:
-      displayCounts && displayCounts.accepting !== undefined
-        ? Math.max(0, displayCounts.total - displayCounts.accepting)
-        : undefined,
-  };
   const pagination =
     hasPrev || Boolean(nextCursor)
       ? {
@@ -460,13 +457,6 @@ export function SitesPage() {
         }
       : undefined;
 
-  const siteItems = useMemo(
-    () =>
-      rows.map((row) =>
-        describeSiteRow(row, siteStatus(row.client_id, row.accepting_orders), totalAmount, totalSites > 1),
-      ),
-    [rows, siteStatus, totalAmount, totalSites],
-  );
   const listColumns = useMemo(() => buildSiteColumns(range), [range]);
 
   const patchFilter = (updates: Record<string, string | undefined>) => {
@@ -497,7 +487,7 @@ export function SitesPage() {
               className="flex-wrap gap-y-0.5 @max-[20rem]/main:*:data-[slot=tabs-trigger]:grow @max-[20rem]/main:*:data-[slot=tabs-trigger]:gap-1 @max-[20rem]/main:*:data-[slot=tabs-trigger]:px-1.5 @max-[20rem]/main:*:data-[slot=tabs-trigger]:text-xs"
             >
               {STATUS_TABS.map((tab) => {
-                const tabCount = tabCounts[tab.value];
+                const tabCount = tabCounts?.[tab.value];
                 return (
                   <TabsTrigger key={tab.value} value={tab.value} className="shrink-0">
                     {tab.label}
@@ -649,7 +639,7 @@ export function SitesPage() {
         />
       )}
 
-      {query.isPending || query.isPlaceholderData ? (
+      {loading ? (
         <div className="grid grid-cols-1 gap-4 @2xl/main:grid-cols-2 @5xl/main:grid-cols-3">
           {Array.from({ length: 3 }).map((_, i) => (
             <Skeleton key={`ssk-${i}`} className="h-48 w-full rounded-lg" />
@@ -657,9 +647,9 @@ export function SitesPage() {
         </div>
       ) : query.error && rows.length === 0 ? null : rows.length > 0 && viewMode === "list" ? (
         <DataTable
-          rows={siteItems}
+          rows={rows}
           columns={listColumns}
-          getRowId={(item) => item.row.client_id}
+          getRowId={(item) => item.id}
           tableLabel="业务网站列表"
           fetching={isRefetching}
           onRowClick={(item) => void navigate(item.baseTo)}
@@ -732,9 +722,9 @@ export function SitesPage() {
                     : "@2xl/main:grid-cols-2 @5xl/main:grid-cols-3",
               )}
             >
-              {siteItems.map((item) => (
+              {rows.map((item) => (
                 <SiteGridCard
-                  key={item.row.client_id}
+                  key={item.id}
                   {...item}
                   single={isSingleCard}
                   onOpen={navigate}
