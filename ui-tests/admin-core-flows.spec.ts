@@ -567,24 +567,36 @@ test("the Client ID draft stays visible until the dialog closes and resets on re
   await edit.click();
   const field = page.getByLabel("新的公开 Client ID");
   const initial = await field.inputValue();
-  await field.fill("different-client-id");
-  const duringExit = await page.getByRole("dialog").getByRole("button", { name: "取消" }).evaluate(async cancel => {
-    if (!(cancel instanceof HTMLButtonElement)) throw new Error("missing cancel button");
-    const dialog = cancel.closest('[role="dialog"]')!;
-    const exit = new Promise<string | undefined>(resolve => {
-      const observer = new MutationObserver(() => {
-        observer.disconnect();
-        resolve(dialog.querySelector<HTMLTextAreaElement>("#rename-cid")?.value);
+  for (const value of ["different-client-id", "a"]) {
+    const invalid = value === "a";
+    await field.fill(value);
+    if (invalid) {
+      await field.press("Enter");
+      await expect(field).toHaveAttribute("aria-invalid", "true");
+    }
+    const duringExit = await page.getByRole("dialog").getByRole("button", { name: "取消" }).evaluate(cancel => {
+      if (!(cancel instanceof HTMLButtonElement)) throw new Error("missing cancel button");
+      const dialog = cancel.closest('[role="dialog"]')!;
+      return new Promise(resolve => {
+        const observer = new MutationObserver(() => {
+          observer.disconnect();
+          const input = dialog.querySelector<HTMLTextAreaElement>("#rename-cid");
+          resolve({
+            value: input?.value,
+            invalid: input?.getAttribute("aria-invalid") === "true",
+            error: dialog.textContent?.includes("须为 3–64 位"),
+          });
+        });
+        observer.observe(dialog, { attributeFilter: ["data-ending-style"] });
+        cancel.click();
       });
-      observer.observe(dialog, { attributeFilter: ["data-ending-style"] });
     });
-    cancel.click();
-    return exit;
-  });
-  expect(duringExit).toBe("different-client-id");
-  await expect(field).toHaveCount(0);
-  await edit.click();
-  await expect(field).toHaveValue(initial);
+    expect(duringExit).toEqual({ value, invalid, error: invalid });
+    await expect(field).toHaveCount(0);
+    await edit.click();
+    await expect(field).toHaveValue(initial);
+    await expect(field).not.toHaveAttribute("aria-invalid", "true");
+  }
 });
 
 test("a new site keeps edits made only to its order policy until they are reverted", async ({ page, manifest }) => {

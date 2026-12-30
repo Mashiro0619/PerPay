@@ -456,15 +456,15 @@ export function SiteIntegrationPanel({
     revision: number;
     initial: string;
     pending: boolean;
-    error: string | null;
   } | null>(null);
+  // Leave feedback visible through the exit animation. Clear it on the next opening.
+  const [renameError, setRenameError] = useState<string | null>(null);
   // Initialize on entry, including a reopen during the exit animation.
   const initialClientId = rename?.initial;
   const initRename = useCallback((field: HTMLTextAreaElement | null) => {
     if (field && initialClientId !== undefined) field.value = initialClientId;
   }, [initialClientId]);
   const renaming = rename?.pending ?? false;
-  const renameError = rename?.error;
 
   // Starting another task retires a pending reveal, even if its dialog closes
   // before the reply arrives. An independently requested download can finish.
@@ -568,10 +568,11 @@ export function SiteIntegrationPanel({
     if (!rename || rename.pending) return;
     const trimmed = String(new FormData(form).get("clientId") ?? "").trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/.test(trimmed)) {
-      setRename({ ...rename, error: "须为 3–64 位字母、数字、点、下划线或连字符，且以字母或数字开头。" });
+      setRenameError("须为 3–64 位字母、数字、点、下划线或连字符，且以字母或数字开头。");
       return;
     }
-    setRename({ ...rename, pending: true, error: null });
+    setRenameError(null);
+    setRename({ ...rename, pending: true });
     try {
       const previousRevision = rename.revision;
       const opId = getOpKey({ clientId: site.client_id, revision: previousRevision, trimmed });
@@ -585,7 +586,8 @@ export function SiteIntegrationPanel({
       toast.add({ title: "公开 API Client ID 已更新", type: "success" });
       setRename(null);
     } catch (err) {
-      setRename({ ...rename, pending: false, error: err instanceof Error ? err.message : "修改失败。" });
+      setRename(rename);
+      setRenameError(err instanceof Error ? err.message : "修改失败。");
     }
   };
 
@@ -738,7 +740,10 @@ export function SiteIntegrationPanel({
                   type="button"
                   variant="outline"
                   size="xs"
-                  onClick={() => setRename({ revision: site.revision, initial: publicClientId, pending: false, error: null })}
+                  onClick={() => {
+                    setRenameError(null);
+                    setRename({ revision: site.revision, initial: publicClientId, pending: false });
+                  }}
                 >
                   <PencilIcon data-icon="inline-start" aria-hidden="true" />
                   修改 Client ID
@@ -957,7 +962,7 @@ export function SiteIntegrationPanel({
                 onChange={(e) => {
                   const input = e.currentTarget;
                   if (input.value.includes("\n")) input.value = input.value.replace(/[\r\n]/g, "");
-                  if (rename?.error) setRename({ ...rename, error: null });
+                  if (renameError) setRenameError(null);
                 }}
               />
               <FieldDescription>
