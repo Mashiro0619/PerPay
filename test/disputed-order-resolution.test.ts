@@ -43,9 +43,12 @@ it("reviews a disputed payment, preserves reversal history and emits one new con
     assert.equal(openExceptions(f).length, 0);
 
     f.database.read(db => {
-      const events = db.prepare("SELECT event_type, aggregate_version FROM outbox_events ORDER BY aggregate_version").all();
+      const events = db.prepare("SELECT outbox_event_id, event_type, aggregate_version FROM outbox_events ORDER BY aggregate_version").all();
       assert.deepEqual(events.map(event => event.event_type), ["PAYMENT_CONFIRMED", "PAYMENT_DISPUTED", "PAYMENT_CONFIRMED"]);
       assert.equal(new Set(events.map(event => Number(event.aggregate_version))).size, 3);
+      const confirmations = events.filter(event => event.event_type === "PAYMENT_CONFIRMED");
+      assert.deepEqual(confirmations.map(event => f.webhooks.isPaymentConfirmationActive(String(event.outbox_event_id))),
+        [false, true]);
       assert.equal(Number(db.prepare("SELECT COUNT(*) AS n FROM webhook_deliveries").get()!.n), 3);
       assert.equal(Number(db.prepare("SELECT COUNT(*) AS n FROM ledger_transactions").get()!.n), 3);
       assert.equal(Number(db.prepare("SELECT SUM(CASE side WHEN 'CREDIT' THEN amount_cents ELSE -amount_cents END) AS net FROM ledger_postings WHERE account_code = 'ORDER_SETTLEMENT'").get()!.net), settled.entry.amountCents);

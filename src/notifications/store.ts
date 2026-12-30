@@ -21,6 +21,7 @@ import { appendAuditEvent } from "../database/identity-store.ts";
 import { enqueueDelivery, LIVE_NOTIFICATION_TARGET } from "./live-target.ts";
 import { webhookBodyV2 } from "../orders/native.ts";
 import { searchRows } from "../database/search.ts";
+import { REDELIVERY_BLOCKED_REASON_SQL } from "./failure-state.ts";
 import { deliveryCounts } from "./queue-counts.ts";
 import { prepareDispatchIndex } from "./dispatch-index.ts";
 import {
@@ -50,21 +51,6 @@ const UUID_V4_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const FINGERPRINT_PATTERN = /^[0-9a-f]{64}$/;
 const MAX_LEASE_MILLISECONDS = 120_000;
-const REDELIVERY_BLOCKED_REASON_SQL = `CASE
-  WHEN outbox.event_type = 'REFUND_UPDATED' THEN 'historical_refund'
-  WHEN outbox.event_type = 'PAYMENT_CONFIRMED'
-   AND NOT EXISTS (
-     SELECT 1 FROM payment_orders AS confirmed_order
-      JOIN payment_matches AS confirmed_match
-        ON confirmed_match.created_by_operation_id = outbox.financial_operation_id
-     WHERE confirmed_order.order_id = outbox.aggregate_id
-       AND confirmed_order.payment_status = 'CONFIRMED'
-       AND confirmed_match.status = 'SETTLED'
-   )
-  THEN 'payment_confirmation_revoked'
-  ELSE NULL
-END AS redelivery_blocked_reason`;
-
 const DELIVERY_COLUMNS = `delivery.*, outbox.event_type, outbox.aggregate_id, outbox.aggregate_version,
   outbox.payload_json, outbox.payload_fingerprint, outbox.created_at AS event_created_at,
   target.order_id, target.api_client_id, target.target_format, target.target_url,
