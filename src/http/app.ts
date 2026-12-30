@@ -1,4 +1,5 @@
-import { assertSiteOrder, assertSiteResource, assertSiteLedger, SITE_ADMIN_ROUTES } from "../sites/admin-scope.ts";
+import { assertSiteOrder } from "../sites/admin-scope.ts";
+import { createAdminRoutes, type JsonIssues, type JsonOptions } from "./admin-routes.ts";
 import { alipayAccountIdSchema, createAlipayAccountInputSchema, updateAlipayAccountInputSchema, type AlipayAccountView } from "../alipay-accounts/model.ts";
 import type { AlipayAccountService } from "../alipay-accounts/service.ts";
 import { siteOverview, warmSiteOverviewIndexes } from "./site-overview.ts";
@@ -220,24 +221,6 @@ export type AppEnvironment = {
 };
 
 type AdminContext = Context<AppEnvironment>;
-type AdminHandlers<Path extends string = string> = [
-  ...MiddlewareHandler<AppEnvironment>[],
-  (context: Context<AppEnvironment, Path>) => Response | Promise<Response>,
-];
-type JsonIssues = "firstField" | "collectionPolicy" | "cidrs" | "order";
-type JsonOptions<Input> = {
-  maximumBytes?: number;
-  issues?: JsonIssues;
-  bindSite?: "api_client_id" extends keyof Input ? true : never;
-};
-
-export type AdminWrite<Key = void> = <Input>(
-  method: "POST" | "PUT" | "DELETE",
-  path: string,
-  schema: z.ZodType<Input>,
-  handle: (context: AdminContext, input: Input, key: Key) => Response | Promise<Response>,
-  options?: JsonOptions<Input>,
-) => void;
 
 const passwordValueSchema = z.string().min(1).refine(...byteLimit(MAX_PASSWORD_BYTES));
 const newPasswordValueSchema = z.string().refine(
@@ -934,16 +917,11 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
   });
 
-  // Website routes run ownership checks between session and handler, before reads or writes.
-  const adminHandlers = new Map<string, AdminHandlers>();
-  function admin<Path extends string>(
-    method: "GET" | "POST" | "PUT" | "DELETE",
-    path: Path,
-    ...handlers: AdminHandlers<Path>
-  ) {
-    app.on(method, "/api/admin/v1" + path, adminSession, ...handlers);
-    if (sites) adminHandlers.set(method + " " + path, handlers);
-  }
+  const { admin, write, writes, mountSites } = createAdminRoutes(
+    app, dependencies, adminSession,
+    requireFinancialWrite(dependencies.identity, dependencies.config.publicOrigin, dependencies.config.secureCookies),
+    readJson,
+  );
 
   const reconciliationStore = () => requireService(dependencies.reconciliation, "reconciliation_unavailable", "对账服务不可用");
   const ledgerStore = () => requireService(dependencies.ledger, "ledger_unavailable", "账务服务不可用");
@@ -1031,7 +1009,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
   });
 
-  admin("GET", "/system/status", async (context) =>
+  admin("GET", { path: "/system/status", token: "read" }, async (context) =>
     context.json({ data: await adminSystemStatus(dependencies) }),
   );
 
@@ -1153,7 +1131,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }
   });
 
-  admin("GET", "/system/analytics", async (context) => {
+  admin("GET", { path: "/system/analytics", site: true }, async (context) => {
     const values = adminQuery(context);
     const rawRange = values.get("range");
     const clientId = values.get("api_client_id");
@@ -1164,7 +1142,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({ data: systemAnalytics(dependencies.database, rawRange === null ? 30 : Number(rawRange), dependencies.clock?.() ?? Date.now(), clientId) });
   });
 
-  admin("GET", "/work-items/summary", async (context) => {
+  admin("GET", { path: "/work-items/summary", site: true, token: "read", siteToken: "read" }, async (context) => {
     const values = adminQuery(context);
     if ([...values.keys()].some(key => key !== "api_client_id")) throw new ListQueryError("网站筛选无效");
     const clientIds = siteFilter(values);
@@ -1173,7 +1151,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({ data: { total: adminWorkItemSummary(dependencies.database, clientIds).total } });
   });
 
-  admin("GET", "/work-items", async (context) => {
+  admin("GET", { path: "/work-items", site: true }, async (context) => {
     const { input: query, encode } = readAdminWorkItemPageQuery(adminQuery(context));
     if (!query.query.q && query.visibility === "ACTIVE") await warmWorkItemsIndex(dependencies.database);
     const page = query.query.q
@@ -1253,7 +1231,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.body(null, 204);
   });
 
-  admin("POST", "/orders/export", async (context) => {
+  admin("POST", { path: "/orders/export", site: true }, async (context) => {
     requireSessionWrite(context);
     const input = await readJson(context, orderExportSchema, { bindSite: true });
     requireCurrentSession(context, dependencies.identity);
@@ -1275,7 +1253,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.body(csv, 200, { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="perpay-orders.csv"', "Cache-Control": "no-store" });
   });
 
-  admin("GET", "/orders", (context) => {
+  admin("GET", { path: "/orders", site: true, token: "read", siteToken: "read" }, (context) => {
     const { input: query, encode } = readAdminOrderPageQuery(adminQuery(context));
     const page = dependencies.orders.adminPage(query.filters, query.cursor, query.limit, query.query);
     const orderIds = page.orders.map(order => order.orderId);
@@ -1294,8 +1272,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
   });
 
-  admin(
-    "GET", "/orders/:orderId/notifications/deliveries",
+  admin("GET", { path: "/orders/:orderId/notifications/deliveries", site: "order" },
     (context) => {
       const orderId = requireOrderId(context.req.param("orderId"));
       dependencies.orders.adminGet(orderId);
@@ -1320,7 +1297,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   );
 
   // Resolve the existing capability only on explicit admin navigation, never in list/detail JSON.
-  admin("GET", "/orders/:orderId/checkout", (context) => {
+  admin("GET", { path: "/orders/:orderId/checkout", site: "order" }, (context) => {
     const orderId = requireOrderId(context.req.param("orderId"));
     const token = dependencies.orders.adminCheckoutToken(orderId);
     if (token === null) {
@@ -1330,30 +1307,11 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.redirect(`/checkout/${encodeURIComponent(token)}`, 302);
   });
 
-  admin("GET", "/orders/:orderId", (context) => {
+  admin("GET", { path: "/orders/:orderId", site: "order", token: "read", siteToken: "read" }, (context) => {
     const order = dependencies.orders.adminGet(requireOrderId(context.req.param("orderId")));
     const data = serializeAdminOrderDetail(order, dependencies.database, dependencies.reconciliation, Boolean(context.get("adminToken")));
     return context.json({ data });
   });
-
-  const financialWrite = requireFinancialWrite(
-    dependencies.identity,
-    dependencies.config.publicOrigin,
-    dependencies.config.secureCookies,
-  );
-
-  // Resolve path-scoped resources before consuming the body. Session and token
-  // checks for the write itself must still run in the handler, after the await.
-  function writes<Key>(prefix: string, resolve: (context: AdminContext) => Key): AdminWrite<Key> {
-    return (method, path, schema, handle, options) => {
-      admin(method, prefix + path, financialWrite, async context => {
-        const key = resolve(context);
-        const input = await readJson(context, schema, options);
-        return handle(context, input, key);
-      });
-    };
-  }
-  const write = writes<void>("", () => undefined);
 
   // This check includes revocations while the body was being uploaded.
   function adminAudit(context: Context<AppEnvironment>) {
@@ -1403,7 +1361,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   }
 
   registerEpayRoutes(app, dependencies, {
-    adminSession, write,
+    admin, write,
     async readBody(context, maximumBytes) {
       try {
         return await readBodyLimited(context, maximumBytes);
@@ -1426,7 +1384,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   if (dependencies.sites) {
-    admin("GET", "/sites/overview", async context => {
+    admin("GET", { path: "/sites/overview", token: "read" }, async context => {
       await warmSiteOverviewIndexes(dependencies.database);
       return context.json(siteOverview(dependencies.database, new URL(context.req.url).searchParams, dependencies.clock?.() ?? Date.now()));
     });
@@ -1436,7 +1394,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       if (!parsed.success) throw new HttpApiError(404, "site_not_found", "业务网站不存在。");
       return parsed.data;
     };
-    admin("GET", "/sites", context => {
+    admin("GET", { path: "/sites", token: "read" }, context => {
       const after = context.req.query("after") ?? null;
       const rawLimit = context.req.query("limit") ?? "100";
       if (!/^[1-9][0-9]{0,2}$/.test(rawLimit) || Number(rawLimit) > 100 || (after !== null && !siteClientIdSchema.safeParse(after).success)) throw new HttpApiError(422, "validation_failed", "网站分页参数无效。");
@@ -1445,18 +1403,18 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       const rows = sites.list(after, Number(rawLimit), search);
       return context.json({ data: rows.map(serializeSite), page: { next_cursor: rows.length === Number(rawLimit) ? rows.at(-1)!.clientId : null } });
     });
-    write("POST", "/sites", createSiteInputSchema, (context, body) => {
+    write("POST", { path: "/sites", token: "operate" }, createSiteInputSchema, (context, body) => {
       const result = sites.create(body, siteWrite(context), Date.now());
       context.header("location", "/api/admin/v1/sites/" + encodeURIComponent(result.clientId));
       return context.json({ data: serializeSite(result) }, 201);
     }, { maximumBytes: MAX_SITE_JSON_BODY_BYTES, issues: "firstField" });
-    admin("GET", "/sites/:clientId", context => {
+    admin("GET", { path: "/sites/:clientId", token: "read" }, context => {
       const site = sites.get(siteId(context));
       if (!site) throw new HttpApiError(404, "site_not_found", "业务网站不存在。");
       return context.json({ data: serializeSite(site) });
     });
     const changeSite = writes("/sites/:clientId", siteId);
-    changeSite("PUT", "", updateSiteInputSchema, (context, body, clientId) => {
+    changeSite("PUT", { path: "", token: "operate" }, updateSiteInputSchema, (context, body, clientId) => {
       return context.json({ data: serializeSite(sites.update(clientId, body, siteWrite(context))) });
     }, { maximumBytes: MAX_SITE_JSON_BODY_BYTES, issues: "firstField" });
     changeSite("POST", "/actions/change-client-id", changeSiteClientIdInputSchema, (context, body, clientId) => {
@@ -1466,11 +1424,11 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       sites.delete(clientId, body.revision, siteWrite(context));
       return context.body(null, 204);
     }, { maximumBytes: 1024 });
-    admin("GET", "/settings/site-defaults", context => context.json({ data: sites.defaults() }));
+    admin("GET", { path: "/settings/site-defaults", token: "read" }, context => context.json({ data: sites.defaults() }));
     write("PUT", "/settings/site-defaults", updateSiteDefaultsInputSchema, (context, body) => {
       return context.json({ data: sites.saveDefaults(body, siteWrite(context)) });
     }, { maximumBytes: MAX_SITE_JSON_BODY_BYTES, issues: "firstField" });
-    changeSite("POST", "/webhooks/actions/test", z.object({
+    changeSite("POST", { path: "/webhooks/actions/test", token: "operate" }, z.object({
       revision: z.number().int().nonnegative(), notify_url: z.string().min(1).max(4096),
     }).strict(), async (context, body, clientId) => {
       const audit = siteWrite(context);
@@ -1487,17 +1445,17 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
     for (const purpose of ["api_secret", "webhook_secret"] as const) {
       const actions = `/secrets/${purpose}/actions`;
-      changeSite("POST", actions + "/rotate", rotationSchema, (context, body, clientId) => {
+      changeSite("POST", { path: actions + "/rotate", token: "secrets" }, rotationSchema, (context, body, clientId) => {
         const { site, secret, keyId } = sites.rotateSecret(
           clientId, purpose, body.revision, siteWrite(context), dependencies.clock?.() ?? Date.now(), body.grace_seconds,
         );
         return context.json({ data: { site: serializeSite(site), secret, key_id: keyId } });
       }, { maximumBytes: 1024 });
-      changeSite("POST", actions + "/revoke-previous", secretRevisionSchema, (context, body, clientId) => {
+      changeSite("POST", { path: actions + "/revoke-previous", token: "secrets" }, secretRevisionSchema, (context, body, clientId) => {
         const site = sites.revokePrevious(clientId, purpose, body.revision, siteWrite(context), dependencies.clock?.() ?? Date.now());
         return context.json({ data: serializeSite(site) });
       }, { maximumBytes: 1024 });
-      changeSite("POST", actions + "/view", emptyObjectSchema, (context, _, clientId) => {
+      changeSite("POST", { path: actions + "/view", token: "secrets" }, emptyObjectSchema, (context, _, clientId) => {
         const secret = sites.revealSecret(clientId, purpose, siteWrite(context));
         const site = sites.get(clientId);
         return context.json({ data: { secret, key_id: purpose === "webhook_secret" ? site?.webhookKeyId : site?.apiKeyId } });
@@ -1626,11 +1584,11 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.body(null, 204);
   });
 
-  write("POST", "/work-items/actions/ignore-all", ignoreAllWorkItemsSchema, (context, body) => {
+  write("POST", { path: "/work-items/actions/ignore-all", site: true }, ignoreAllWorkItemsSchema, (context, body) => {
     return context.json({ data: ignoreAllAdminWorkItems(dependencies.database, body, adminAudit(context)) });
   }, { bindSite: true });
 
-  write("POST", "/work-items/actions/ignore-selected", ignoreSelectedWorkItemsSchema, (context, body) => {
+  write("POST", { path: "/work-items/actions/ignore-selected", site: true }, ignoreSelectedWorkItemsSchema, (context, body) => {
     return context.json({ data: ignoreSelectedAdminWorkItems(dependencies.database, body, adminAudit(context)) });
   }, { bindSite: true });
 
@@ -1640,18 +1598,18 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const id = requireResourceId(context.req.param("resourceId") ?? "", "work_item_not_found", "提醒记录不存在");
     return { type: type as AdminWorkItemKind, resource_id: id };
   });
-  changeWorkItem("POST", "/actions/restore", restoreWorkItemSchema, (context, body, item) => {
+  changeWorkItem("POST", { path: "/actions/restore", site: true }, restoreWorkItemSchema, (context, body, item) => {
     return context.json({ data: restoreAdminWorkItem(dependencies.database, { ...body, ...item }, adminAudit(context)) });
   });
 
   const changeOrder = writes("/orders/:orderId", context => requireOrderId(context.req.param("orderId") ?? ""));
-  changeOrder("PUT", "/refund-mark", reviewedRefundMarkRequestSchema, (context, { order_version, payment_match_id, ...body }, orderId) => {
+  changeOrder("PUT", { path: "/refund-mark", site: "order" }, reviewedRefundMarkRequestSchema, (context, { order_version, payment_match_id, ...body }, orderId) => {
     return context.json({ data: setAdminRefundMark(dependencies.database, orderId, body, adminAudit(context), {
       orderVersion: order_version, paymentMatchId: payment_match_id,
     }) });
   });
 
-  changeOrder("POST", "/actions/close", adminCloseOrderRequestSchema, (context, body, orderId) => {
+  changeOrder("POST", { path: "/actions/close", site: "order" }, adminCloseOrderRequestSchema, (context, body, orderId) => {
     const closed = dependencies.orders.adminClose({
       ...adminAudit(context),
       orderId,
@@ -1721,7 +1679,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       account: AlipayAccountView,
       healthById?: ReadonlyMap<string, AccountRuntimeHealth>,
     ) => serializeAlipayAccount(account, dependencies, healthById);
-    admin("GET", "/alipay-accounts", context => {
+    admin("GET", { path: "/alipay-accounts", token: "read" }, context => {
       const healthById = dependencies.accountHealthMap?.();
       return context.json({ data: alipayAccounts.list().map(account => accountView(account, healthById)) });
     });
@@ -1756,7 +1714,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   }
 
   const testPayment = writes("/test-payments", () => requirePaymentDatabaseReady(dependencies));
-  testPayment("POST", "", testPaymentRequestSchema, (context, body) => {
+  testPayment("POST", { path: "", site: true }, testPaymentRequestSchema, (context, body) => {
     requireCurrentSession(context, dependencies.identity);
     if (dependencies.sites && !body.api_client_id) throw new HttpApiError(422, "validation_failed", "请选择测试收款所属的业务网站");
     const testOrders = dependencies.sites ? dependencies.orders.forSite(body.api_client_id!) : dependencies.orders;
@@ -1843,21 +1801,21 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   const candidate = resource("/reconciliation/candidates", "candidateId", "candidate_not_found", "可能匹配的记录不存在",
     id => reconciliationStore().candidate(id));
-  admin("GET", candidate.path, context => context.json({ data: serializeCandidate(candidate.read(context)) }));
+  admin("GET", { path: candidate.path, site: "candidate" }, context => context.json({ data: serializeCandidate(candidate.read(context)) }));
 
   const reviewEntry = resource("/reconciliation/ledger-entries", "ledgerEntryId", "ledger_entry_not_found", "流水不存在", id => {
     const store = reconciliationStore();
     const entry = store.ledgerEntry(id);
     return entry && { entry, store, id };
   });
-  admin("GET", reviewEntry.path, context => {
+  admin("GET", { path: reviewEntry.path, site: "ledger" }, context => {
     const { entry } = reviewEntry.read(context);
     return context.json({ data: {
       ...serializeReconciliationLedger(entry),
       ...adminLedgerEntryAccount(dependencies.database, entry.ledger_entry_id),
     } });
   });
-  admin("GET", reviewEntry.path + "/candidates", context => {
+  admin("GET", { path: reviewEntry.path + "/candidates", site: "ledger" }, context => {
     const { id, store } = reviewEntry.read(context);
     return context.json({ data: store.listCandidates(id).map(serializeCandidate) });
   });
@@ -1883,7 +1841,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       page: { next_cursor: encode(page.nextPosition) },
     });
   });
-  admin("GET", "/reconciliation/settlements/manual/ledger-entries", async context => {
+  admin("GET", { path: "/reconciliation/settlements/manual/ledger-entries", site: true }, async context => {
     const {query, encode} = readManualCandidateQuery(new URL(context.req.url).searchParams, "ledger-entries", context.get("adminSiteId"));
     const page = await reviewPage(context, { kind: "manualLedgerPage", args: [query] });
     const { siteClientId, contextId } = query;
@@ -1905,7 +1863,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   const paymentMatch = resource("/reconciliation/matches", "paymentMatchId", "match_not_found", "收款关联不存在",
     id => reconciliationStore().paymentMatchDetail(id));
-  admin("GET", paymentMatch.path, context => {
+  admin("GET", { path: paymentMatch.path, site: "match" }, context => {
     const match = paymentMatch.read(context);
     return context.json({ data: serializePaymentMatchDetail(match) });
   });
@@ -1928,7 +1886,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   const exception = resource("/reconciliation/exceptions", "exceptionId", "financial_exception_not_found", "账务异常不存在",
     id => reconciliationStore().exception(id));
-  admin("GET", exception.path, context =>
+  admin("GET", { path: exception.path, site: "exception" }, context =>
     context.json({ data: serializeFinancialExceptions([exception.read(context)], dependencies.database)[0]! }));
 
   function financialDecision(context: AdminContext, decide: (store: ReconciliationStore, actorId: string) => FinancialDecisionResult) {
@@ -1939,7 +1897,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   }
 
   const changeMatch = writes(paymentMatch.path, paymentMatch.id);
-  changeMatch("POST", "/actions/reverse", financialDecisionRequestSchema, (context, body, paymentMatchId) =>
+  changeMatch("POST", { path: "/actions/reverse", site: "match" }, financialDecisionRequestSchema, (context, body, paymentMatchId) =>
     financialDecision(context, (store, actorId) => store.reverseSettlement({
       expectedClientId: context.get("adminSiteId"),
       financialOperationId: body.financial_operation_id,
@@ -1948,7 +1906,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       reason: body.reason,
     })));
 
-  write("POST", "/reconciliation/settlements/manual", manualSettlementRequestSchema, (context, body) =>
+  write("POST", { path: "/reconciliation/settlements/manual", site: true }, manualSettlementRequestSchema, (context, body) =>
     financialDecision(context, (store, actorId) => store.settleManually({
       expectedClientId: context.get("adminSiteId"),
       financialOperationId: body.financial_operation_id,
@@ -1964,7 +1922,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     })));
 
   const deliveryPath = "/webhooks/deliveries";
-  admin("GET", deliveryPath, async (context) => {
+  admin("GET", { path: deliveryPath, site: true, token: "read", siteToken: "read" }, async (context) => {
     const { input: query, encode } = readWebhookDeliveryPageQuery(adminQuery(context));
     const store = webhookStore();
     const input = {
@@ -2000,13 +1958,13 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   const delivery = resource(deliveryPath, "deliveryId", "webhook_delivery_not_found", "通知投递不存在",
     id => webhookStore().delivery(id));
 
-  admin("GET", delivery.path + "/attempts", context => {
+  admin("GET", { path: delivery.path + "/attempts", site: "delivery", token: "read" }, context => {
     const detail = delivery.read(context);
     const delegated = Boolean(context.get("adminToken"));
     return context.json({ data: detail.attempts.map(attempt => serializeWebhookAttempt(attempt, delegated)) });
   });
 
-  admin("GET", delivery.path, context => {
+  admin("GET", { path: delivery.path, site: "delivery", token: "read", siteToken: "read" }, context => {
     const detail = delivery.read(context);
     const orderId = detail.event.orderId;
     const siteName = adminOrderIdentities(dependencies.database, [orderId]).get(orderId)?.site_name ?? null;
@@ -2026,7 +1984,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   }
 
   const changeDelivery = writes(delivery.path, delivery.id);
-  changeDelivery("POST", "/actions/redeliver", webhookReplayRequestSchema, (context, body, id) => {
+  changeDelivery("POST", { path: "/actions/redeliver", site: "delivery" }, webhookReplayRequestSchema, (context, body, id) => {
     const audit = replayContext(context, body.reason);
     const result = webhookStore().replay({
       ...audit,
@@ -2040,7 +1998,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({ data }, result.replayed ? 200 : 201);
   });
 
-  changeDelivery("POST", "/actions/retry", webhookRetryRequestSchema, (context, _, id) => {
+  changeDelivery("POST", { path: "/actions/retry", site: "delivery", token: "operate", siteToken: "operate" }, webhookRetryRequestSchema, (context, _, id) => {
     const input = { ...adminAudit(context), deliveryId: id };
     if (!dependencies.retryWebhookDelivery) {
       throw new HttpApiError(503, "webhook_unavailable", "通知投递服务未运行");
@@ -2049,7 +2007,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({ data: { delivery: serializeWebhookDelivery(delivery) } }, 202);
   });
 
-  write("POST", deliveryPath + "/actions/batch-retry", webhookBatchRetryRequestSchema, (context, body) => {
+  write("POST", { path: deliveryPath + "/actions/batch-retry", site: true }, webhookBatchRetryRequestSchema, (context, body) => {
     const input = { ...adminAudit(context), deliveryIds: body.delivery_ids };
     if (!dependencies.retryWebhookDeliveriesBatch) {
       throw new HttpApiError(503, "webhook_unavailable", "通知投递服务未运行");
@@ -2058,7 +2016,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({ data: serializeWebhookBatchRetryResult(result) }, 202);
   });
 
-  write("POST", deliveryPath + "/actions/batch-redeliver", webhookBatchRedeliverRequestSchema, (context, body) => {
+  write("POST", { path: deliveryPath + "/actions/batch-redeliver", site: true }, webhookBatchRedeliverRequestSchema, (context, body) => {
     const audit = replayContext(context, body.reason);
     const result = webhookStore().replayBatch({
       ...audit,
@@ -2186,40 +2144,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     throw new HttpApiError(503, "system_not_configured", "收款系统尚未完成配置");
   });
 
-  if (sites) {
-    const scope: MiddlewareHandler<AppEnvironment> = async (context, next) => {
-      const clientId = context.req.param("clientId")!;
-      const site = siteClientIdSchema.safeParse(clientId).success && sites.get(clientId);
-      if (!site) throw new HttpApiError(404, "site_not_found", "业务网站不存在");
-      const values = new URL(context.req.url).searchParams;
-      if (values.has("api_client_id")) throw new HttpApiError(422, "validation_failed", "网站身份只能由路径指定");
-      if (dependencies.demoMode && !["GET", "HEAD"].includes(context.req.method) && !context.req.path.endsWith("/orders/export")) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
-      context.set("adminSiteId", clientId);
-      const auditScope = currentAuditContext();
-      if (auditScope) {
-        auditScope.siteId = clientId;
-        auditScope.siteName = site.configuration.name;
-      }
-      dependencies.database.read(db => {
-        for (const [param, kind] of [["orderId", "order"], ["deliveryId", "delivery"], ["paymentMatchId", "match"], ["candidateId", "candidate"], ["exceptionId", "exception"]] as const) {
-          const id = context.req.param(param); if (id) assertSiteResource(db, clientId, kind, id);
-        }
-        const order = values.get("order_id"); if (order) assertSiteOrder(db, clientId, order);
-        const ledger = context.req.param("ledgerEntryId");
-        if (ledger) {
-          assertSiteLedger(db, clientId, ledger);
-          if (!order && !db.prepare("SELECT 1 FROM (SELECT order_id FROM payment_matches WHERE ledger_entry_id = ? UNION SELECT order_id FROM match_candidates WHERE ledger_entry_id = ? UNION SELECT order_id FROM financial_exceptions WHERE ledger_entry_id = ?) e JOIN payment_orders o ON o.order_id = e.order_id WHERE o.api_client_id = ? LIMIT 1").get(ledger, ledger, ledger, clientId)) throw new HttpApiError(404, "ledger_entry_not_found", "请从本站订单选择共享流水");
-        }
-      });
-      await next();
-    };
-    for (const [method, suffix] of SITE_ADMIN_ROUTES) {
-      const controllers = adminHandlers.get(method + " " + suffix);
-      if (!controllers) throw new Error("missing website controller: " + suffix);
-      app.on(method, "/api/admin/v1/sites/:clientId" + suffix, adminSession, scope, ...controllers);
-    }
-  }
-
+  mountSites();
   registerHttpErrors(app);
   return app;
 }

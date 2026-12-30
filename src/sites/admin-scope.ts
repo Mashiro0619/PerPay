@@ -70,6 +70,17 @@ export function assertSiteLedger(db: DatabaseSync, clientId: string | undefined,
     if (conflict || other)
         throw new AdminOperationError(409, "site_scope_conflict", "该流水涉及账本冲突或其他网站，请到「对账（全部网站）」处理。");
 }
+export function siteHasLedgerEvidence(db: DatabaseSync, clientId: string, ledgerId: string) {
+  return Boolean(db.prepare(`
+    SELECT 1 FROM (
+      SELECT order_id FROM payment_matches WHERE ledger_entry_id = ?
+      UNION SELECT order_id FROM match_candidates WHERE ledger_entry_id = ?
+      UNION SELECT order_id FROM financial_exceptions WHERE ledger_entry_id = ?
+    ) evidence JOIN payment_orders o ON o.order_id = evidence.order_id
+    WHERE o.api_client_id = ? LIMIT 1
+  `).get(ledgerId, ledgerId, ledgerId, clientId));
+}
+
 // Register the same controllers at explicit website paths; never dispatch internal HTTP.
 export const SITE_ADMIN_ROUTES = [
     ["GET", "/system/analytics"], ["GET", "/work-items"], ["GET", "/work-items/summary"],

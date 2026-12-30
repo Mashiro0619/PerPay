@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { Context, Hono, MiddlewareHandler } from "hono";
+import type { Context, Hono } from "hono";
 import { z } from "zod";
 import { currentAuditContext } from "../audit/context.ts";
-import type { AdminWrite, AppDependencies, AppEnvironment } from "../http/app.ts";
+import type { AdminWrite, RegisterAdmin } from "../http/admin-routes.ts";
+import type { AppDependencies, AppEnvironment } from "../http/app.ts";
 import { createOrderRequestSchema, type OrderProjection } from "../orders/model.ts";
 import { OrderError } from "../orders/service.ts";
 import { prepareReturnUrl } from "../orders/return-url.ts";
@@ -21,7 +22,7 @@ import {
 } from "./protocol.ts";
 
 interface RouteOptions {
-  readonly adminSession: MiddlewareHandler<AppEnvironment>;
+  readonly admin: RegisterAdmin;
   readonly write: AdminWrite;
   readonly audit: (context: Context<AppEnvironment>) => SettingsAuditContext;
   readonly readBody: (context: Context<AppEnvironment>, maximumBytes: number) => Promise<Buffer>;
@@ -81,9 +82,9 @@ export function registerEpayRoutes(app: Hono<AppEnvironment>, dependencies: AppD
     if (!parsed.success) throw new SiteError("site_not_found", "业务网站不存在。");
     return parsed.data;
   };
-  app.get("/api/admin/v1/sites/:clientId/epay", options.adminSession, context =>
+  options.admin("GET", { path: "/sites/:clientId/epay", token: "read" }, context =>
     context.json({ data: serializeEpay(epay.get(siteId(context)), dependencies.config.publicOrigin) }));
-  options.write("PUT", "/sites/:clientId/epay", epayConfigurationInputSchema, (context, body) => {
+  options.write("PUT", { path: "/sites/:clientId/epay", token: "operate" }, epayConfigurationInputSchema, (context, body) => {
     return context.json({ data: serializeEpay(epay.update(siteId(context), body, options.audit(context), now()), dependencies.config.publicOrigin) });
   }, { maximumBytes: 1024 });
   const purposes = { epay_v1: "v1_key", epay_merchant: "v2_merchant", epay_platform: "v2_platform" } as const;
@@ -91,11 +92,11 @@ export function registerEpayRoutes(app: Hono<AppEnvironment>, dependencies: AppD
   const rotateSchema = z.object({ revision: z.number().int().nonnegative() }).strict();
   for (const [name, purpose] of Object.entries(purposes)) {
     const actions = `/sites/:clientId/secrets/${name}/actions`;
-    options.write("POST", actions + "/view", revealSchema, context => {
+    options.write("POST", { path: actions + "/view", token: "secrets" }, revealSchema, context => {
       const value = epay.reveal(siteId(context), purpose, options.audit(context), now());
       return context.json({ data: { secret: value.secret, public_key: value.publicKey } });
     }, { maximumBytes: 1024 });
-    options.write("POST", actions + "/rotate", rotateSchema, (context, body) => {
+    options.write("POST", { path: actions + "/rotate", token: "secrets" }, rotateSchema, (context, body) => {
       const value = epay.rotate(siteId(context), purpose, body.revision, options.audit(context), now());
       const secret = purpose === "v1_key" ? value.credentials.v1Key :
         purpose === "v2_merchant" ? value.credentials.merchantPrivateKey : value.credentials.platformPrivateKey;
@@ -105,7 +106,7 @@ export function registerEpayRoutes(app: Hono<AppEnvironment>, dependencies: AppD
         secret, public_key: publicKey } });
     }, { maximumBytes: 1024 });
   }
-  options.write("POST", "/sites/:clientId/integration/export", exportSchema, (context, body) => {
+  options.write("POST", { path: "/sites/:clientId/integration/export", token: "secrets" }, exportSchema, (context, body) => {
     const id = siteId(context);
     const site = dependencies.sites?.get(id);
     if (!site) throw new SiteError("site_not_found", "业务网站不存在。");
