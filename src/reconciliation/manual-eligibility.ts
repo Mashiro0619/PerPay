@@ -2,11 +2,13 @@ import type { DatabaseSync } from "node:sqlite";
 import { MAX_RECEIVED_AMOUNT_CENTS } from "../shared/order-amount.ts";
 import { accountGenerationKeysSql, identityEntryCheck, openLedgerConflictIdentitySql, settledPaymentIdentitySql } from "./payment-identity.ts";
 
+export const MANUAL_LEDGER_STATES_SQL = "('UNALLOCATED', 'CANDIDATE', 'CONFLICT')";
+
 /** One receipt rule for detail actions, both candidate directions and the final write. */
 export function manualLedgerEligibilitySql(db: DatabaseSync, entry: "entry" | "l"): string {
   return `(${entry}.direction = 'CREDIT'
     AND ${entry}.amount_cents <= ${MAX_RECEIVED_AMOUNT_CENTS}
-    AND ${entry}.state IN ('UNALLOCATED', 'CANDIDATE', 'CONFLICT')
+    AND ${entry}.state IN ${MANUAL_LEDGER_STATES_SQL}
     AND NOT ${settledPaymentIdentitySql(db, entry)}
     AND NOT ${openLedgerConflictIdentitySql(db, entry)})`;
 }

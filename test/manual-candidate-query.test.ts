@@ -113,6 +113,34 @@ describe("manual candidate window query", () => {
     });
   });
 
+  it("pages by the selected copy even when copies straddle the read boundary", () => {
+    withProjection((db) => {
+      db.exec(`
+        CREATE TABLE alipay_account_generations (provider_account_key TEXT, account_id TEXT);
+        CREATE TABLE provider_account_bindings (provider_account_key TEXT, provider_endpoint TEXT, external_account_id TEXT);
+        CREATE TABLE collection_profiles (profile_id TEXT, code_payload TEXT);
+        INSERT INTO alipay_account_generations VALUES ('provider', 'a'), ('other', 'a');
+        INSERT INTO provider_account_bindings VALUES ('provider', 'prod', 'first'), ('other', 'prod', 'second');
+      `);
+      order(db, 1);
+      slot(db, 1, 1100, 1800);
+      for (let n = 101; n <= 421; n++) ledger(db, n, 1300 + n, 1);
+      const copy = db.prepare(`UPDATE ledger_entries
+        SET provider_account_key = 'other', external_event_id = ? WHERE ledger_entry_id = ?`);
+      ledger(db, 900, 1799, 1);
+      copy.run(id(101), id(900));
+      ledger(db, 901, 1420, 1);
+      copy.run(id(421), id(901));
+
+      for (const view of ["all", "recommended"] as const) {
+        const query = { contextId: id(1), view, limit: 6, q: "", position: null };
+        const expected = Array.from({ length: 321 }, (_, i) => id(421 - i));
+        assert.deepEqual(pageIds(db, "ledger-entries", query, expected.length), expected);
+        assert.deepEqual(pageIds(db, "ledger-entries", { ...query, q: id(900) }), [id(900)]);
+      }
+    });
+  });
+
   it("uses one covering slot lookup per paired candidate query including cursor pages", () => {
     withProjection((db) => {
       for (const value of [1, 2, 3]) { order(db, value); slot(db, value, 1100, 1800); }
@@ -147,14 +175,19 @@ describe("manual candidate window query", () => {
   });
 });
 
-function pageIds(db: DatabaseSync, kind: ManualCandidateKind, query: ManualCandidateQuery): string[] {
+function pageIds(
+  db: DatabaseSync,
+  kind: ManualCandidateKind,
+  query: ManualCandidateQuery,
+  maximum = 10,
+): string[] {
   const ids: string[] = [];
   let position: ManualCandidateQuery["position"] = null;
   do {
     const page = readManualCandidates(db, kind, { ...query, position });
     assert.ok(page);
     ids.push(...page.selections.map((item) => item.id));
-    assert.ok(ids.length <= 10, "cursor did not advance");
+    assert.ok(ids.length <= maximum, "cursor did not advance");
     position = page.nextPosition;
   } while (position);
   return ids;

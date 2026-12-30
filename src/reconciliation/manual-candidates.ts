@@ -1,10 +1,10 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { listSearch } from "../database/list-query.ts";
-import { lastStatement } from "../database/statement.ts";
+import { lastStatement, statementFor } from "../database/statement.ts";
 import { siteClientIdSchema } from "../sites/model.ts";
 import { accountGenerationKeysSql, identityStatement, readPaymentHistories } from "./payment-identity.ts";
 import { otherSiteLedgerEvidenceSql } from "../sites/admin-scope.ts";
-import { manualLedgerEligibilitySql, manualOrderEligibilitySql } from "./manual-eligibility.ts";
+import { MANUAL_LEDGER_STATES_SQL, manualLedgerEligibilitySql, manualOrderEligibilitySql } from "./manual-eligibility.ts";
 import {
   ListQueryError,
   normalizeKeyword,
@@ -73,7 +73,7 @@ function keywordAmount(q: string): number | null {
 }
 
 // Resolve the fixed side first, so the page can use one account's time index.
-// Only dense same-price histories need a bounded probe in descending time order.
+// Probe dense same-price order histories in descending time order.
 const receiptContext = identityStatement(db => `
   SELECT (SELECT json_group_array(provider_account_key) FROM (${accountGenerationKeysSql(db, "entry")})) AS providers,
          ${manualLedgerEligibilitySql(db, "entry")} AS eligible,
@@ -92,6 +92,15 @@ const orderContext = identityStatement(db => `
    WHERE o.order_id = ?
 `);
 
+const denseLedger = statementFor(`
+  SELECT 1 FROM ledger_entries
+   WHERE state IN ${MANUAL_LEDGER_STATES_SQL} LIMIT 1 OFFSET ?
+`);
+
+// Use the same coarse amount and time range in the index probe and the full
+// query. Exact eligibility still depends on the occupied slot below.
+const nearOrder = `l.amount_cents = o.payable_amount_cents
+  AND l.occurred_at > o.eligible_from - 1000 AND l.occurred_at < o.expires_at`;
 const start = "max(o.eligible_from, s.occupied_from)";
 const end = "min(o.expires_at, coalesce(s.released_at, o.expires_at))";
 const receiptEnd = "(l.occurred_at + l.occurred_at_precision_ms)";
@@ -107,7 +116,7 @@ const comparison = `
        THEN max(0, ${start} - ${receiptEnd}, l.occurred_at - ${end})
        ELSE abs(l.occurred_at - o.created_at) END AS distance`;
 
-// A dense-price probe and its full fallback can both recur on the next page.
+// A bounded read and its full fallback can both recur on the next page.
 const probeQuery = lastStatement();
 const pageQuery = lastStatement();
 
@@ -132,8 +141,9 @@ export function readManualCandidates(
   ) {
     throw new ListQueryError("人工关联可能匹配的记录查询无效");
   }
-  const probeSize = Math.max(64, query.limit + 1);
-  let probeEnd: SQLInputValue = null;
+  // Site-scoped pages discard other sites' evidence before grouping.
+  const probeSize = Math.max(64, query.limit + 1) * (siteClientId === undefined ? 1 : 2);
+  let probe: SQLInputValue[] | undefined;
   let groupCopies = false;
   const predicates = [manualOrderEligibilitySql("o")];
   const parameters: SQLInputValue[] = [];
@@ -147,7 +157,7 @@ export function readManualCandidates(
       const receipt = receiptContext(connection).get({ $probe: recommended ? probeSize : 0 }, contextId);
       if (!receipt) return null;
       if (!receipt.eligible) return { selections: [], nextPosition: null };
-      probeEnd = receipt.receipt_end!;
+      if (receipt.receipt_end != null) probe = [receipt.receipt_end];
       predicates.push(`o.collection_profile_id IN (
         SELECT profile_id FROM collection_profile_provider_accounts
          WHERE provider_account_key IN (SELECT value FROM json_each(?)))`);
@@ -159,19 +169,16 @@ export function readManualCandidates(
       // collapse copies only after search so a specific entry stays findable.
       const providers = JSON.parse(String(order.providers)) as string[];
       groupCopies = providers.length > 1;
+      // Small histories cost less to group directly. A keyword can pick an
+      // older copy by ID, so never limit that search to a recent prefix.
+      if (groupCopies && !q && denseLedger(connection).get(4 * probeSize)) {
+        probe = [contextId, order.providers!];
+      }
       predicates.push(groupCopies ? "l.provider_account_key IN (SELECT value FROM json_each(?))" : "l.provider_account_key = ?");
       parameters.push(groupCopies ? order.providers! : providers[0]!);
       predicates.push(manualLedgerEligibilitySql(connection, "l"));
     }
-    if (recommended) {
-      // Seek by the coarser time range before checking the exact interval.
-      predicates.push(
-        "l.amount_cents = o.payable_amount_cents",
-        "l.occurred_at > o.eligible_from - 1000",
-        "l.occurred_at < o.expires_at",
-        overlaps,
-      );
-    }
+    if (recommended) predicates.push(nearOrder, overlaps);
     predicates.push("l.currency = o.currency");
     if (siteClientId !== undefined) {
       // Site-scoped discovery must apply the same evidence boundary as
@@ -208,34 +215,45 @@ export function readManualCandidates(
   const id = orders ? "o.order_id" : groupCopies ? "min(l.ledger_entry_id)" : "l.ledger_entry_id";
   const time = orders ? "o.created_at" : "l.occurred_at";
   const boundary = pageBoundary(query.position);
-  let grouping = groupCopies ? " GROUP BY l.external_event_id" : "";
-  if (boundary.length) {
-    const seek = `(${time}, ${id}) < (?, ?)`;
-    if (groupCopies) grouping += " HAVING " + seek;
-    else predicates.push(seek);
-  }
-  parameters.push(...boundary, query.limit + 1);
-  const select = (source: string, ...prefix: SQLInputValue[]) => {
-    const statement = prefix.length ? probeQuery : pageQuery;
-    return statement(connection, `
+  const seek = boundary.length ? `(${time}, ${id}) < (?, ?)` : "";
+  if (seek && !groupCopies) predicates.push(seek);
+  const where = predicates.join(" AND ");
+
+  function select(probeParameters?: SQLInputValue[]) {
+    const statement = probeParameters ? probeQuery : pageQuery;
+    const prefix = probeParameters ? [...probeParameters, ...boundary, probeSize] : [];
+    // Order creation is eligibility start. Later orders cannot overlap this receipt.
+    const source = probeParameters && orders ? `(SELECT * FROM payment_orders WHERE created_at < ?
+      ${boundary.length ? "AND (created_at, order_id) < (?, ?)" : ""}
+      ORDER BY created_at DESC, order_id DESC LIMIT ?)` : "payment_orders";
+    // Include every copy of each recent event before applying the canonical ID rule.
+    // Only count a group if its chosen representative is itself inside the prefix.
+    const recent = probeParameters && groupCopies;
+    const scope = recent ? `WITH recent AS MATERIALIZED (
+      SELECT l.ledger_entry_id, l.external_event_id
+        FROM payment_orders o JOIN ledger_entries l ON o.order_id = ?
+       WHERE l.provider_account_key IN (SELECT value FROM json_each(?))
+         AND l.state IN ${MANUAL_LEDGER_STATES_SQL} AND l.direction = 'CREDIT'
+         ${recommended ? "AND " + nearOrder : ""}
+         ${boundary.length ? "AND (l.occurred_at, l.ledger_entry_id) < (?, ?)" : ""}
+       ORDER BY l.occurred_at DESC, l.ledger_entry_id DESC LIMIT ?
+    )` : "";
+    const having = recent ? "min(l.ledger_entry_id) IN (SELECT ledger_entry_id FROM recent)" : seek;
+    const cursor = recent ? [] : boundary;
+    return statement(connection, `${scope}
       SELECT ${id} AS id, o.version AS order_version, o.payment_status, ${time} AS record_time,
              ${facts}
         FROM ${source} o ${joins}
-       WHERE ${predicates.join(" AND ")}${grouping}
+       WHERE ${where}
+         ${recent ? "AND l.external_event_id IN (SELECT external_event_id FROM recent)" : ""}
+       ${groupCopies ? "GROUP BY l.external_event_id" : ""}
+       ${groupCopies && having ? "HAVING " + having : ""}
        ORDER BY record_time DESC, id DESC LIMIT ?
-    `).all(...prefix, ...parameters) as unknown as CandidateRow[];
-  };
-  // created_at = eligible_from. No later order can overlap this receipt.
-  // Probe a bounded prefix in cursor order before sorting a large same-price history.
-  let rows: CandidateRow[] = [];
-  if (probeEnd !== null && recommended) {
-    const recent = `(SELECT * FROM payment_orders WHERE created_at < ?
-      ${query.position ? "AND (created_at, order_id) < (?, ?)" : ""}
-      ORDER BY created_at DESC, order_id DESC LIMIT ?)`;
-    rows = select(recent, probeEnd, ...boundary, probeSize);
+    `).all(...prefix, ...parameters, ...cursor, query.limit + 1) as unknown as CandidateRow[];
   }
   // Only a full page plus its lookahead proves that older rows cannot affect this page.
-  if (rows.length <= query.limit) rows = select("payment_orders");
+  let rows = select(probe);
+  if (probe && rows.length <= query.limit) rows = select();
   const selected = rows.slice(0, query.limit);
   const last = selected.at(-1);
   const historyIds = !paired ? [] : orders ? [contextId] : selected.map(row => row.id);
