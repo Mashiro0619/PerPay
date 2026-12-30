@@ -2,6 +2,7 @@ import type {
   AdminLedgerEntryState,
   AdminOrderEvent,
   AdminOrderNotificationSummary,
+  AdminOrderSummary,
   AlipayAccount,
   CheckoutStatus,
   FinancialException,
@@ -51,6 +52,13 @@ export function orderPrimaryStatus(payment: PaymentStatus, checkout: CheckoutSta
   return CHECKOUT_STATUS_META[checkout === "CLOSED" ? "CLOSED" : "EXPIRED"];
 }
 
+export function orderStatusProps({ payment, checkout }: AdminOrderSummary) {
+  return {
+    ...orderPrimaryStatus(payment.status, checkout.status),
+    pulse: payment.status === "UNPAID" && checkout.status === "OPEN",
+  };
+}
+
 export const PAYMENT_BASIS_LABEL: Record<string, string> = labelTable({
   NONE: "未确认",
   INFERRED: "自动匹配",
@@ -80,6 +88,12 @@ export const ORDER_NOTIFICATION_META: Record<
   UNMATERIALIZED: { label: "无投递记录", tone: "muted" },
   ...WEBHOOK_STATUS_META,
 });
+
+export function orderNotification(order: AdminOrderSummary): LabelSpec | null {
+  const status = order.notification_summary?.status;
+  if (!status || status === "NO_EVENT" || status === "NOT_CONFIGURED") return null;
+  return ORDER_NOTIFICATION_META[status] ?? { label: status, tone: "muted" };
+}
 
 export const WEBHOOK_OUTCOME_META: Record<WebhookAttemptOutcome, LabelSpec> = labelTable({
   STARTED: { label: "进行中", tone: "neutral" },

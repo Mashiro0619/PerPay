@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from "react";
 import { DownloadIcon } from "lucide-react";
 import { cn } from "cn";
-import type { AdminOrderSummary, CheckoutStatus, PaymentStatus } from "@/api/client";
+import type { AdminOrderSummary } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
 import { DataTable, type ColumnDef } from "@/components/data-table";
 import { DetailSheet } from "@/components/detail-sheet";
@@ -26,7 +26,7 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useWorkspace } from "@/context/workspace";
 import { MobileOrderSummary } from "@/features/orders/mobile-order-summary";
-import { OrderAmount, orderAmount } from "@/features/orders/order-amount";
+import { confirmedAmount, OrderAmount } from "@/features/orders/order-amount";
 import { OrderDetailView } from "@/features/orders/order-detail-view";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import {
@@ -36,46 +36,26 @@ import {
   preciseDateTime,
   shortId,
 } from "@/lib/format";
-import { ORDER_NOTIFICATION_META, orderPrimaryStatus } from "@/lib/labels";
+import { orderNotification, orderStatusProps } from "@/lib/labels";
 import { scopedPath } from "@/lib/scope";
 import { exportOrdersCsv, fetchOrders } from "@/lib/site-api";
 import { apiSiteBodyScope } from "@/lib/site-filter";
 
-type OrderTab = "all" | "unpaid" | "confirmed" | "disputed" | "expired" | "closed";
+const ORDER_TABS = [
+  { value: "all", label: "全部", filters: {} },
+  { value: "unpaid", label: "待付款", filters: { payment_status: "UNPAID", checkout_status: "OPEN" } },
+  { value: "confirmed", label: "已确认", filters: { payment_status: "CONFIRMED" } },
+  { value: "disputed", label: "有争议", filters: { payment_status: "DISPUTED" } },
+  { value: "expired", label: "已过期", filters: { payment_status: "UNPAID", checkout_status: "EXPIRED" } },
+  { value: "closed", label: "已关闭", filters: { payment_status: "UNPAID", checkout_status: "CLOSED" } },
+] as const;
 
-const ORDER_TABS: ReadonlyArray<{
-  value: OrderTab;
-  label: string;
-  payment?: PaymentStatus;
-  checkout?: CheckoutStatus;
-}> = [
-  { value: "all", label: "全部" },
-  { value: "unpaid", label: "待付款", payment: "UNPAID", checkout: "OPEN" },
-  { value: "confirmed", label: "已确认", payment: "CONFIRMED" },
-  { value: "disputed", label: "有争议", payment: "DISPUTED" },
-  { value: "expired", label: "已过期", payment: "UNPAID", checkout: "EXPIRED" },
-  { value: "closed", label: "已关闭", payment: "UNPAID", checkout: "CLOSED" },
-];
-
-function parseOrderTab(raw: string | null, statusAlias?: string | null): OrderTab {
-  if (
-    raw === "unpaid" ||
-    raw === "confirmed" ||
-    raw === "disputed" ||
-    raw === "expired" ||
-    raw === "closed"
-  ) {
-    return raw;
-  }
-  if (!raw && statusAlias) {
-    const normalized = statusAlias.trim().toUpperCase();
-    if (normalized === "OPEN" || normalized === "UNPAID") return "unpaid";
-    if (normalized === "CONFIRMED") return "confirmed";
-    if (normalized === "DISPUTED") return "disputed";
-    if (normalized === "EXPIRED") return "expired";
-    if (normalized === "CLOSED") return "closed";
-  }
-  return "all";
+function orderTab(raw: string | null, statusAlias?: string | null) {
+  const legacy = !raw && statusAlias?.trim().toUpperCase();
+  const status = legacy === "OPEN" ? "UNPAID" : legacy;
+  return ORDER_TABS.find((tab) =>
+    raw ? tab.value === raw : tab.value.toUpperCase() === status,
+  ) ?? ORDER_TABS[0];
 }
 
 const ORDER_SORT_KEYS = ["created_at", "payable_amount_cents", "received_amount_cents"] as const;
@@ -84,13 +64,11 @@ export function OrdersPage() {
   const { siteId, accounts, status: sysStatus, siteName } = useWorkspace();
   const route = useRecordRoute(ORDER_SORT_KEYS, { tab: "all", account: "ALL" });
   const { searchParams } = route;
-  const tab = parseOrderTab(searchParams.get("tab"), searchParams.get("status"));
+  const { value: tab, label: tabLabel, filters: orderFilters } = orderTab(
+    searchParams.get("tab"),
+    searchParams.get("status"),
+  );
   const accountFilter = searchParams.get("account") ?? "ALL";
-  const activeTabSpec = ORDER_TABS.find((t) => t.value === tab) ?? ORDER_TABS[0]!;
-  const orderFilters = {
-    ...(activeTabSpec.payment ? { payment_status: activeTabSpec.payment } : {}),
-    ...(activeTabSpec.checkout ? { checkout_status: activeTabSpec.checkout } : {}),
-  };
   const account = accountFilter !== "ALL" ? { alipay_account_id: accountFilter } : {};
   const list = useSiteRecords(route, siteId, {
     name: "orders",
@@ -118,17 +96,27 @@ export function OrdersPage() {
     setExportOpen(false);
   }, [siteId, setExportOpen]);
 
-  const pagePayableSubtotal = rows.reduce((sum, row) => sum + row.payable_amount_cents, 0);
-  const pageReceivedSubtotal = rows.reduce((sum, row) => sum + (orderAmount(row).received ?? 0), 0);
+  const subtotal = useMemo(() => {
+    if (!rows.length) return;
+    let payable = 0;
+    let received = 0;
+    for (const row of rows) {
+      payable += row.payable_amount_cents;
+      received += confirmedAmount(row) ?? 0;
+    }
+    return `本页应付 ${money(payable)} · 已确认实收 ${money(received)}`;
+  }, [rows]);
 
-  const columns = useMemo<ColumnDef<AdminOrderSummary>[]>(() => {
-    const cols: ColumnDef<AdminOrderSummary>[] = [
+  const { columns, renderMobileCard } = useMemo(() => {
+    const site = (row: AdminOrderSummary) =>
+      siteId ? undefined : row.site_name ?? siteName(row.api_client_id);
+    const columns: ColumnDef<AdminOrderSummary>[] = [
       {
         id: "order",
         header: "商品与商户单号",
         hideable: false,
         cell: (row) => {
-          const siteLabel = !siteId ? (row.site_name ?? siteName(row.api_client_id)) : null;
+          const siteLabel = site(row);
           return (
             <div className="flex w-0 min-w-full flex-col gap-0.5">
               <span
@@ -164,32 +152,28 @@ export function OrdersPage() {
         id: "status",
         header: "状态",
         className: "w-[120px]",
-        cell: (row) => {
-          const st = orderPrimaryStatus(row.payment.status, row.checkout.status);
-          const pulse = row.payment.status === "UNPAID" && row.checkout.status === "OPEN";
-          return (
-            <span className="inline-flex items-center gap-1.5">
-              <StatusPill spec={st} size="xs" pulse={pulse} />
-              {row.refund_mark.marked && (
-                <Badge variant="outline" className="h-5 px-1.5 text-xs">
-                  已退
-                </Badge>
-              )}
-            </span>
-          );
-        },
+        cell: (row) => (
+          <span className="inline-flex items-center gap-1.5">
+            <StatusPill {...orderStatusProps(row)} size="xs" />
+            {row.refund_mark.marked && (
+              <Badge variant="outline" className="h-5 px-1.5 text-xs">
+                已退
+              </Badge>
+            )}
+          </span>
+        ),
       },
       {
         id: "notify",
         header: "回调",
         className: "w-[96px] @max-[54rem]/main:w-[90px]",
         cell: (row) => {
-          const s = row.notification_summary?.status;
-          if (!s || s === "NO_EVENT" || s === "NOT_CONFIGURED") {
-            return <span className="text-xs text-muted-foreground">—</span>;
-          }
-          const meta = ORDER_NOTIFICATION_META[s] ?? { label: s, tone: "muted" as const };
-          return <StatusDot label={meta.label} tone={meta.tone} className="text-xs" />;
+          const meta = orderNotification(row);
+          return meta ? (
+            <StatusDot {...meta} className="text-xs" />
+          ) : (
+            <span className="text-xs text-muted-foreground">—</span>
+          );
         },
       },
       {
@@ -216,7 +200,10 @@ export function OrdersPage() {
         ),
       },
     ];
-    return cols;
+    const renderMobileCard = (row: AdminOrderSummary) => (
+      <MobileOrderSummary order={row} site={site(row)} showNotification />
+    );
+    return { columns, renderMobileCard };
   }, [siteId, siteName]);
 
   const accountOptions = useMemo(() => buildAccountOptions(accounts), [accounts]);
@@ -227,7 +214,7 @@ export function OrdersPage() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Tabs
           value={tab}
-          onValueChange={(next) => list.patch({ tab: parseOrderTab(String(next)), status: undefined })}
+          onValueChange={(next) => list.patch({ tab: orderTab(String(next)).value, status: undefined })}
           className="max-w-full min-w-0 max-sm:w-full"
         >
           <TabsList ref={tabScrollRef} className="admin-scroll-fade sm:overflow-x-auto max-sm:grid max-sm:w-full max-sm:grid-cols-[repeat(2,minmax(max-content,1fr))] max-sm:@min-[17rem]/main:grid-cols-3">
@@ -311,23 +298,13 @@ export function OrdersPage() {
           dirty
             ? "没有符合条件的订单"
             : tab !== "all"
-              ? `暂无${activeTabSpec.label}订单`
+              ? `暂无${tabLabel}订单`
               : "暂无订单"
         }
         emptyDescription=""
         onResetFilters={dirty ? resetFilters : undefined}
-        footerSummary={
-          !query.isPlaceholderData && rows.length > 0
-            ? `本页应付 ${money(pagePayableSubtotal)} · 已确认实收 ${money(pageReceivedSubtotal)}`
-            : undefined
-        }
-        renderMobileCard={(row) => (
-          <MobileOrderSummary
-            order={row}
-            site={siteId ? undefined : row.site_name ?? siteName(row.api_client_id)}
-            showNotification
-          />
-        )}
+        footerSummary={query.isPlaceholderData ? undefined : subtotal}
+        renderMobileCard={renderMobileCard}
       />
 
       <DetailSheet

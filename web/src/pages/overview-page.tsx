@@ -72,7 +72,7 @@ import {
   preciseDateTime,
   shortId,
 } from "@/lib/format";
-import { orderPrimaryStatus } from "@/lib/labels";
+import { orderStatusProps } from "@/lib/labels";
 import { scopedPath, siteBasePath } from "@/lib/scope";
 import { fetchAnalytics, fetchOrders } from "@/lib/site-api";
 import { beijingDate, createdDatePreset } from "../../../src/shared/created-dates";
@@ -850,9 +850,6 @@ function RecentOrders({
           </TableHeader>
           <TableBody>
             {rows.map((row) => {
-              const st = orderPrimaryStatus(row.payment.status, row.checkout.status);
-              const isLivePending =
-                row.payment.status === "UNPAID" && row.checkout.status === "OPEN";
               const isActive = activeId === row.order_id;
 
               return (
@@ -892,7 +889,7 @@ function RecentOrders({
                     </TableCell>
                   )}
                   <TableCell>
-                    <StatusPill spec={st} size="xs" pulse={isLivePending} />
+                    <StatusPill {...orderStatusProps(row)} size="xs" />
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
                     <OrderAmount order={row} />

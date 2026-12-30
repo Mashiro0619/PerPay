@@ -3,7 +3,7 @@ import { CompactId } from "@/components/copy-text";
 import { StatusDot } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { compactDateTime, preciseDateTime } from "@/lib/format";
-import { ORDER_NOTIFICATION_META, orderPrimaryStatus } from "@/lib/labels";
+import { orderNotification, orderStatusProps } from "@/lib/labels";
 import { orderAmountLines } from "./order-amount";
 
 export function MobileOrderSummary({
@@ -16,12 +16,7 @@ export function MobileOrderSummary({
   showNotification?: boolean;
 }) {
   const { label, amount, payable, adjustment } = orderAmountLines(order);
-  const status = orderPrimaryStatus(order.payment.status, order.checkout.status);
-  const notification = showNotification && order.notification_summary?.status;
-  const notify = notification && notification !== "NO_EVENT" && notification !== "NOT_CONFIGURED"
-    ? ORDER_NOTIFICATION_META[notification] ?? { label: notification, tone: "muted" as const }
-    : null;
-  const orderNo = order.merchant_order_no;
+  const notify = showNotification && orderNotification(order);
 
   return (
     <span className="@container/order-summary flex w-full min-w-0 flex-col gap-1 text-xs font-normal text-muted-foreground tabular-nums">
@@ -37,17 +32,13 @@ export function MobileOrderSummary({
         </span>
       </span>
       <span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-        <CompactId value={orderNo} className="min-w-0 grow basis-[5rem]" />
+        <CompactId value={order.merchant_order_no} className="min-w-0 grow basis-[5rem]" />
         {payable && <span className="ml-auto shrink-0 whitespace-nowrap">{payable}</span>}
       </span>
       {adjustment && <span className="text-right text-warning-foreground">{adjustment}</span>}
       <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <StatusDot
-            {...status}
-            pulse={order.payment.status === "UNPAID" && order.checkout.status === "OPEN"}
-            className="text-xs"
-          />
+          <StatusDot {...orderStatusProps(order)} className="text-xs" />
           {order.refund_mark.marked && <Badge variant="outline" className="h-5 px-1.5 text-xs">已退</Badge>}
           {notify && <StatusDot {...notify} className="text-xs text-muted-foreground" />}
         </span>

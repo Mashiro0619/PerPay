@@ -2,8 +2,12 @@ import type { AdminOrderSummary } from "@/api/client";
 import { money, signedMoneyDelta } from "@/lib/format";
 import { PAYMENT_BASIS_LABEL } from "@/lib/labels";
 
+export function confirmedAmount({ payment }: Pick<AdminOrderSummary, "payment">) {
+  return payment.status === "CONFIRMED" ? payment.received_amount_cents : null;
+}
+
 export function orderAmount(order: Pick<AdminOrderSummary, "payment" | "payable_amount_cents">) {
-  const received = order.payment.status === "CONFIRMED" ? order.payment.received_amount_cents : null;
+  const received = confirmedAmount(order);
   const difference = received == null ? 0 : received - order.payable_amount_cents;
   const label = order.payment.status === "DISPUTED" ? "原应付" : received == null ? "应付" : "实收";
   const amount = money(received ?? order.payable_amount_cents);
