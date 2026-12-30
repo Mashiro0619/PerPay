@@ -2155,40 +2155,21 @@ function countWebhookDomainViolations(connection: DatabaseSync): number {
            SELECT COUNT(*) FROM webhook_attempts AS attempt
             WHERE attempt.delivery_id = delivery.delivery_id
          )
+         OR (delivery.status = 'PENDING' AND delivery.attempt_count != 0)
          OR (
-           delivery.status = 'PENDING' AND delivery.attempt_count != 0
-         )
-         OR (
-           delivery.status = 'LEASED' AND NOT EXISTS (
+           delivery.status IN ('LEASED', 'RETRY_WAIT', 'ACKNOWLEDGED', 'DEAD_LETTER')
+           AND NOT EXISTS (
              SELECT 1 FROM webhook_attempts AS attempt
               WHERE attempt.delivery_id = delivery.delivery_id
                 AND attempt.attempt_number = delivery.attempt_count
-                AND attempt.lease_token = delivery.lease_token
-                AND attempt.outcome = 'STARTED'
-           )
-         )
-         OR (
-           delivery.status = 'RETRY_WAIT' AND NOT EXISTS (
-             SELECT 1 FROM webhook_attempts AS attempt
-              WHERE attempt.delivery_id = delivery.delivery_id
-                AND attempt.attempt_number = delivery.attempt_count
-                AND attempt.outcome IN ('RETRYABLE_FAILURE', 'OUTCOME_UNKNOWN')
-           )
-         )
-         OR (
-           delivery.status = 'ACKNOWLEDGED' AND NOT EXISTS (
-             SELECT 1 FROM webhook_attempts AS attempt
-              WHERE attempt.delivery_id = delivery.delivery_id
-                AND attempt.attempt_number = delivery.attempt_count
-                AND attempt.outcome = 'ACKNOWLEDGED'
-           )
-         )
-         OR (
-           delivery.status = 'DEAD_LETTER' AND NOT EXISTS (
-             SELECT 1 FROM webhook_attempts AS attempt
-              WHERE attempt.delivery_id = delivery.delivery_id
-                AND attempt.attempt_number = delivery.attempt_count
-                AND attempt.outcome IN ('RETRYABLE_FAILURE', 'PERMANENT_FAILURE', 'OUTCOME_UNKNOWN')
+                AND CASE delivery.status
+                  WHEN 'LEASED' THEN attempt.lease_token = delivery.lease_token
+                                     AND attempt.outcome = 'STARTED'
+                  WHEN 'RETRY_WAIT' THEN attempt.outcome IN ('RETRYABLE_FAILURE', 'OUTCOME_UNKNOWN')
+                  WHEN 'ACKNOWLEDGED' THEN attempt.outcome = 'ACKNOWLEDGED'
+                  WHEN 'DEAD_LETTER' THEN
+                    attempt.outcome IN ('RETRYABLE_FAILURE', 'PERMANENT_FAILURE', 'OUTCOME_UNKNOWN')
+                END
            )
          )`,
     "webhook delivery",
