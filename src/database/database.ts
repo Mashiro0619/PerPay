@@ -1201,12 +1201,12 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
     "provider_raw_pages", "provider_raw_events", "ledger_entries", "ledger_conflicts",
     "ingest_errors", "ledger_cursors",
   ])) return 0;
+  // A single run can break several invariants. Count progress, pending work
+  // and cursor errors independently, even if a damaged cursor has duplicates.
   return readViolationCount(
     connection,
-    `WITH ${PAGE_VARIANTS}
-     SELECT COUNT(*) AS violations
-       FROM (
-         SELECT page.raw_page_id AS subject
+    `WITH ${PAGE_VARIANTS}, invalid_rows AS (
+         SELECT 1
            FROM provider_raw_pages AS page
            LEFT JOIN ingest_runs AS run ON run.ingest_run_id = page.ingest_run_id
           WHERE run.ingest_run_id IS NULL
@@ -1225,7 +1225,7 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
 
          UNION ALL
 
-         SELECT observation.ingest_segment_id || ':' || observation.raw_page_id AS subject
+         SELECT 1
            FROM ingest_run_page_observations AS observation
             LEFT JOIN ingest_runs AS run ON run.ingest_run_id = observation.ingest_run_id
             LEFT JOIN ingest_segments AS segment
@@ -1285,7 +1285,7 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
 
          UNION ALL
 
-         SELECT 'ingest_page_observation_sequence' AS subject
+         SELECT 1
           WHERE EXISTS (
                   SELECT 1 FROM ingest_run_page_observations
                    WHERE observation_sequence < 1
@@ -1295,7 +1295,7 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
 
          UNION ALL
 
-         SELECT 'ingest_page_observation_transition:' || ordered.observation_sequence AS subject
+         SELECT 1
            FROM (
              SELECT observation.observation_sequence,
                     observation.disposition,
@@ -1325,23 +1325,16 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
 
          UNION ALL
 
-         SELECT 'ingest_page_observation_attempt:' || grouped.ingest_segment_id || ':' || grouped.raw_page_id
-           FROM (
-             SELECT ingest_segment_id, raw_page_id,
-                    COUNT(*) AS attempt_count,
-                    MIN(observation_attempt) AS minimum_attempt,
-                    MAX(observation_attempt) AS maximum_attempt,
-                    COUNT(DISTINCT observation_attempt) AS distinct_attempts
-               FROM ingest_run_page_observations
-              GROUP BY ingest_segment_id, raw_page_id
-           ) AS grouped
-          WHERE grouped.minimum_attempt != 1 OR
-                grouped.maximum_attempt != grouped.attempt_count OR
-                grouped.distinct_attempts != grouped.attempt_count
+         SELECT 1
+           FROM ingest_run_page_observations
+          GROUP BY ingest_segment_id, raw_page_id
+         HAVING MIN(observation_attempt) != 1
+             OR MAX(observation_attempt) != COUNT(*)
+             OR COUNT(DISTINCT observation_attempt) != COUNT(*)
 
          UNION ALL
 
-         SELECT segment.ingest_segment_id AS subject
+         SELECT 1
            FROM ingest_segments AS segment
            LEFT JOIN ingest_runs AS run ON run.ingest_run_id = segment.ingest_run_id
            LEFT JOIN ingest_segments AS parent
@@ -1380,20 +1373,13 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
                    )
                  ))
              OR (segment.state = 'SPLIT' AND (
-                   (SELECT COUNT(*) FROM ingest_segments AS child
-                     WHERE child.parent_segment_id = segment.ingest_segment_id) != 2 OR
-                   NOT EXISTS (
-                     SELECT 1 FROM ingest_segments AS left_child
-                      WHERE left_child.parent_segment_id = segment.ingest_segment_id
-                        AND left_child.window_start = segment.window_start
-                        AND left_child.window_end = segment.split_at
-                   ) OR
-                   NOT EXISTS (
-                     SELECT 1 FROM ingest_segments AS right_child
-                      WHERE right_child.parent_segment_id = segment.ingest_segment_id
-                        AND right_child.window_start = segment.split_at
-                        AND right_child.window_end = segment.window_end
-                   )
+                   SELECT COUNT(*) != 2
+                       OR COUNT(*) FILTER (WHERE child.window_start = segment.window_start
+                                            AND child.window_end = segment.split_at) = 0
+                       OR COUNT(*) FILTER (WHERE child.window_start = segment.split_at
+                                            AND child.window_end = segment.window_end) = 0
+                     FROM ingest_segments AS child
+                    WHERE child.parent_segment_id = segment.ingest_segment_id
                 ))
              OR (segment.state = 'PENDING' AND run.status = 'RUNNING' AND EXISTS (
                    SELECT 1
@@ -1404,7 +1390,7 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
 
          UNION ALL
 
-         SELECT raw.raw_event_id AS subject
+         SELECT 1
            FROM provider_raw_events AS raw
            LEFT JOIN provider_raw_pages AS page ON page.raw_page_id = raw.raw_page_id
           WHERE page.raw_page_id IS NULL
@@ -1419,7 +1405,7 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
 
          UNION ALL
 
-         SELECT entry.ledger_entry_id AS subject
+         SELECT 1
            FROM ledger_entries AS entry
            LEFT JOIN provider_raw_events AS raw ON raw.raw_event_id = entry.raw_event_id
           WHERE raw.raw_event_id IS NULL
@@ -1428,7 +1414,7 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
 
          UNION ALL
 
-         SELECT conflict.conflict_id AS subject
+         SELECT 1
            FROM ledger_conflicts AS conflict
            LEFT JOIN provider_raw_pages AS page ON page.raw_page_id = conflict.raw_page_id
            LEFT JOIN provider_raw_events AS raw ON raw.raw_event_id = conflict.raw_event_id
@@ -1451,7 +1437,7 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
 
          UNION ALL
 
-         SELECT error.ingest_error_id AS subject
+         SELECT 1
            FROM ingest_errors AS error
            LEFT JOIN ingest_runs AS run ON run.ingest_run_id = error.ingest_run_id
           WHERE run.ingest_run_id IS NULL
@@ -1459,105 +1445,15 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
 
          UNION ALL
 
-         SELECT run.ingest_run_id AS subject
-           FROM ingest_runs AS run
-            LEFT JOIN ledger_cursors AS cursor
-              ON cursor.provider_account_key = run.provider_account_key
-             AND cursor.scan_lane = CASE run.scan_kind
-                   WHEN 'NORMAL' THEN 'NORMAL' ELSE 'COMPENSATION' END
-          WHERE run.status = 'RUNNING'
-            AND (
-              cursor.provider_account_key IS NULL OR
-              cursor.window_start != run.window_start OR
-              cursor.window_end != run.window_end OR
-              cursor.page_size != run.page_size OR
-              cursor.complete != 0 OR
-              cursor.next_page_no != 1 OR
-              NOT EXISTS (
-                SELECT 1 FROM ingest_segments AS pending
-                 WHERE pending.ingest_run_id = run.ingest_run_id
-                   AND pending.state = 'PENDING'
-              )
-            )
+         SELECT 1
+           FROM ledger_cursors
+          WHERE scan_kind NOT IN ('NORMAL', 'COMPENSATION_10M', 'COMPENSATION_1H', 'COMPENSATION_1D')
+             OR scan_lane NOT IN ('NORMAL', 'COMPENSATION')
+             OR (scan_lane = 'NORMAL') != (scan_kind = 'NORMAL')
 
          UNION ALL
 
-         SELECT run.ingest_run_id AS subject
-           FROM ingest_runs AS run
-          WHERE run.status = 'COMPLETED'
-            AND EXISTS (
-              SELECT 1 FROM ingest_segments AS pending
-               WHERE pending.ingest_run_id = run.ingest_run_id
-                 AND pending.state = 'PENDING'
-            )
-
-         UNION ALL
-
-         SELECT run.ingest_run_id AS subject
-           FROM ingest_runs AS run
-           LEFT JOIN (
-             SELECT
-                observation.ingest_run_id,
-                COUNT(*) AS page_count,
-                COALESCE(SUM((
-                  SELECT COUNT(*)
-                    FROM provider_raw_events AS raw
-                   WHERE raw.raw_page_id = observation.raw_page_id
-                     AND observation.observation_kind = 'ACCEPTED_LEAF'
-                )), 0) AS detail_count
-               FROM ingest_run_page_observations AS observation
-              WHERE observation.disposition = 'PROCESSED'
-              GROUP BY observation.ingest_run_id
-           ) AS progress ON progress.ingest_run_id = run.ingest_run_id
-          WHERE run.pages_received != COALESCE(progress.page_count, 0)
-             OR run.details_received != COALESCE(progress.detail_count, 0)
-
-         UNION ALL
-
-         SELECT 'ingest_run_scan_kind:' || run.ingest_run_id AS subject
-           FROM ingest_runs AS run
-          WHERE run.scan_kind NOT IN ('NORMAL', 'COMPENSATION_10M', 'COMPENSATION_1H', 'COMPENSATION_1D')
-
-         UNION ALL
-
-         SELECT 'ledger_cursor_scan_kind:' || cursor.provider_account_key AS subject
-           FROM ledger_cursors AS cursor
-          WHERE cursor.scan_kind NOT IN ('NORMAL', 'COMPENSATION_10M', 'COMPENSATION_1H', 'COMPENSATION_1D') OR
-                cursor.scan_lane NOT IN ('NORMAL', 'COMPENSATION') OR
-                (cursor.scan_lane = 'NORMAL') != (cursor.scan_kind = 'NORMAL')
-
-         UNION ALL
-
-         SELECT 'running_scan_kind_mismatch:' || run.ingest_run_id AS subject
-           FROM ingest_runs AS run
-           JOIN ledger_cursors AS cursor
-             ON cursor.provider_account_key = run.provider_account_key
-            AND cursor.scan_lane = CASE run.scan_kind
-                  WHEN 'NORMAL' THEN 'NORMAL' ELSE 'COMPENSATION' END
-          WHERE run.status = 'RUNNING' AND cursor.scan_kind != run.scan_kind
-
-         UNION ALL
-
-         SELECT 'ledger_compensation_state_orphan:' || state.provider_account_key AS subject
-           FROM ledger_compensation_state AS state
-          WHERE NOT EXISTS (
-            SELECT 1 FROM provider_account_bindings AS binding
-             WHERE binding.provider_account_key = state.provider_account_key
-          )
-
-         UNION ALL
-
-         SELECT 'ledger_compensation_state_invalid:' || state.provider_account_key AS subject
-           FROM ledger_compensation_state AS state
-          WHERE state.next_10m_at < 0 OR state.next_1h_at < 0 OR
-                state.next_1d_at < 0 OR state.updated_at < 0 OR
-                state.next_10m_at - state.updated_at > 60000 OR
-                state.next_1h_at - state.updated_at > 3600000 OR
-                state.next_1d_at - state.updated_at > 86400000
-
-         UNION ALL
-
-         SELECT 'ledger_ingest_schedule_state_invalid:' || state.provider_account_key AS subject
+         SELECT 1
            FROM ledger_ingest_schedule_state AS state
           WHERE state.consecutive_failures < 1 OR
                 state.cooldown_until < state.updated_at OR
@@ -1565,7 +1461,62 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
                 state.retryable NOT IN (0, 1) OR
                 length(state.last_error_code) NOT BETWEEN 1 AND 128 OR
                 instr(state.last_error_code, char(0)) != 0
-       )`,
+       )
+       SELECT (SELECT COUNT(*) FROM invalid_rows) + (
+         SELECT COUNT(*) FILTER (
+                  WHERE (run.pages_received, run.details_received) != (
+                    SELECT COUNT(*), COALESCE(SUM((
+                      SELECT COUNT(*) FROM provider_raw_events AS raw
+                       WHERE raw.raw_page_id = observation.raw_page_id
+                    )) FILTER (WHERE observation.observation_kind = 'ACCEPTED_LEAF'), 0)
+                      FROM ingest_run_page_observations AS observation
+                     WHERE observation.ingest_run_id = run.ingest_run_id
+                       AND observation.disposition = 'PROCESSED'
+                  )
+                ) +
+                COUNT(*) FILTER (
+                  WHERE run.scan_kind NOT IN ('NORMAL', 'COMPENSATION_10M', 'COMPENSATION_1H', 'COMPENSATION_1D')
+                ) +
+                COUNT(*) FILTER (
+                  WHERE run.status = 'COMPLETED' AND EXISTS (
+                    SELECT 1 FROM ingest_segments AS pending
+                     WHERE pending.ingest_run_id = run.ingest_run_id AND pending.state = 'PENDING'
+                  )
+                )
+           FROM ingest_runs AS run
+       ) + (
+         SELECT COUNT(*) FILTER (WHERE cursor.scan_kind != run.scan_kind) +
+                COUNT(*) FILTER (
+                  WHERE cursor.provider_account_key IS NULL
+                     OR cursor.window_start != run.window_start
+                     OR cursor.window_end != run.window_end
+                     OR cursor.page_size != run.page_size
+                     OR cursor.complete != 0
+                     OR cursor.next_page_no != 1
+                     OR NOT EXISTS (
+                       SELECT 1 FROM ingest_segments AS pending
+                        WHERE pending.ingest_run_id = run.ingest_run_id AND pending.state = 'PENDING'
+                     )
+                )
+           FROM ingest_runs AS run
+           LEFT JOIN ledger_cursors AS cursor
+             ON cursor.provider_account_key = run.provider_account_key
+            AND cursor.scan_lane = CASE run.scan_kind WHEN 'NORMAL' THEN 'NORMAL' ELSE 'COMPENSATION' END
+          WHERE run.status = 'RUNNING'
+       ) + (
+         SELECT COUNT(*) FILTER (WHERE NOT EXISTS (
+                  SELECT 1 FROM provider_account_bindings AS binding
+                   WHERE binding.provider_account_key = state.provider_account_key
+                )) +
+                COUNT(*) FILTER (
+                  WHERE state.next_10m_at < 0 OR state.next_1h_at < 0 OR
+                        state.next_1d_at < 0 OR state.updated_at < 0 OR
+                        state.next_10m_at - state.updated_at > 60000 OR
+                        state.next_1h_at - state.updated_at > 3600000 OR
+                        state.next_1d_at - state.updated_at > 86400000
+                )
+           FROM ledger_compensation_state AS state
+       ) AS violations`,
     "ledger",
   );
 }
