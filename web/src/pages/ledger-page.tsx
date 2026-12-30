@@ -11,7 +11,9 @@ import { cn } from "cn";
 import {
   api,
   result,
+  type AdminLedgerPageEnvelope,
   type AdminLedgerSummary,
+  type PaymentMatchPageEnvelope,
   type PaymentMatchDetail,
 } from "@/api/client";
 import { CompactId, CopyText } from "@/components/copy-text";
@@ -55,7 +57,7 @@ import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
 import { LedgerDetailView } from "@/features/ledger/ledger-detail-view";
 import { MatchDetailView } from "@/features/reconciliation/reconciliation-views";
-import { useCursorPagination } from "@/hooks/use-cursor-pagination";
+import { usePagedList } from "@/hooks/use-cursor-pagination";
 import { usePendingAction } from "@/hooks/use-pending-action";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { compactDateTime, ledgerAmount, money, preciseDateTime, shortId } from "@/lib/format";
@@ -271,24 +273,10 @@ const SHORT_SCAN_UNAVAILABLE: Readonly<
   unavailable: { label: "后台暂不可查账", tone: "warning" },
 };
 
-/**
- * Pure ledger & payment-match query console (`支付宝流水` + `收款关联`).
- * Exceptions & conflicts live exclusively in `/work-items` to keep inbox vs ledger boundaries clear.
- */
-export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubTab }) {
-  const route = useRecordRoute(LEDGER_SORT_KEYS, LEDGER_PARAM_DEFAULTS, "order");
-  const { searchParams, cancelPendingSearch, updateParams, q, from, to } = route;
-  const { demoReadOnly } = useAuth();
-  const { accounts, status, siteName } = useWorkspace();
+type LedgerRoute = ReturnType<typeof useRecordRoute<typeof LEDGER_SORT_KEYS[number]>>;
 
-  const rawTabParam = searchParams.get("tab");
-  const redirect = rawTabParam === "exceptions"
-    ? "/work-items?type=FINANCIAL_EXCEPTION"
-    : rawTabParam === "conflicts"
-      ? "/work-items?type=LEDGER_CONFLICT"
-      : null;
-  const tab = parseParam(rawTabParam, LEDGER_TABS, defaultTab);
-
+function ledgerEntries(route: LedgerRoute) {
+  const { searchParams, from, to } = route;
   const direction = parseParam(searchParams.get("direction"), DIRECTION_VALUES, "ALL");
   const state = parseParam(searchParams.get("state"), LEDGER_STATES, "ALL");
   const assoc = parseParam(searchParams.get("assoc"), ASSOC_VALUES, "ALL");
@@ -296,9 +284,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const hasReversals = searchParams.get("rev") === "YES";
   const minAmountCents = parseCentsParam(searchParams.get("min"));
   const maxAmountCents = parseCentsParam(searchParams.get("max"));
-  const matchStatus = parseParam(searchParams.get("mstatus"), MATCH_STATUS_VALUES, "ALL");
-
-  const entryFilters = {
+  const filters = {
     ...route.keyword,
     ...(direction !== "ALL" ? { direction } : {}),
     ...(state !== "ALL" ? { state } : {}),
@@ -311,25 +297,69 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     ...route.sort,
     limit: 30,
   };
-  const matchFilters = {
+  return {
+    tab: "entries" as const,
+    key: "ledger-entries",
+    filters,
+    state, direction, assoc, accountFilter, hasReversals, minAmountCents, maxAmountCents,
+    load: (signal: AbortSignal, cursor: { cursor?: string }) =>
+      result(api.listAdministratorLedgerEntries({ query: { ...filters, ...cursor }, signal })),
+  };
+}
+
+function paymentMatches(route: LedgerRoute) {
+  const { searchParams } = route;
+  const matchStatus = parseParam(searchParams.get("mstatus"), MATCH_STATUS_VALUES, "ALL");
+
+  const filters = {
     ...(matchStatus !== "ALL" ? { status: matchStatus } : {}),
     ...route.keyword,
     sort_by: "created_at",
     sort_order: "desc",
     limit: 50,
   } as const;
-  const paging = useCursorPagination(JSON.stringify([tab, entryFilters, matchFilters]));
-  const tabScrollRef = useScrollFade<HTMLDivElement>(tab);
+  return {
+    tab: "matches" as const,
+    key: "recon-matches",
+    filters, matchStatus,
+    load: (signal: AbortSignal, cursor: { cursor?: string }) =>
+      result(api.listPaymentMatches({ query: { ...filters, ...cursor }, signal })),
+  };
+}
 
-  const [scanning, runScan] = usePendingAction();
+/**
+ * Pure ledger & payment-match query console (`支付宝流水` + `收款关联`).
+ * Exceptions & conflicts live exclusively in `/work-items` to keep inbox vs ledger boundaries clear.
+ */
+export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubTab }) {
+  const route = useRecordRoute(LEDGER_SORT_KEYS, LEDGER_PARAM_DEFAULTS, "order");
+  const rawTab = route.searchParams.get("tab");
+  if (rawTab === "exceptions") return <Navigate to="/work-items?type=FINANCIAL_EXCEPTION" replace />;
+  if (rawTab === "conflicts") return <Navigate to="/work-items?type=LEDGER_CONFLICT" replace />;
+  const tab = parseParam(rawTab, LEDGER_TABS, defaultTab);
+  const view = tab === "entries" ? ledgerEntries(route) : paymentMatches(route);
+  return <LedgerConsole route={route} defaultTab={defaultTab} view={view} />;
+}
+
+function LedgerConsole({ route, view, defaultTab }: {
+  route: LedgerRoute;
+  view: ReturnType<typeof ledgerEntries | typeof paymentMatches>;
+  defaultTab: LedgerHubTab;
+}) {
+  const { cancelPendingSearch, updateParams, q, from, to } = route;
+  const { accounts, siteName } = useWorkspace();
+  const { tab } = view;
+  const paging = usePagedList([view.key], view.filters);
+  const query = useQuery<AdminLedgerPageEnvelope | PaymentMatchPageEnvelope>({
+    queryKey: paging.queryKey,
+    queryFn: ({ signal }) => view.load(signal, paging.cursor ? { cursor: paging.cursor } : {}),
+  });
 
   const controls = route.controls(paging);
   const patchParams = controls.patch;
   const resetFilters = () => tab === "entries"
     ? controls.reset(...ENTRY_FILTER_KEYS)
     : controls.reset("mstatus");
-
-  const cursor = paging.cursor ? { cursor: paging.cursor } : {};
 
   const switchTab = (next: LedgerHubTab) => {
     if (next === tab) return;
@@ -342,34 +372,181 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     }, false);
   };
 
-  const entriesQuery = useQuery({
-    queryKey: ["ledger-entries", entryFilters, paging.cursor ?? null],
-    enabled: !redirect && tab === "entries",
-    queryFn: ({ signal }) =>
-      result(
-        api.listAdministratorLedgerEntries({
-          query: { ...entryFilters, ...cursor },
-          signal,
-        }),
-      ),
-  });
+  const page = query.data;
+  const isLedger = page && "environment" in page;
 
-  const matchesQuery = useQuery({
-    queryKey: ["recon-matches", matchFilters, paging.cursor ?? null],
-    enabled: !redirect && tab === "matches",
-    queryFn: ({ signal }) =>
-      result(
-        api.listPaymentMatches({
-          query: { ...matchFilters, ...cursor },
-          signal,
-        }),
-      ),
-  });
+  const accountOptions = useMemo(() => buildAccountOptions(accounts), [accounts]);
+  const extraFilters = tab === "entries" ? [
+    { key: "direction", label: "收支方向", value: view.direction, items: DIRECTION_OPTIONS },
+    { key: "assoc", label: "订单关联", value: view.assoc, items: ASSOC_OPTIONS },
+    { key: "rev", label: "撤销记录", value: view.hasReversals ? "YES" : "ALL", items: REVERSAL_OPTIONS },
+    {
+      key: "account",
+      label: "收款账号",
+      value: view.accountFilter,
+      items: accountOptions.length > 2 ? accountOptions : null,
+    },
+  ] : [];
+  // A bookmarked account still filters the results when there is no choice to display.
+  const extraFilterCount = extraFilters.filter((field) => field.value !== "ALL").length;
 
+  const matchLayout = useMemo(() => matchCells(siteName), [siteName]);
+
+  type Row = AdminLedgerSummary | PaymentMatchDetail;
+  const detail = useListDetailSheet<Row>({
+    rows: page?.data ?? [],
+    getKey: (row) => "payment_match_id" in row ? row.payment_match_id : row.ledger_entry_id,
+    resetOn: tab,
+  });
+  const table = recordTable<Row>(query, paging, detail, cancelPendingSearch);
+  const row = detail.activeRow;
+  const title = row
+    ? "order" in row ? row.order.merchant_order_no : row.other_account ?? row.memo ?? "流水详情"
+    : tab === "entries" ? "流水详情" : "收款关联";
+  const description = row && "order" in row
+    ? `${money(row.ledger_entry.amount_cents)} · ${matchEvidenceLabel(row.evidence_type)}`
+    : row?.external_event_id;
+  const activeFullPage = detail.active
+    ? detailTarget(tab === "entries" ? "ledger" : "match", detail.active).to
+    : undefined;
+  const dirty = q !== "" || (tab === "matches"
+    ? view.matchStatus !== "ALL"
+    : extraFilterCount > 0 || view.state !== "ALL" || view.minAmountCents !== undefined ||
+      view.maxAmountCents !== undefined || Boolean(from || to));
+
+  return (
+    <PageShell width="xl">
+      <LedgerHeader
+        tab={tab}
+        defaultTab={defaultTab}
+        switchTab={switchTab}
+        scanAccount={tab === "entries" && view.accountFilter !== "ALL" ? view.accountFilter : null}
+        sandbox={Boolean(isLedger && page.environment === "SANDBOX")}
+      />
+
+      <PageToolbar>
+        <ToolbarSearch
+          {...controls.search}
+          placeholder={
+            tab === "entries"
+              ? "搜索流水号、对方账户或备注…"
+              : "搜索商户单号、流水号…"
+          }
+          ariaLabel="搜索流水与收款关联"
+        />
+        {tab === "entries" && (
+          <>
+            <FacetedFilter
+              label="状态"
+              value={view.state}
+              allValue="ALL"
+              options={STATE_OPTIONS}
+              onChange={(v) => patchParams({ state: v })}
+            />
+            <AmountRangeFilter
+              minCents={view.minAmountCents}
+              maxCents={view.maxAmountCents}
+              onApply={(min, max) =>
+                patchParams({
+                  min: min !== undefined ? String(min) : undefined,
+                  max: max !== undefined ? String(max) : undefined,
+                })
+              }
+            />
+            <ToolbarDateRange {...controls.date} label="入账日期" />
+            <ToolbarFilterPopover
+              badge={extraFilterCount > 0 ? extraFilterCount : undefined}
+            >
+              <FieldGroup className="gap-3">
+                {extraFilters.map(({ key, label, value, items }) => items && (
+                  <Field key={key}>
+                    <FieldLabel className="text-xs">{label}</FieldLabel>
+                    <ToolbarSelect
+                      value={value}
+                      items={items}
+                      ariaLabel={`按${label}筛选`}
+                      className="w-full"
+                      onChange={(next) => patchParams({ [key]: next })}
+                    />
+                  </Field>
+                ))}
+              </FieldGroup>
+            </ToolbarFilterPopover>
+          </>
+        )}
+        {tab === "matches" && (
+          <FacetedFilter
+            label="状态"
+            value={view.matchStatus}
+            allValue="ALL"
+            options={MATCH_STATUS_OPTIONS}
+            onChange={(v) => patchParams({ mstatus: v })}
+          />
+        )}
+        <ToolbarResetButton visible={dirty} onReset={resetFilters} />
+      </PageToolbar>
+
+      {tab === "entries" && (
+        <DataTable
+          tableLabel="支付宝流水列表"
+          {...variableHeightRows}
+          {...table}
+          rows={isLedger ? page.data : []}
+          {...controls.sort}
+          columns={entryCols}
+          emptyTitle={dirty ? "没有匹配的流水记录" : "暂无流水记录"}
+          emptyDescription={dirty ? "" : "可到「收款账号」检查查账状态。"}
+          onResetFilters={dirty ? resetFilters : undefined}
+          renderMobileCard={entryCard}
+        />
+      )}
+
+      {tab === "matches" && (
+        <DataTable
+          tableLabel="收款关联列表"
+          {...variableHeightRows}
+          {...table}
+          rows={isLedger ? [] : page?.data ?? []}
+          {...matchLayout}
+          emptyTitle={dirty ? "没有匹配的收款关联" : "暂无收款关联"}
+          emptyDescription={dirty ? "" : "订单自动匹配或人工确认后会生成收款关联。"}
+          onResetFilters={dirty ? resetFilters : undefined}
+        />
+      )}
+
+      <DetailSheet
+        {...detail.sheetProps}
+        title={title}
+        description={description ?? (detail.active ? shortId(detail.active) : undefined)}
+        fullPageTo={activeFullPage}
+      >
+        <div className="@container">
+          {detail.active && tab === "entries" && (
+            <LedgerDetailView key={detail.active} ledgerEntryId={detail.active} mode="sheet" />
+          )}
+          {detail.active && tab === "matches" && (
+            <MatchDetailView paymentMatchId={detail.active} mode="sheet" />
+          )}
+        </div>
+      </DetailSheet>
+    </PageShell>
+  );
+}
+
+function LedgerHeader({ tab, defaultTab, switchTab, scanAccount, sandbox }: {
+  tab: LedgerHubTab;
+  defaultTab: LedgerHubTab;
+  switchTab: (next: LedgerHubTab) => void;
+  scanAccount: string | null;
+  sandbox: boolean;
+}) {
+  const { demoReadOnly } = useAuth();
+  const { accounts, status } = useWorkspace();
+  const tabScrollRef = useScrollFade<HTMLDivElement>(tab);
+  const [scanning, runScan] = usePendingAction();
   const openExceptions = status?.work_items?.financial_exceptions ?? 0;
   const openConflicts = status?.work_items?.ledger_conflicts ?? 0;
   const ledgerHealth = status?.ledger;
-  const scanAccount = tab === "entries" && accountFilter !== "ALL" ? accountFilter : null;
   const scan = useMemo(
     () => planManualScan(ledgerHealth?.manual_scan, accounts, scanAccount),
     [ledgerHealth?.manual_scan, accounts, scanAccount],
@@ -388,7 +565,6 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     if (!scan.reason) return { label: "稍候可查", tone: "muted" as const };
     return SHORT_SCAN_UNAVAILABLE[scan.reason] ?? SHORT_SCAN_UNAVAILABLE.unavailable!;
   })();
-  const isSandboxEnv = entriesQuery.data?.environment === "SANDBOX";
   const healthDegraded = Boolean(
     ledgerHealth && (ledgerHealth.state === "degraded" || ledgerHealth.state === "stopped"),
   );
@@ -402,54 +578,11 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     void runScan(() => submitManualScan(target, "ledger"));
   };
 
-  const accountOptions = useMemo(() => buildAccountOptions(accounts), [accounts]);
-  const extraFilters = [
-    { key: "direction", label: "收支方向", value: direction, items: DIRECTION_OPTIONS },
-    { key: "assoc", label: "订单关联", value: assoc, items: ASSOC_OPTIONS },
-    { key: "rev", label: "撤销记录", value: hasReversals ? "YES" : "ALL", items: REVERSAL_OPTIONS },
-    {
-      key: "account",
-      label: "收款账号",
-      value: accountFilter,
-      items: accountOptions.length > 2 ? accountOptions : null,
-    },
-  ];
-  // A bookmarked account still filters the results when there is no choice to display.
-  const extraFilterCount = extraFilters.filter((field) => field.value !== "ALL").length;
-
-  const matchLayout = useMemo(() => matchCells(siteName), [siteName]);
-
-  const entryRows = entriesQuery.data?.data ?? [];
-  const matchRows = matchesQuery.data?.data ?? [];
-
-  const detail = useListDetailSheet<AdminLedgerSummary | PaymentMatchDetail>({
-    rows: tab === "entries" ? entryRows : matchRows,
-    getKey: (row) => "payment_match_id" in row ? row.payment_match_id : row.ledger_entry_id,
-    resetOn: tab,
-  });
-  const row = detail.activeRow;
-  const title = row
-    ? "order" in row ? row.order.merchant_order_no : row.other_account ?? row.memo ?? "流水详情"
-    : tab === "entries" ? "流水详情" : "收款关联";
-  const description = row && "order" in row
-    ? `${money(row.ledger_entry.amount_cents)} · ${matchEvidenceLabel(row.evidence_type)}`
-    : row?.external_event_id;
-  const activeFullPage = detail.active
-    ? detailTarget(tab === "entries" ? "ledger" : "match", detail.active).to
-    : undefined;
-  const dirty = q !== "" || (tab === "matches"
-    ? matchStatus !== "ALL"
-    : extraFilterCount > 0 || state !== "ALL" || minAmountCents !== undefined ||
-      maxAmountCents !== undefined || Boolean(from || to));
-
-  if (redirect) return <Navigate to={redirect} replace />;
-
   const actionableCount = openExceptions + openConflicts;
   const idleScanLabel = scanAccount === null ? "立即查账" : "查此账号";
 
   return (
-    <PageShell width="xl">
-      {/* Pure ledger tabs paired with sync status & scan trigger */}
+    <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Tabs
           value={tab}
@@ -467,18 +600,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
         </Tabs>
 
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
-          {isSandboxEnv && (
-            <Badge
-              variant="outline"
-              className={cn(
-                "text-xs text-warning-foreground transition-opacity duration-(--motion-fast)",
-                tab !== "entries" && "pointer-events-none opacity-0",
-              )}
-              aria-hidden={tab !== "entries" || undefined}
-            >
-              {ALIPAY_ENV_LABEL.SANDBOX}
-            </Badge>
-          )}
+          <SandboxBadge active={tab === "entries"} sandbox={sandbox} />
           {ledgerHealth && healthDegraded && healthMeta ? (
             <Popover>
               <PopoverTrigger
@@ -625,111 +747,27 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
           </div>
         </div>
       )}
+    </>
+  );
+}
 
-      <PageToolbar>
-        <ToolbarSearch
-          {...controls.search}
-          placeholder={
-            tab === "entries"
-              ? "搜索流水号、对方账户或备注…"
-              : "搜索商户单号、流水号…"
-          }
-          ariaLabel="搜索流水与收款关联"
-        />
-        {tab === "entries" && (
-          <>
-            <FacetedFilter
-              label="状态"
-              value={state}
-              allValue="ALL"
-              options={STATE_OPTIONS}
-              onChange={(v) => patchParams({ state: v })}
-            />
-            <AmountRangeFilter
-              minCents={minAmountCents}
-              maxCents={maxAmountCents}
-              onApply={(min, max) =>
-                patchParams({
-                  min: min !== undefined ? String(min) : undefined,
-                  max: max !== undefined ? String(max) : undefined,
-                })
-              }
-            />
-            <ToolbarDateRange {...controls.date} label="入账日期" />
-            <ToolbarFilterPopover
-              badge={extraFilterCount > 0 ? extraFilterCount : undefined}
-            >
-              <FieldGroup className="gap-3">
-                {extraFilters.map(({ key, label, value, items }) => items && (
-                  <Field key={key}>
-                    <FieldLabel className="text-xs">{label}</FieldLabel>
-                    <ToolbarSelect
-                      value={value}
-                      items={items}
-                      ariaLabel={`按${label}筛选`}
-                      className="w-full"
-                      onChange={(next) => patchParams({ [key]: next })}
-                    />
-                  </Field>
-                ))}
-              </FieldGroup>
-            </ToolbarFilterPopover>
-          </>
-        )}
-        {tab === "matches" && (
-          <FacetedFilter
-            label="状态"
-            value={matchStatus}
-            allValue="ALL"
-            options={MATCH_STATUS_OPTIONS}
-            onChange={(v) => patchParams({ mstatus: v })}
-          />
-        )}
-        <ToolbarResetButton visible={dirty} onReset={resetFilters} />
-      </PageToolbar>
-
-      {tab === "entries" && (
-        <DataTable
-          tableLabel="支付宝流水列表"
-          {...variableHeightRows}
-          {...recordTable(entriesQuery, paging, detail, cancelPendingSearch)}
-          {...controls.sort}
-          columns={entryCols}
-          emptyTitle={dirty ? "没有匹配的流水记录" : "暂无流水记录"}
-          emptyDescription={dirty ? "" : "可到「收款账号」检查查账状态。"}
-          onResetFilters={dirty ? resetFilters : undefined}
-          renderMobileCard={entryCard}
-        />
+// Reserve the badge width on the neighboring tab without subscribing to a
+// ledger query using a payment-match cursor.
+function SandboxBadge({ active, sandbox }: { active: boolean; sandbox: boolean }) {
+  const [reserved, setReserved] = useState(sandbox);
+  if (active && reserved !== sandbox) setReserved(sandbox);
+  if (!reserved) return null;
+  return (
+    <Badge
+      variant="outline"
+      className={cn(
+        "text-xs text-warning-foreground transition-opacity duration-(--motion-fast)",
+        !active && "pointer-events-none opacity-0",
       )}
-
-      {tab === "matches" && (
-        <DataTable
-          tableLabel="收款关联列表"
-          {...variableHeightRows}
-          {...recordTable(matchesQuery, paging, detail, cancelPendingSearch)}
-          {...matchLayout}
-          emptyTitle={dirty ? "没有匹配的收款关联" : "暂无收款关联"}
-          emptyDescription={dirty ? "" : "订单自动匹配或人工确认后会生成收款关联。"}
-          onResetFilters={dirty ? resetFilters : undefined}
-        />
-      )}
-
-      <DetailSheet
-        {...detail.sheetProps}
-        title={title}
-        description={description ?? (detail.active ? shortId(detail.active) : undefined)}
-        fullPageTo={activeFullPage}
-      >
-        <div className="@container">
-          {detail.active && tab === "entries" && (
-            <LedgerDetailView key={detail.active} ledgerEntryId={detail.active} mode="sheet" />
-          )}
-          {detail.active && tab === "matches" && (
-            <MatchDetailView paymentMatchId={detail.active} mode="sheet" />
-          )}
-        </div>
-      </DetailSheet>
-    </PageShell>
+      aria-hidden={!active || undefined}
+    >
+      {ALIPAY_ENV_LABEL.SANDBOX}
+    </Badge>
   );
 }
 
