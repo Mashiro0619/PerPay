@@ -216,7 +216,7 @@ export class ReconciliationScheduler {
   }
 
   #canSweep(): boolean {
-    return (this.#sweepRequested || this.#cursor !== null) && this.#sweepRetryTimer === null;
+    return !this.#stopped && (this.#sweepRequested || this.#cursor !== null) && this.#sweepRetryTimer === null;
   }
 
   async #run(reason: string): Promise<ReconciliationRunResult> {
@@ -307,19 +307,22 @@ export class ReconciliationScheduler {
           }
           processedEntries += 1;
         }
+        if (this.#stopped) break;
         if (!page.hasMore) {
           this.#cursor = null;
           break;
         }
         this.#cursor = page.nextCursor;
-        const pause = processedEntries >= this.#maximumEntriesPerRun || this.#pendingOrders.size > 0;
         await yieldToEventLoop();
-        if (pause) break;
+        if (this.#pendingOrders.size > 0) break;
       }
     }
 
     if (failures > 0) {
       this.#progress.fail(runErrorCode ?? "reconciliation_item_failed");
+    } else if (this.#stopped) {
+      // A paused provider checks the last completed run before it can switch.
+      this.#progress.state = "stopped";
     } else if (this.#sweepRetryTimer !== null) {
       // A successful order-only run cannot clear an outstanding sweep failure.
       this.#progress.state = "degraded";
