@@ -2,12 +2,26 @@ import { fileURLToPath } from "node:url";
 
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 import { adminInitialization } from "./dev/initialization.ts";
 import { adminBasePath } from "./dev/base-path.ts";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const backend = process.env.PERPAY_DEV_API_URL ?? "http://localhost:6190";
+
+// Browser tests keep an isolated DOM and the application fixtures by default.
+// These tests exercise pure logic, Vite plugins or the server renderer.
+const nodeTests = [
+  "test/admin-scope-labels.test.ts",
+  "test/conflict-comparison.test.ts",
+  "test/official-composition.test.ts",
+  "test/origin.test.ts",
+  "test/session-device.test.ts",
+  "test/webhook-actions.test.ts",
+  "test/dev-base-path.test.ts",
+  "test/dev-initialization.test.ts",
+  "test/checkout-copy-sources.test.tsx",
+];
 
 export default defineConfig({
   root,
@@ -67,9 +81,19 @@ export default defineConfig({
     },
   },
   test: {
-    environment: "jsdom",
-    setupFiles: ["./test/setup.ts"],
-    include: ["test/**/*.test.{ts,tsx}"],
+    projects: [
+      { extends: true, test: { name: "node", environment: "node", include: nodeTests } },
+      {
+        extends: true,
+        test: {
+          name: "browser",
+          environment: "jsdom",
+          setupFiles: ["./test/setup.ts"],
+          include: ["test/**/*.test.{ts,tsx}"],
+          exclude: [...configDefaults.exclude, ...nodeTests],
+        },
+      },
+    ],
     clearMocks: true,
     restoreMocks: true,
     maxWorkers: 4,
