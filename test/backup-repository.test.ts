@@ -184,6 +184,33 @@ describe("local SQLite backup repository", () => {
     assert.equal(existsSync(join(config.backupDirectory, backups[0]!.name)), false);
   });
 
+  it("keeps a verified backup if a SQLite sidecar appears during retention planning", async () => {
+    const config = configuration();
+    const database = await AppDatabase.open(join(config.dataDirectory, "perpay.sqlite3"));
+    const now = Date.now();
+    let older: LocalBackup;
+    try {
+      older = await createLocalBackup(config, { now: now - 1 });
+      await createLocalBackup(config, { now });
+    } finally {
+      database.close();
+    }
+    const path = join(config.backupDirectory, older.name);
+    const original = fs.existsSync;
+    fs.existsSync = entry => {
+      if (entry === path + ".restore-safety") writeFileSync(path + "-wal", "busy");
+      return original(entry);
+    };
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => pruneLocalBackups(config.backupDirectory, 1, now), /self-contained/u);
+      assert.equal(existsSync(path), true);
+    } finally {
+      fs.existsSync = original;
+      syncBuiltinESMExports();
+    }
+  });
+
   it("never deletes the state-referenced recovery point", async () => {
     const config = configuration();
     const database = await AppDatabase.open(join(config.dataDirectory, "perpay.sqlite3"));
