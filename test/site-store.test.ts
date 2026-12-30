@@ -54,6 +54,19 @@ describe("website transactional store", () => {
     } finally { db.close(); }
   });
 
+  it("does not mistake a reused schema version for a committed grace table", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec(BASELINE_V54_SQL);
+      db.exec("BEGIN; CREATE TABLE site_secret_grace(client_id TEXT, secret_name TEXT, expires_at INTEGER)");
+      assert.equal(readSite(db, "missing"), null);
+      db.exec("ROLLBACK; CREATE TABLE unrelated(id INTEGER)");
+      assert.equal(readSite(db, "missing"), null);
+      db.exec(V55_SQL);
+      assert.equal(readSite(db, "missing"), null);
+    } finally { db.close(); }
+  });
+
   it("retains legacy creation fingerprints and binds custom identities to their request", () => {
     const f = prepared();
     try {

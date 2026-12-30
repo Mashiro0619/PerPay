@@ -592,20 +592,17 @@ function siteSelect(withGrace: boolean) {
     LEFT JOIN site_secrets AS api ON api.client_id = site.client_id AND api.secret_name = 'api_secret'`;
 }
 
-// Grace periods first appeared in v55. A legacy connection can still be upgraded.
-const graceSchema = new WeakMap<DatabaseSync, number | "committed">();
-const schemaVersion = statementFor("PRAGMA main.schema_version");
-const hasGrace = statementFor("SELECT 1 FROM sqlite_schema WHERE name='site_secret_grace' AND type='table'");
+// A rollback can reuse SQLite's schema version for unrelated DDL. Trust the
+// v55 table only after observing it outside a transaction.
+const committedGrace = new WeakSet<DatabaseSync>();
+const graceTable = statementFor("PRAGMA main.table_list(site_secret_grace)");
 function siteQuery(filter: string) {
   const current = statementFor(`${siteSelect(true)} ${filter}`);
   const legacy = statementFor(`${siteSelect(false)} ${filter}`);
   return (db: DatabaseSync) => {
-    const known = graceSchema.get(db);
-    if (known !== "committed") {
-      // A v54 upgrade can still roll back while the new table is visible.
-      const version = Number(schemaVersion(db).get()!.schema_version);
-      if (known !== version && !hasGrace(db).get()) return legacy(db);
-      graceSchema.set(db, db.isTransaction ? version : "committed");
+    if (!committedGrace.has(db)) {
+      if (graceTable(db).get()?.type !== "table") return legacy(db);
+      if (!db.isTransaction) committedGrace.add(db);
     }
     return current(db);
   };
