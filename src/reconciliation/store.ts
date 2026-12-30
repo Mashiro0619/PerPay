@@ -622,7 +622,7 @@ export class ReconciliationStore {
         reversesOperationId: null,
         reason,
       };
-      if (existingOperation) return replayDecision(connection, existingOperation, request);
+      if (existingOperation) return decisionResult(connection, existingOperation, existingMatch, request);
 
       assertSiteLedger(connection, input.expectedClientId, input.ledgerEntryId);
       const entry = requireLedgerEntry(connection, input.ledgerEntryId);
@@ -657,7 +657,7 @@ export class ReconciliationStore {
           reason,
         }),
       });
-      return decisionResult(connection, operation, paymentMatchId, false);
+      return decisionResult(connection, operation, readPaymentMatch(connection, paymentMatchId));
     });
   }
 
@@ -686,7 +686,7 @@ export class ReconciliationStore {
         reversesOperationId,
         reason: input.reason,
       };
-      if (existingOperation) return replayDecision(connection, existingOperation, request);
+      if (existingOperation) return decisionResult(connection, existingOperation, match, request);
       if (match.status !== "SETTLED" || match.resolvedByOperationId === null) {
         throw new ReconciliationError("match_state_conflict", "only a settled match can be reversed");
       }
@@ -714,7 +714,7 @@ export class ReconciliationStore {
         details: { reason: "settlement_reversed", payment_match_id: match.paymentMatchId },
         now,
       });
-      return decisionResult(connection, operation, match.paymentMatchId, false);
+      return decisionResult(connection, operation, readPaymentMatch(connection, match.paymentMatchId));
     });
   }
 
@@ -1728,22 +1728,6 @@ function insertFinancialOperation(connection: DatabaseSync, input: OperationRequ
   return readOperation(connection, input.financialOperationId) ?? invalidState("inserted operation cannot be read");
 }
 
-function replayDecision(
-  connection: DatabaseSync,
-  existing: FinancialOperation,
-  request: OperationRequest,
-): FinancialDecisionResult {
-  if (
-    !request.paymentMatchId ||
-    existing.operationKey !== request.operationKey ||
-    existing.operationType !== request.operationType ||
-    existing.requestFingerprint !== financialOperationFingerprint(request)
-  ) {
-    throw new ReconciliationError("operation_conflict", "financial operation ID was reused with different input");
-  }
-  return decisionResult(connection, existing, request.paymentMatchId, true);
-}
-
 const candidateForSlot = statementFor(`
   ${CANDIDATE_COLUMNS}
    WHERE ledger_entry_id = ? AND order_id = ? AND slot_id = ?
@@ -2053,25 +2037,31 @@ function recordPaymentEvents(
   enqueueFirstDelivery(connection, order.order_id, outboxEventId, confirmed, now);
 }
 
+// Read back a new decision after all writes. On replay the request was built
+// from this same match in the current transaction, before any mutation.
 function decisionResult(
   connection: DatabaseSync,
   operation: FinancialOperation,
-  paymentMatchId: string,
-  replayed: boolean,
+  match: PaymentMatch | null,
+  replay?: OperationRequest,
 ): FinancialDecisionResult {
-  const match = readPaymentMatch(connection, paymentMatchId);
+  if (replay && (
+    !replay.paymentMatchId ||
+    operation.operationKey !== replay.operationKey ||
+    operation.operationType !== replay.operationType ||
+    operation.requestFingerprint !== financialOperationFingerprint(replay)
+  )) {
+    throw new ReconciliationError("operation_conflict", "financial operation ID was reused with different input");
+  }
   if (!match) throw new ReconciliationError("match_not_found", "payment match does not exist");
   const orderVersion = decisionOrderVersion(connection, operation, match.orderId);
-  const paymentMatch = replayed
-    ? replayedPaymentMatch(match, operation)
-    : match;
   return Object.freeze({
     operation,
-    paymentMatch,
+    paymentMatch: replay ? replayedPaymentMatch(match, operation) : match,
     orderId: match.orderId,
     ledgerEntryId: match.ledgerEntryId,
     orderVersion,
-    replayed,
+    replayed: replay !== undefined,
   });
 }
 
