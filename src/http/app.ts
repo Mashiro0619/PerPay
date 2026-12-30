@@ -902,6 +902,11 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     if (sites) adminHandlers.set(method + " " + path, handlers);
   }
 
+  const reconciliationStore = () => requireService(dependencies.reconciliation, "reconciliation_unavailable", "对账服务不可用");
+  const ledgerStore = () => requireService(dependencies.ledger, "ledger_unavailable", "账务服务不可用");
+  const webhookStore = () => requireService(dependencies.webhookStore, "webhook_unavailable", "通知服务不可用");
+  const runtimeSettings = () => requireService(dependencies.settings, "settings_unavailable", "运行配置服务不可用");
+
   admin("GET", "/maintenance/jobs", context => {
     if (!dependencies.maintenance) throw new MaintenanceError(503, "maintenance_unavailable", "维护服务尚未启动");
     const state = dependencies.maintenance.state();
@@ -1251,7 +1256,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       const orderId = requireOrderId(context.req.param("orderId"));
       dependencies.orders.adminGet(orderId);
       const { input: query, encode } = readOrderWebhookDeliveryPageQuery(new URL(context.req.url).searchParams, orderId);
-      const page = requireWebhookStore(dependencies).listDeliveriesForOrder({
+      const page = webhookStore().listDeliveriesForOrder({
         orderId,
         cursor: query.cursor,
         limit: query.limit,
@@ -1616,10 +1621,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       },
     });
   });
-  function runtimeSettings(): RuntimeSettingsService {
-    if (!dependencies.settings) throw new HttpApiError(503, "settings_unavailable", "运行配置服务不可用");
-    return dependencies.settings;
-  }
 
   admin("GET", "/settings", context => context.json({ data: runtimeSettings().instanceView() }));
 
@@ -1735,16 +1736,18 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({ data: page.items, page: { next_cursor: encodeAdminLedgerCursor(page.next_cursor, query) }, environment: query.environment });
   });
 
-  admin("GET", "/ledger/entries/:ledgerEntryId", (context) => {
-    if (new URL(context.req.url).searchParams.size !== 0) throw new ListQueryError("流水详情不接受查询参数");
-    const id = requireResourceId(context.req.param("ledgerEntryId"), "ledger_entry_not_found", "支付宝流水不存在");
+  const ledgerRecord = resource("/ledger/entries", "ledgerEntryId", "ledger_entry_not_found", "支付宝流水不存在", id => {
     const environment = adminLedgerEntryEnvironment(dependencies.database, id);
-    const detail = environment === null ? null : readAdminLedgerDetail(dependencies.database, environment, id, Boolean(alipayAccounts));
-    if (!detail) throw new HttpApiError(404, "ledger_entry_not_found", "支付宝流水不存在");
-    // The group is shared by all copies. The review action belongs to the
-    // particular source ID in the request, not necessarily the group's anchor.
+    if (environment === null) return null;
+    const detail = readAdminLedgerDetail(dependencies.database, environment, id, Boolean(alipayAccounts));
+    if (!detail) return null;
+    // Copies share the group. Review eligibility belongs to the requested source.
     const allowed = dependencies.database.read(db => !manualLedgerBlocked(db, id));
-    return context.json({ data: { ...detail, manual_settlement_allowed: allowed } });
+    return { ...detail, manual_settlement_allowed: allowed };
+  });
+  admin("GET", ledgerRecord.path, context => {
+    if (new URL(context.req.url).searchParams.size !== 0) throw new ListQueryError("流水详情不接受查询参数");
+    return context.json({ data: ledgerRecord.read(context) });
   });
 
   admin("GET", "/ledger/conflicts", (context) => {
@@ -1755,7 +1758,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     if (query.providerAccountKey === null && !alipayAccounts) {
       return context.json({ data: [], page: { next_cursor: null } });
     }
-    const page = requireLedgerStore(dependencies)
+    const page = ledgerStore()
       .conflictPage(query.providerAccountKey, query.status, query.cursor, query.limit, {
         excludeIgnoredReminders: query.status === "OPEN", query: query.query,
       });
@@ -1765,24 +1768,15 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
   });
 
-  admin("GET", "/ledger/conflicts/:conflictId", (context) => {
-    const conflictId = requireResourceId(
-      context.req.param("conflictId"),
-      "ledger_conflict_not_found",
-      "账本冲突不存在",
-    );
-    const detail = requireLedgerStore(dependencies).conflict(conflictId);
-    if (!detail) {
-      throw new HttpApiError(404, "ledger_conflict_not_found", "账本冲突不存在");
-    }
-    return context.json({ data: serializeLedgerConflictDetail(detail, dependencies.database) });
-  });
+  const conflict = resource("/ledger/conflicts", "conflictId", "ledger_conflict_not_found", "账本冲突不存在",
+    id => ledgerStore().conflict(id));
+  admin("GET", conflict.path, context =>
+    context.json({ data: serializeLedgerConflictDetail(conflict.read(context), dependencies.database) }));
 
-  const changeConflict = writes("/ledger/conflicts/:conflictId", context =>
-    requireResourceId(context.req.param("conflictId") ?? "", "ledger_conflict_not_found", "账本冲突不存在"));
+  const changeConflict = writes(conflict.path, conflict.id);
   changeConflict("POST", "/actions/resolve", ledgerConflictResolutionSchema, (context, body, conflictId) => {
     const session = requireCurrentSession(context, dependencies.identity);
-    const result = requireLedgerStore(dependencies).resolveConflict({
+    const result = ledgerStore().resolveConflict({
       conflictOperationId: body.conflict_operation_id,
       conflictId,
       action: body.action,
@@ -1802,73 +1796,45 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({ data }, result.replayed ? 200 : 201);
   });
 
-  admin("GET", "/reconciliation/candidates/:candidateId", (context) => {
-    const candidateId = requireResourceId(
-      context.req.param("candidateId"),
-      "candidate_not_found",
-      "可能匹配的记录不存在",
-    );
-    const candidate = requireReconciliationStore(dependencies).candidate(candidateId);
-    if (!candidate) throw new HttpApiError(404, "candidate_not_found", "可能匹配的记录不存在");
-    return context.json({ data: serializeCandidate(candidate) });
+  const candidate = resource("/reconciliation/candidates", "candidateId", "candidate_not_found", "可能匹配的记录不存在",
+    id => reconciliationStore().candidate(id));
+  admin("GET", candidate.path, context => context.json({ data: serializeCandidate(candidate.read(context)) }));
+
+  const reviewEntry = resource("/reconciliation/ledger-entries", "ledgerEntryId", "ledger_entry_not_found", "流水不存在", id => {
+    const store = reconciliationStore();
+    const entry = store.ledgerEntry(id);
+    return entry && { entry, store, id };
   });
-
-  admin(
-    "GET", "/reconciliation/ledger-entries/:ledgerEntryId",
-    (context) => {
-      const ledgerEntryId = requireResourceId(
-        context.req.param("ledgerEntryId"),
-        "ledger_entry_not_found",
-        "流水不存在",
-      );
-      const ledgerEntry = requireReconciliationStore(dependencies).ledgerEntry(ledgerEntryId);
-      if (!ledgerEntry) {
-        throw new HttpApiError(404, "ledger_entry_not_found", "流水不存在");
-      }
-      return context.json({ data: {
-        ...serializeReconciliationLedger(ledgerEntry),
-        ...adminLedgerEntryAccount(dependencies.database, ledgerEntry.ledgerEntryId),
-      } });
-    },
-  );
-
-  admin(
-    "GET", "/reconciliation/ledger-entries/:ledgerEntryId/candidates",
-    (context) => {
-      const ledgerEntryId = requireResourceId(
-        context.req.param("ledgerEntryId"),
-        "ledger_entry_not_found",
-        "流水不存在",
-      );
-      const reconciliation = requireReconciliationStore(dependencies);
-      if (!reconciliation.ledgerEntry(ledgerEntryId)) {
-        throw new HttpApiError(404, "ledger_entry_not_found", "流水不存在");
-      }
-      const candidates = reconciliation
-        .listCandidates(ledgerEntryId)
-        .map(serializeCandidate);
-      return context.json({ data: candidates });
-    },
-  );
+  admin("GET", reviewEntry.path, context => {
+    const { entry } = reviewEntry.read(context);
+    return context.json({ data: {
+      ...serializeReconciliationLedger(entry),
+      ...adminLedgerEntryAccount(dependencies.database, entry.ledgerEntryId),
+    } });
+  });
+  admin("GET", reviewEntry.path + "/candidates", context => {
+    const { id, store } = reviewEntry.read(context);
+    return context.json({ data: store.listCandidates(id).map(serializeCandidate) });
+  });
 
 
   admin("GET", "/reconciliation/settlements/manual/orders", context => {
     const {query, encode} = readManualCandidateQuery(new URL(context.req.url).searchParams, "orders");
-    const page = requireReconciliationStore(dependencies).manualOrderPage(query, dependencies.clock?.() ?? Date.now());
+    const page = reconciliationStore().manualOrderPage(query, dependencies.clock?.() ?? Date.now());
     if (!page) throw new HttpApiError(404, "ledger_entry_not_found", "流水不存在");
     const identities = adminOrderIdentities(dependencies.database, page.items.map(item => item.record.orderId));
     return context.json({data: page.items.map(item => ({order: serializeReconciliationOrder(item.record, identities.get(item.record.orderId)!), recommendation: serializeManualRecommendation(item.recommendation)})), page: {next_cursor: encode(page.nextPosition)}});
   });
   admin("GET", "/reconciliation/settlements/manual/ledger-entries", context => {
     const {query, encode} = readManualCandidateQuery(new URL(context.req.url).searchParams, "ledger-entries", context.get("adminSiteId"));
-    const page = requireReconciliationStore(dependencies).manualLedgerPage(query);
+    const page = reconciliationStore().manualLedgerPage(query);
     if (!page) throw new HttpApiError(404, "order_not_found", "订单不存在");
     return context.json({data: page.items.map(item => ({ledger_entry: serializeReconciliationLedger(item.record), recommendation: serializeManualRecommendation(item.recommendation)})), page: {next_cursor: encode(page.nextPosition)}});
   });
 
   admin("GET", "/reconciliation/matches", (context) => {
     const { input: query, encode } = readPaymentMatchHistoryPageQuery(new URL(context.req.url).searchParams);
-    const page = requireReconciliationStore(dependencies)
+    const page = reconciliationStore()
       .paymentMatchHistoryPage(query.status, query.cursor, query.limit, query.query);
     const identities = adminOrderIdentities(dependencies.database, page.matches.map(match => match.order.orderId));
     return context.json({
@@ -1877,14 +1843,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
   });
 
-  admin("GET", "/reconciliation/matches/:paymentMatchId", (context) => {
-    const paymentMatchId = requireResourceId(
-      context.req.param("paymentMatchId"),
-      "match_not_found",
-      "收款关联不存在",
-    );
-    const match = requireReconciliationStore(dependencies).paymentMatchDetail(paymentMatchId);
-    if (!match) throw new HttpApiError(404, "match_not_found", "收款关联不存在");
+  const paymentMatch = resource("/reconciliation/matches", "paymentMatchId", "match_not_found", "收款关联不存在",
+    id => reconciliationStore().paymentMatchDetail(id));
+  admin("GET", paymentMatch.path, context => {
+    const match = paymentMatch.read(context);
     const identity = adminOrderIdentities(dependencies.database, [match.order.orderId]).get(match.order.orderId)!;
     return context.json({ data: serializePaymentMatchDetail(match, identity) });
   });
@@ -1897,7 +1859,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     if (query.providerAccountKey === null && !alipayAccounts) {
       return context.json({ data: [], page: { next_cursor: null } });
     }
-    const page = requireReconciliationStore(dependencies)
+    const page = reconciliationStore()
       .openExceptionPage(query.providerAccountKey, query.cursor, query.limit, { excludeIgnoredReminders: true, query: query.query });
     return context.json({
       data: serializeFinancialExceptions(page.exceptions, dependencies.database),
@@ -1905,28 +1867,19 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
   });
 
-  admin("GET", "/reconciliation/exceptions/:exceptionId", (context) => {
-    const exceptionId = requireResourceId(
-      context.req.param("exceptionId"),
-      "financial_exception_not_found",
-      "账务异常不存在",
-    );
-    const exception = requireReconciliationStore(dependencies).exception(exceptionId);
-    if (!exception) {
-      throw new HttpApiError(404, "financial_exception_not_found", "账务异常不存在");
-    }
-    return context.json({ data: serializeFinancialExceptions([exception], dependencies.database)[0]! });
-  });
+  const exception = resource("/reconciliation/exceptions", "exceptionId", "financial_exception_not_found", "账务异常不存在",
+    id => reconciliationStore().exception(id));
+  admin("GET", exception.path, context =>
+    context.json({ data: serializeFinancialExceptions([exception.read(context)], dependencies.database)[0]! }));
 
   function financialDecision(context: AdminContext, decide: (store: ReconciliationStore, actorId: string) => FinancialDecisionResult) {
     const session = requireCurrentSession(context, dependencies.identity);
-    const result = decide(requireReconciliationStore(dependencies), session.session.username);
+    const result = decide(reconciliationStore(), session.session.username);
     notifyWebhookAvailable(context);
     return context.json({ data: serializeFinancialDecision(result) });
   }
 
-  const changeMatch = writes("/reconciliation/matches/:paymentMatchId", context =>
-    requireResourceId(context.req.param("paymentMatchId") ?? "", "match_not_found", "收款关联不存在"));
+  const changeMatch = writes(paymentMatch.path, paymentMatch.id);
   changeMatch("POST", "/actions/reverse", financialDecisionRequestSchema, (context, body, paymentMatchId) =>
     financialDecision(context, (store, actorId) => store.reverseSettlement({
       expectedClientId: context.get("adminSiteId"),
@@ -1954,7 +1907,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   const deliveryPath = "/webhooks/deliveries";
   admin("GET", deliveryPath, async (context) => {
     const { input: query, encode } = readWebhookDeliveryPageQuery(adminQuery(context));
-    const store = requireWebhookStore(dependencies);
+    const store = webhookStore();
     const input = {
       ...(query.clientIds.length === 1
         ? { apiClientId: query.clientIds[0]! }
@@ -1985,25 +1938,17 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
   });
 
-  function deliveryId(context: Context<AppEnvironment>) {
-    return requireResourceId(context.req.param("deliveryId") ?? "", "webhook_delivery_not_found", "通知投递不存在");
-  }
+  const delivery = resource(deliveryPath, "deliveryId", "webhook_delivery_not_found", "通知投递不存在",
+    id => webhookStore().delivery(id));
 
-  function readDelivery(context: Context<AppEnvironment>) {
-    const id = deliveryId(context);
-    const detail = requireWebhookStore(dependencies).delivery(id);
-    if (!detail) throw new HttpApiError(404, "webhook_delivery_not_found", "通知投递不存在");
-    return detail;
-  }
-
-  admin("GET", deliveryPath + "/:deliveryId/attempts", context => {
-    const detail = readDelivery(context);
+  admin("GET", delivery.path + "/attempts", context => {
+    const detail = delivery.read(context);
     const delegated = Boolean(context.get("adminToken"));
     return context.json({ data: detail.attempts.map(attempt => serializeWebhookAttempt(attempt, delegated)) });
   });
 
-  admin("GET", deliveryPath + "/:deliveryId", context => {
-    const detail = readDelivery(context);
+  admin("GET", delivery.path, context => {
+    const detail = delivery.read(context);
     const orderId = detail.event.orderId;
     const siteName = adminOrderIdentities(dependencies.database, [orderId]).get(orderId)?.site_name ?? null;
     const id = detail.delivery.deliveryId;
@@ -2021,10 +1966,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     };
   }
 
-  const changeDelivery = writes(deliveryPath + "/:deliveryId", deliveryId);
+  const changeDelivery = writes(delivery.path, delivery.id);
   changeDelivery("POST", "/actions/redeliver", webhookReplayRequestSchema, (context, body, id) => {
     const audit = replayContext(context, body.reason);
-    const result = requireWebhookStore(dependencies).replay({
+    const result = webhookStore().replay({
       ...audit,
       redeliveryId: body.redelivery_id,
       deliveryId: id,
@@ -2056,7 +2001,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   write("POST", deliveryPath + "/actions/batch-redeliver", webhookBatchRedeliverRequestSchema, (context, body) => {
     const audit = replayContext(context, body.reason);
-    const result = requireWebhookStore(dependencies).replayBatch({
+    const result = webhookStore().replayBatch({
       ...audit,
       operationId: body.operation_id,
       deliveryIds: body.delivery_ids,
@@ -2312,25 +2257,30 @@ async function settingsOperation<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
-function requireReconciliationStore(dependencies: AppDependencies): ReconciliationStore {
-  if (!dependencies.reconciliation) {
-    throw new HttpApiError(503, "reconciliation_unavailable", "对账服务不可用");
-  }
-  return dependencies.reconciliation;
+function requireService<T>(service: T | undefined, code: HttpErrorCode, message: string): T {
+  if (!service) throw new HttpApiError(503, code, message);
+  return service;
 }
 
-function requireLedgerStore(dependencies: AppDependencies): LedgerStore {
-  if (!dependencies.ledger) {
-    throw new HttpApiError(503, "ledger_unavailable", "账务服务不可用");
-  }
-  return dependencies.ledger;
-}
-
-function requireWebhookStore(dependencies: AppDependencies): WebhookStore {
-  if (!dependencies.webhookStore) {
-    throw new HttpApiError(503, "webhook_unavailable", "通知服务不可用");
-  }
-  return dependencies.webhookStore;
+// Reads check the record. Writes parse only the key before reading the body,
+// then revalidate the operation against the current state in the transaction.
+function resource<T>(
+  collection: string,
+  param: string,
+  code: HttpErrorCode,
+  message: string,
+  lookup: (id: string) => T | null | undefined,
+) {
+  const id = (context: AdminContext) => requireResourceId(context.req.param(param) ?? "", code, message);
+  return {
+    path: `${collection}/:${param}`,
+    id,
+    read(context: AdminContext) {
+      const value = lookup(id(context));
+      if (!value) throw new HttpApiError(404, code, message);
+      return value;
+    },
+  };
 }
 
 function triggerScheduler(
