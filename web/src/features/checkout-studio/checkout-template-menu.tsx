@@ -33,14 +33,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { OptionSelect } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
@@ -472,29 +465,18 @@ function TemplateTransfer({
         <div className="flex flex-col gap-4">
           <Field>
             <FieldLabel htmlFor={`${idPrefix}-source-site`}>来源网站</FieldLabel>
-            <Select
+            <OptionSelect
+              id={`${idPrefix}-source-site`}
               value={selected?.client_id ?? ""}
-              items={otherSites.map((s) => ({
-                value: s.client_id,
-                label: s.configuration.name,
+              items={otherSites.map((site) => ({
+                value: site.client_id,
+                label: site.configuration.name,
               }))}
-              onValueChange={(v) => {
-                if (typeof v === "string") setSourceSiteId(v);
-              }}
-            >
-              <SelectTrigger id={`${idPrefix}-source-site`} className="w-full">
-                <SelectValue placeholder="选择来源网站" />
-              </SelectTrigger>
-              <SelectContent align="start" alignItemWithTrigger={false}>
-                <SelectGroup>
-                  {otherSites.map((s) => (
-                    <SelectItem key={s.client_id} value={s.client_id}>
-                      {s.configuration.name}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
+              onValueChange={setSourceSiteId}
+              className="w-full"
+              placeholder="选择来源网站"
+              align="start"
+            />
           </Field>
           {template && <DisplaySummaryBadges display={template} />}
           {optionFields}

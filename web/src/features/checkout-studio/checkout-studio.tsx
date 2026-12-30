@@ -34,14 +34,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { OptionSelect } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
@@ -108,7 +101,6 @@ import {
 import {
   CHECKOUT_LOCALE_LABELS,
   CHECKOUT_LOCALES,
-  type CheckoutLocale,
 } from "../../../../src/shared/checkout-i18n";
 import {
   CHECKOUT_STUDIO_SAMPLE_ORDERS,
@@ -133,6 +125,8 @@ import {
   type StudioTextField,
 } from "./studio-targets";
 import { LayoutWireframe, PresetThumbnail } from "./studio-templates";
+
+const LOCALE_ITEMS = CHECKOUT_LOCALES.map((value) => ({ value, label: CHECKOUT_LOCALE_LABELS[value] }));
 
 const RAIL_TABS: ReadonlyArray<{
   readonly id: StudioRailTab;
@@ -1932,32 +1926,14 @@ export function CheckoutStudio({
                         <FieldLabel htmlFor={`${idPrefix}-locale`} className="text-xs">
                           默认界面语言
                         </FieldLabel>
-                        <Select
+                        <OptionSelect
+                          id={`${idPrefix}-locale`}
                           value={display.checkout_locale}
                           disabled={disabled}
-                          items={CHECKOUT_LOCALES.map((code) => ({
-                            value: code,
-                            label: CHECKOUT_LOCALE_LABELS[code],
-                          }))}
-                          onValueChange={(v) => {
-                            if (typeof v === "string") {
-                              patch({ checkout_locale: v as CheckoutLocale });
-                            }
-                          }}
-                        >
-                          <SelectTrigger id={`${idPrefix}-locale`} className="h-8 text-xs">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectGroup>
-                              {CHECKOUT_LOCALES.map((code) => (
-                                <SelectItem key={code} value={code}>
-                                  {CHECKOUT_LOCALE_LABELS[code]}
-                                </SelectItem>
-                              ))}
-                            </SelectGroup>
-                          </SelectContent>
-                        </Select>
+                          items={LOCALE_ITEMS}
+                          onValueChange={(checkout_locale) => patch({ checkout_locale })}
+                          className="h-8 text-xs"
+                        />
                       </Field>
                       <SwitchRow
                         id={`${idPrefix}-locale-toggle`}
@@ -2095,29 +2071,13 @@ export function CheckoutStudio({
 
                   <section className={sectionCls("sample_order")} data-inspector-section="sample_order">
                     <h3 className="text-xs font-semibold text-foreground">预览订单</h3>
-                    <Select
+                    <OptionSelect
+                      aria-label="切换预览样例订单"
                       value={sampleId}
-                      items={sampleOrders.map((s) => ({
-                        value: s.id,
-                        label: s.label,
-                      }))}
-                      onValueChange={(v) => {
-                        if (typeof v === "string") setSampleId(v);
-                      }}
-                    >
-                      <SelectTrigger aria-label="切换预览样例订单" className="h-8 max-w-full text-xs">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          {sampleOrders.map((s) => (
-                            <SelectItem key={s.id} value={s.id}>
-                              {s.label}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
+                      items={sampleOrders.map(({ id, label }) => ({ value: id, label }))}
+                      onValueChange={setSampleId}
+                      className="h-8 max-w-full text-xs"
+                    />
                   </section>
                 </>
               )}

@@ -1,7 +1,6 @@
 import {
   useImperativeHandle,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -17,14 +16,7 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { OptionSelect, type SelectOption } from "@/components/ui/select";
 
 // Keep filters, search fields and joined buttons aligned at the default input height.
 export const TOOLBAR_HEIGHT_CLS = "h-8!";
@@ -185,10 +177,7 @@ export function ToolbarSearch({
   );
 }
 
-export interface SelectOption<T extends string = string> {
-  readonly value: T;
-  readonly label: string;
-}
+export type { SelectOption } from "@/components/ui/select";
 
 export function ToolbarSelect<T extends string>({
   value,
@@ -207,34 +196,16 @@ export function ToolbarSelect<T extends string>({
   className?: string;
   contentClassName?: string;
 }) {
-  const selectItems = useMemo(
-    () => items.map((item) => ({ value: item.value as string, label: item.label })),
-    [items],
-  );
   return (
-    <Select
-      items={selectItems}
+    <OptionSelect
+      items={items}
       value={value}
-      onValueChange={(next) => {
-        if (typeof next === "string") onChange(next as T);
-      }}
-    >
-      <SelectTrigger
-        aria-label={ariaLabel}
-        className={cn(TOOLBAR_CONTROL_CLS, "bg-background px-2.5 text-sm", className)}
-      >
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent align={align} alignItemWithTrigger={false} className={cn("min-w-36", contentClassName)}>
-        <SelectGroup>
-          {items.map((item) => (
-            <SelectItem key={item.value} value={item.value}>
-              {item.label}
-            </SelectItem>
-          ))}
-        </SelectGroup>
-      </SelectContent>
-    </Select>
+      onValueChange={onChange}
+      aria-label={ariaLabel}
+      align={align}
+      className={cn(TOOLBAR_CONTROL_CLS, "bg-background px-2.5 text-sm", className)}
+      contentClassName={cn("min-w-36", contentClassName)}
+    />
   );
 }
 

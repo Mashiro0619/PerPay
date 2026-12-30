@@ -165,7 +165,61 @@ function SelectScrollDownButton({
   )
 }
 
+type SelectOption<Value extends string = string> = { readonly value: Value; readonly label: string }
+
+// Keep long site lists out of the trigger's render until the popup mounts.
+function OptionItems({ items }: { items: readonly SelectOption[] }) {
+  return (
+    <SelectGroup>
+      {items.map((item) => (
+        <SelectItem key={item.value} value={item.value}>
+          {item.label}
+        </SelectItem>
+      ))}
+    </SelectGroup>
+  )
+}
+
+function OptionSelect<Value extends string>({
+  items,
+  value,
+  onValueChange,
+  disabled,
+  align,
+  contentClassName,
+  placeholder,
+  ...trigger
+}: {
+  items: readonly SelectOption<Value>[]
+  value: Value
+  onValueChange: (value: Value) => void
+  disabled?: boolean
+  align?: SelectPrimitive.Positioner.Props["align"]
+  contentClassName?: string
+  placeholder?: string
+} & Pick<React.ComponentProps<typeof SelectTrigger>, "id" | "size" | "className" | "aria-label" | "aria-description">) {
+  return (
+    <Select<Value>
+      items={items}
+      value={value}
+      disabled={disabled}
+      onValueChange={(next) => {
+        if (typeof next === "string") onValueChange(next)
+      }}
+    >
+      <SelectTrigger {...trigger}>
+        <SelectValue placeholder={placeholder} />
+      </SelectTrigger>
+      <SelectContent align={align} className={contentClassName}>
+        <OptionItems items={items} />
+      </SelectContent>
+    </Select>
+  )
+}
+
 export {
+  OptionSelect,
+  type SelectOption,
   Select,
   SelectContent,
   SelectGroup,

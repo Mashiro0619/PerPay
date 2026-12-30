@@ -22,14 +22,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { OptionSelect } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { useAuth } from "@/context/auth";
 import { useSiteQuery, useWorkspace, useWorkspaceDialogs } from "@/context/workspace";
@@ -304,30 +297,20 @@ export function TestPaymentForm({
   }, [availableSites, requestedSiteId, missingRequested, requestedSiteQuery.isPending]);
   const locked = submitting || demoReadOnly;
   const siteSelect = useMemo(() => (
-    <Select
+    <OptionSelect
       items={siteItems}
       value={selectedSite}
       onValueChange={(v) => {
-        if (!locked && typeof v === "string") {
-          setChoice({ requested: requestedSiteId, id: v });
-          setAttempt(null);
-        }
+        if (locked) return;
+        setChoice({ requested: requestedSiteId, id: v });
+        setAttempt(null);
       }}
       disabled={siteItems.length === 0 || locked}
-    >
-      <SelectTrigger id={siteFieldId} className="w-full">
-        <SelectValue placeholder={sitesLoading ? "正在加载网站…" : "暂无可选网站"} />
-      </SelectTrigger>
-      <SelectContent align="start" alignItemWithTrigger={false}>
-        <SelectGroup>
-          {siteItems.map((item) => (
-            <SelectItem key={item.value} value={item.value}>
-              {item.label}
-            </SelectItem>
-          ))}
-        </SelectGroup>
-      </SelectContent>
-    </Select>
+      id={siteFieldId}
+      className="w-full"
+      placeholder={sitesLoading ? "正在加载网站…" : "暂无可选网站"}
+      align="start"
+    />
   ), [siteItems, selectedSite, requestedSiteId, locked, siteFieldId, sitesLoading]);
   const targetSiteMissing =
     selectedSite === requestedSiteId && missingRequested && !requestedSiteQuery.isPending;

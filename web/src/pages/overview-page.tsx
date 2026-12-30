@@ -39,14 +39,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { OptionSelect } from "@/components/ui/select";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -455,24 +448,16 @@ export function OverviewPage() {
           ))}
         </ToggleGroup>
 
-        <Select value={range} items={RANGE_ITEMS} onValueChange={handleRangeChange}>
-          <SelectTrigger
-            size="sm"
-            aria-label={`统计时间范围 近 ${range} 天`}
-            className="w-auto min-w-[92px] px-2 sm:hidden"
-          >
-            <SelectValue placeholder="近 30 天" />
-          </SelectTrigger>
-          <SelectContent align="end">
-            <SelectGroup>
-              {RANGE_ITEMS.map((item) => (
-                <SelectItem key={item.value} value={item.value}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
+        <OptionSelect
+          value={range}
+          items={RANGE_ITEMS}
+          onValueChange={handleRangeChange}
+          size="sm"
+          aria-label={`统计时间范围 近 ${range} 天`}
+          className="w-auto min-w-[92px] px-2 sm:hidden"
+          placeholder="近 30 天"
+          align="end"
+        />
       </div>
       <section
         aria-label="核心收款指标"
@@ -605,31 +590,19 @@ export function OverviewPage() {
             )}
           </div>
           <div className="flex w-full shrink-0 flex-wrap items-center justify-between gap-1.5 sm:gap-2 @[600px]/card:w-auto @[600px]/card:justify-end">
-            <Select
+            <OptionSelect
               value={metric}
               items={METRIC_ITEMS}
               onValueChange={(value) => {
                 if (isMetric(value)) updateParam("metric", value, "amount");
               }}
-            >
-              <SelectTrigger
-                size="sm"
-                aria-label={activeMetric.label}
-                aria-description="切换统计指标"
-                className="w-auto min-w-[92px] px-2 sm:w-[104px] sm:px-2.5"
-              >
-                <SelectValue placeholder="收款金额" />
-              </SelectTrigger>
-              <SelectContent align="start">
-                <SelectGroup>
-                  {METRIC_ITEMS.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
+              size="sm"
+              aria-label={activeMetric.label}
+              aria-description="切换统计指标"
+              className="w-auto min-w-[92px] px-2 sm:w-[104px] sm:px-2.5"
+              placeholder="收款金额"
+              align="start"
+            />
 
             <ToggleGroup
               spacing={0}

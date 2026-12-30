@@ -41,14 +41,7 @@ import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { SecretInput } from "@/components/secret-input";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { OptionSelect } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -1529,7 +1522,7 @@ function BackupAndAdvancedSection({ tab, dirtyRef }: SectionProps) {
                     patch({ interval_seconds: clamp(nextSec, 3600, 604_800) });
                   }}
                 />
-                <Select
+                <OptionSelect
                   items={UNIT_ITEMS}
                   value={unit}
                   disabled={locked}
@@ -1541,20 +1534,10 @@ function BackupAndAdvancedSection({ tab, dirtyRef }: SectionProps) {
                       patch({ unit: next });
                     }
                   }}
-                >
-                  <SelectTrigger aria-label="备份间隔单位" className="w-24 shrink-0">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent align="end" alignItemWithTrigger={false}>
-                    <SelectGroup>
-                      {UNIT_ITEMS.map((item) => (
-                        <SelectItem key={item.value} value={item.value}>
-                          {item.label}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
+                  aria-label="备份间隔单位"
+                  className="w-24 shrink-0"
+                  align="end"
+                />
               </div>
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {BACKUP_PRESETS.map((p) => {
