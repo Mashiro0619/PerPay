@@ -1496,16 +1496,29 @@ describe("pre-release audit UI regressions", () => {
       .spyOn(siteApi, "setOrderRefundMark")
       .mockResolvedValue({ data: makeRefundableOrder(2) } as never);
 
-    renderInRouter(<OrderDetailView orderId="ord_refund_lock" mode="sheet" />);
+    const client = createIsolatedQueryClient();
+    renderInRouter(<OrderDetailView orderId="ord_refund_lock" mode="sheet" />, { client });
 
     await user.click(await screen.findByRole("button", { name: "更多操作" }));
     await user.click(await screen.findByRole("menuitem", { name: /标记.*退款|人工退款标记/ }));
 
+    await user.type(await screen.findByPlaceholderText(/支付宝退款单号/), "测试退款");
+    await user.click(screen.getByRole("switch", { name: "标记为已退款" }));
+
+    vi.mocked(siteApi.fetchOrderDetail).mockRejectedValueOnce(new Error("订单详情读取失败"));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["order-detail"] });
+    });
+    await user.click(await screen.findByRole("button", { name: "重试" }));
     const note = await screen.findByPlaceholderText(/支付宝退款单号/);
-    await user.type(note, "测试退款");
+    expect(note).toHaveValue("测试退款");
+    expect(screen.getByRole("switch", { name: "标记为已退款" })).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "保存标记" })).toBeEnabled();
+
+    await user.click(screen.getByRole("switch", { name: "标记为已退款" }));
     // Background refetch bumps refund_mark.version from 1 -> 2 while modal is open.
     act(() => {
-      appQueryClient.setQueryData(["order-detail", null, "ord_refund_lock"], {
+      client.setQueryData(["order-detail", null, "ord_refund_lock"], {
         data: makeRefundableOrder(2),
       });
     });

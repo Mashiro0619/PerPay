@@ -149,7 +149,7 @@ type OrderDialog =
       orderId: string;
       orderVersion: number;
       markVersion: number;
-      initialNote: string;
+      draft: RefObject<{ marked: boolean; note: string }>;
       match: AdminOrderDetail["reconciliation"]["matches"][number];
     };
 
@@ -446,7 +446,7 @@ function OrderPane({
       orderId: order.order_id,
       orderVersion: order.version,
       markVersion: order.refund_mark.version,
-      initialNote: order.refund_mark.note ?? "",
+      draft: { current: { marked: true, note: order.refund_mark.note ?? "" } },
       match: refundMatch,
     });
   };
@@ -1127,9 +1127,17 @@ function RefundMarkForm({ target, current, changed, saving, onCancel, onSave }: 
   onSave: (marked: boolean, note: string) => void;
 }) {
   // A new opening owns a new snapshot, including during an unfinished exit animation.
-  const initial = () => ({ target, marked: true, note: target?.initialNote ?? "" });
+  const initial = () => ({ target, marked: true, note: "", ...target?.draft.current });
   const [draft, setDraft] = useState(initial);
   if (target && target !== draft.target) setDraft(initial);
+
+  // A failed refetch unmounts the form. Keep edits with this opening without
+  // rendering the entire order on every keystroke.
+  function edit(marked: boolean, note: string) {
+    if (!target) return;
+    target.draft.current = { marked, note };
+    setDraft({ target, marked, note });
+  }
 
   return (
     <form
@@ -1164,7 +1172,7 @@ function RefundMarkForm({ target, current, changed, saving, onCancel, onSave }: 
         <Switch
           id="refund-mark-switch"
           checked={draft.marked}
-          onCheckedChange={(v) => setDraft({ ...draft, marked: Boolean(v) })}
+          onCheckedChange={(v) => edit(Boolean(v), draft.note)}
           disabled={saving}
         />
       </Field>
@@ -1175,7 +1183,7 @@ function RefundMarkForm({ target, current, changed, saving, onCancel, onSave }: 
           rows={3}
           maxLength={500}
           value={draft.note}
-          onChange={(e) => setDraft({ ...draft, note: e.target.value })}
+          onChange={(e) => edit(draft.marked, e.target.value)}
           placeholder="填写支付宝退款单号或说明…"
           disabled={saving}
         />
