@@ -71,7 +71,7 @@ function ThemeColorDot({ hex, accent }: { hex: string | null | undefined; accent
 }
 
 type CreateThemeDraft = { name: string; description: string; cloneAssets: boolean };
-type ThemeDialog = { theme: CheckoutThemeSnapshot; closing?: true } & (
+type ThemeDialog = { theme: CheckoutThemeSnapshot } & (
   | { kind: "overwrite" | "delete" | "preview" }
   | { kind: "sync"; data: CheckoutThemeSyncPreviewEnvelope["data"] }
 );
@@ -95,6 +95,18 @@ interface ThemeLibraryProps {
   onChangeBinding: (themeId: string | null) => void;
 }
 
+// Each portal finishes its own exit, even if the library closes or another action starts.
+function useDialogContent<T>(active: T | null) {
+  const [content, setContent] = useState(active);
+  if (active && active !== content) setContent(active);
+
+  function finish(open: boolean) {
+    if (!open && !active) setContent(null);
+  }
+
+  return [active ?? content, finish] as const;
+}
+
 export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
   const { open, onOpenChange, currentDisplay, currentAssetOwner, disabled } = props;
   // A request may finish after closing the library and editing the draft.
@@ -110,16 +122,17 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
   const [dialog, setDialog] = useState<ThemeDialog | null>(null);
   const [pending, setPending] = useState<string[]>([]);
   const busy = pending.length > 0;
-  const syncPreview = dialog?.kind === "sync" ? dialog : null;
-  const changedSites = syncPreview?.data.sites.filter((site) => site.changed_fields.length) ?? [];
-  const deleteTarget = dialog?.kind === "delete" ? dialog.theme : null;
   const confirming = dialog?.kind === "overwrite" || dialog?.kind === "sync";
+  const deleting = dialog?.kind === "delete";
+  const [confirmation, finishConfirmation] = useDialogContent(confirming ? dialog : null);
+  const [deleteTarget, finishDelete] = useDialogContent(deleting ? dialog.theme : null);
+  const syncPreview = confirmation?.kind === "sync" ? confirmation : null;
+  const changedSites = syncPreview?.data.sites.filter((site) => site.changed_fields.length) ?? [];
   const canSubmit = !syncPreview || changedSites.length > 0;
   const boundThemeId = currentDisplay.checkout_theme_id;
 
   function closeDialog() {
-    // Keep the content stable through exit. A late response cannot close a newer action.
-    setDialog((current) => current && current === dialog ? { ...current, closing: true } : current);
+    setDialog(current => current === dialog ? null : current);
   }
 
   function setOpen(next: boolean) {
@@ -188,7 +201,7 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
   }
 
   function handleOverwrite() {
-    if (dialog?.kind !== "overwrite" || dialog.closing || disabled) return;
+    if (dialog?.kind !== "overwrite" || disabled) return;
     const { theme_id, name, description, revision } = dialog.theme;
     return run(theme_id, "更新主题失败", async () => {
       const { data } = await result(api.updateCheckoutTheme({
@@ -221,8 +234,8 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
   }
 
   function handleSync() {
-    if (!syncPreview || syncPreview.closing || !changedSites.length) return;
-    const { theme, data } = syncPreview;
+    if (dialog?.kind !== "sync" || !changedSites.length) return;
+    const { theme, data } = dialog;
     return run(`sync-${theme.theme_id}`, "同步失败，请重新核对清单", async () => {
       const res = await result(api.syncCheckoutTheme({
         path: { themeId: theme.theme_id },
@@ -256,8 +269,8 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
   }
 
   function handleDelete() {
-    if (!deleteTarget) return;
-    const { theme_id, name, revision } = deleteTarget;
+    if (!deleting) return;
+    const { theme_id, name, revision } = dialog.theme;
     return run(`del-${theme_id}`, "删除主题失败", async () => {
       const { data } = await result(api.deleteCheckoutTheme({
         path: { themeId: theme_id },
@@ -452,17 +465,15 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
       </LibraryContent>
 
       <Dialog
-        open={confirming && !dialog.closing}
+        open={confirming}
         onOpenChange={(next) => {
           if (!next && (!syncPreview || !busy)) closeDialog();
         }}
-        onOpenChangeComplete={(shown) => {
-          if (!shown) setDialog((current) => current?.closing && current.kind !== "delete" ? null : current);
-        }}
+        onOpenChangeComplete={finishConfirmation}
       >
         <DialogContent className={syncPreview ? "flex max-h-[85dvh] flex-col sm:max-w-lg" : "sm:max-w-md"}>
           <DialogHeader>
-            <DialogTitle>{syncPreview ? "同步" : "更新"}主题「{dialog?.theme.name}」</DialogTitle>
+            <DialogTitle>{syncPreview ? "同步" : "更新"}主题「{confirmation?.theme.name}」</DialogTitle>
             <DialogDescription>
               {syncPreview ? (
                 <>
@@ -504,7 +515,8 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
       </Dialog>
 
       <ConfirmDialog
-        open={deleteTarget !== null && !dialog?.closing}
+        open={deleting}
+        onOpenChangeComplete={finishDelete}
         onOpenChange={(o) => !o && closeDialog()}
         title={`删除主题「${deleteTarget?.name ?? ""}」`}
         description={

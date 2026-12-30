@@ -16,6 +16,7 @@ import { Textarea } from "@/components/ui/textarea";
 export function ConfirmDialog({
   open,
   onOpenChange,
+  onOpenChangeComplete,
   title,
   description,
   summary,
@@ -33,6 +34,7 @@ export function ConfirmDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onOpenChangeComplete?: (open: boolean) => void;
   title: string;
   description: string;
   summary?: ReactNode;
@@ -73,6 +75,7 @@ export function ConfirmDialog({
   return (
     <AlertDialog
       open={open}
+      onOpenChangeComplete={onOpenChangeComplete}
       onOpenChange={(next) => !pending && onOpenChange(next)}
     >
       <AlertDialogContent className="data-[size=default]:sm:max-w-md">
