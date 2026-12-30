@@ -998,7 +998,7 @@ describe("checkout controller", () => {
     expect(retryDelay("99999", 1000)).toBe(60000);
   });
 });
-function prepareDownload() {
+function prepareDownload(value = initial()) {
   const callbacks: BlobCallback[] = [];
   const context = mockQrCanvas(true, (callback) => {
     callbacks.push(callback);
@@ -1016,7 +1016,7 @@ function prepareDownload() {
   const click = trackSpy(
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {}),
   );
-  const view = renderCheckout();
+  const view = renderCheckout(value);
   const image = screen.getByAltText("用于支付此订单的支付宝付款二维码");
   Object.defineProperties(image, {
     complete: { configurable: true, value: true },
@@ -1676,6 +1676,39 @@ describe("mobile one-click Alipay launch", () => {
     expect(container.querySelector("[data-qr-image]")).toBeNull();
     expect(screen.queryByRole("button", { name: "打开支付宝" })).not.toBeInTheDocument();
     expect(container.querySelector("[data-checkout-action-feedback]")).not.toHaveTextContent("保存二维码");
+  });
+
+  it("does not redirect a deferred launch after the buyer chooses a QR download", async () => {
+    const navigate = trackSpy(vi.spyOn(alipayLaunch, "navigateToAlipayScheme").mockImplementation(() => {}));
+    const copy = mockTextClipboard();
+    const pending = pendingFetch();
+    const save = prepareDownload(initial({ alipayLaunchAvailable: true }));
+    fireEvent.click(screen.getByRole("button", { name: "打开支付宝" }));
+    expect(copy).toHaveBeenCalledWith("10.01");
+    fireEvent.click(save.container.querySelector("[data-save-payment-qr]")!);
+    save.resolvePng();
+    expect(save.click).toHaveBeenCalledOnce();
+    await pending.settle(response(alipayOrder()));
+    expect(navigate).not.toHaveBeenCalled();
+    expect(save.container.querySelector("[data-qr-toast]")).toHaveTextContent("二维码已开始下载");
+  });
+
+  it.each(["amount", "code"])("retires a launch hint when polling changes the %s", async field => {
+    const order = alipayOrder();
+    mockTextClipboard();
+    const changed = alipayOrder();
+    if (field === "amount") changed.payment_instructions!.payable_amount_cents = 1050;
+    else changed.payment_instructions!.collection_code_payload = "https://qr.alipay.com/fkx67890";
+    stubFetch(() => response(changed));
+    const { container } = renderCheckout(initial({ checkout: order }));
+    const link = screen.getByRole("link", { name: "打开支付宝" });
+    link.addEventListener("click", event => event.preventDefault(), { once: true });
+    await act(async () => { fireEvent.click(link); });
+    const hint = container.querySelector("[data-checkout-action-feedback]");
+    expect(hint).toHaveTextContent("¥10.01");
+    await advance(1500);
+    expect(container.querySelector("[data-payable-amount]")).toHaveTextContent(field === "amount" ? "¥10.50" : "¥10.01");
+    expect(hint).toBeEmptyDOMElement();
   });
 
   it("resets launchingAlipay when preempted by manual query and disables launch while offline", async () => {

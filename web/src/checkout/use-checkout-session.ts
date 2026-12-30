@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { resolveCheckoutDisplay } from "../../../src/shared/checkout-display";
 import { getCheckoutMessages, isResolvedCheckoutLocale, type ResolvedCheckoutLocale } from "../../../src/shared/checkout-i18n";
 import type { CheckoutInitial } from "../../../src/shared/checkout-view";
@@ -8,7 +8,21 @@ import { checkoutLocale, paymentView } from "./payment-view";
 
 const CHECKOUT_LOCALE_STORAGE_KEY = "perpay:checkout-locale";
 
-export function useCheckoutSession(initial: CheckoutInitial, onLeave: () => void) {
+// Clipboard writes and launches have independent lifetimes. The page can
+// lose authority over both while a browser promise is still pending.
+function gesture() {
+  let owner: symbol | undefined;
+  return {
+    begin() {
+      const token = owner = Symbol();
+      return () => token === owner;
+    },
+    cancel() { owner = undefined; },
+  };
+}
+
+export function useCheckoutSession(initial: CheckoutInitial) {
+  const [gestures] = useState(() => ({ launch: gesture(), clipboard: gesture() }));
   const isPreview = Boolean(initial.previewMode);
   const [controller] = useState(() => createCheckoutController(initial));
   const liveState = useSyncExternalStore(
@@ -40,10 +54,13 @@ export function useCheckoutSession(initial: CheckoutInitial, onLeave: () => void
     ? display.auto_return_seconds
     : null;
 
-  const leave = useEffectEvent(onLeave);
   useEffect(() => {
-    if (!isPreview) return controller.start(leave);
-  }, [controller, isPreview]);
+    if (isPreview) return;
+    return controller.start(() => {
+      gestures.launch.cancel();
+      gestures.clipboard.cancel();
+    });
+  }, [controller, isPreview, gestures]);
 
   useEffect(() => {
     if (isPreview) return;
@@ -100,7 +117,7 @@ export function useCheckoutSession(initial: CheckoutInitial, onLeave: () => void
   }
 
   return {
-    isPreview, preview, controller, state, display, locale, messages, status,
+    isPreview, preview, controller, state, display, locale, messages, status, gestures,
     handleLocaleChange, returnLink, autoReturnSeconds, stayOnPage,
     cancelAutoReturn: () => setAutoReturnCancelled(true),
   };
