@@ -62,6 +62,7 @@ export function useCheckoutActions(
 
   async function copyField(field: CopyResult["field"] | "launch", amount = cents) {
     if (isPreview) return false;
+    if (field !== "launch" && launch.phase === "checking") retireLaunch();
     const own = gestures.clipboard.begin();
     const value = field === "orderNo" ? order?.merchant_order_no : (amount / 100).toFixed(2);
     const current = () => {
@@ -96,7 +97,9 @@ export function useCheckoutActions(
     }
     if (event && payload) {
       showHint({ status: "launching", cents, payload });
-      if (await copying && own() && controller.currentPayment()?.collection_code_payload === payload) {
+      const copied = await copying;
+      const current = controller.currentPayment();
+      if (copied && own() && current?.payable_amount_cents === cents && current.collection_code_payload === payload) {
         showHint({ status: "launchingCopied", cents, payload });
       }
       return;

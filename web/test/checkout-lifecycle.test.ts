@@ -1678,6 +1678,23 @@ describe("mobile one-click Alipay launch", () => {
     expect(container.querySelector("[data-checkout-action-feedback]")).not.toHaveTextContent("保存二维码");
   });
 
+  it.each(["amount", "orderNo"])("keeps a newer %s copy ahead of a deferred launch", async field => {
+    const navigate = trackSpy(vi.spyOn(alipayLaunch, "navigateToAlipayScheme").mockImplementation(() => {}));
+    const copy = Promise.withResolvers<void>();
+    mockTextClipboard(vi.fn(async () => {}).mockReturnValueOnce(copy.promise));
+    const pending = pendingFetch();
+    const { container } = renderCheckout(initial({ alipayLaunchAvailable: true }));
+    fireEvent.click(screen.getByRole("button", { name: "打开支付宝" }));
+    await pending.settle(response(alipayOrder()));
+    const selector = field === "amount" ? "[data-payable-amount]" : "[data-merchant-order-no]";
+    await act(async () => { fireEvent.click(container.querySelector(selector)!); });
+    await act(async () => copy.resolve());
+    expect(navigate).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-qr-toast]")).toHaveTextContent(
+      field === "amount" ? "已复制应付金额" : "已复制商家订单号",
+    );
+  });
+
   it("does not redirect a deferred launch after the buyer chooses a QR download", async () => {
     const navigate = trackSpy(vi.spyOn(alipayLaunch, "navigateToAlipayScheme").mockImplementation(() => {}));
     const copy = mockTextClipboard();
