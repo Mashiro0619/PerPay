@@ -87,6 +87,32 @@ describe("manual candidate window query", () => {
     });
   });
 
+  it("rebinds site evidence and current payment history on the same candidate page", () => {
+    withProjection((db) => {
+      order(db, 1, "site_a");
+      order(db, 2, "site_b");
+      ledger(db, 101, 1500, 100);
+      const read = (context: number, siteClientId: string) =>
+        readManualCandidates(db, "ledger-entries", {
+          contextId: id(context), siteClientId, q: "", view: "all", limit: 1, position: null,
+        })!.selections;
+
+      assert.equal(read(1, "site_a")[0]?.id, id(101));
+      db.prepare("INSERT INTO match_candidates VALUES (?, ?)").run(id(101), id(2));
+      assert.deepEqual(read(1, "site_a"), []);
+      assert.equal(read(2, "site_b")[0]?.id, id(101));
+
+      db.exec("BEGIN");
+      db.prepare("INSERT INTO payment_matches VALUES (?, ?, 'SETTLED', 'PRIMARY_SETTLEMENT')").run(id(101), id(2));
+      assert.deepEqual(read(2, "site_b"), []);
+      db.exec("UPDATE payment_matches SET status = 'REVERSED'");
+      assert.equal(read(2, "site_b")[0]?.recommendation?.ledgerMatchCount, 1);
+      db.exec("ROLLBACK");
+      assert.equal(read(2, "site_b")[0]?.recommendation?.ledgerMatchCount, 0);
+      assert.deepEqual(read(1, "site_a"), []);
+    });
+  });
+
   it("uses one covering slot lookup per paired candidate query including cursor pages", () => {
     withProjection((db) => {
       for (const value of [1, 2, 3]) { order(db, value); slot(db, value, 1100, 1800); }

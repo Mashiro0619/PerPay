@@ -1,5 +1,6 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { listSearch } from "../database/list-query.ts";
+import { lastStatement } from "../database/statement.ts";
 import { siteClientIdSchema } from "../sites/model.ts";
 import { accountGenerationKeysSql, identityStatement, readPaymentHistories } from "./payment-identity.ts";
 import { otherSiteLedgerEvidenceSql } from "../sites/admin-scope.ts";
@@ -48,14 +49,18 @@ interface CandidateRow {
 
 const uuid =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-function numericKey(value: string | undefined): number {
+
+// Recommendations already overlap. Keep the two legacy zero fields in the
+// opaque cursor, and bind the same time/ID boundary in both reads.
+function pageBoundary(position: ListPosition | null): SQLInputValue[] {
+  if (!position) return [];
+  const [priority, time, id] = position.keys;
   if (
-    !value ||
-    !/^(0|[1-9][0-9]*)$/.test(value) ||
-    !Number.isSafeInteger(Number(value))
-  )
-    throw new ListQueryError("可能匹配的记录分页游标无效");
-  return Number(value);
+    position.value !== 0 || position.keys.length !== 3 || priority !== "0" ||
+    !time || !/^(0|[1-9][0-9]*)$/.test(time) || !Number.isSafeInteger(Number(time)) ||
+    !id || !uuid.test(id)
+  ) throw new ListQueryError("可能匹配的记录分页游标无效");
+  return [Number(time), id];
 }
 
 function keywordAmount(q: string): number | null {
@@ -102,6 +107,10 @@ const comparison = `
        THEN max(0, ${start} - ${receiptEnd}, l.occurred_at - ${end})
        ELSE abs(l.occurred_at - o.created_at) END AS distance`;
 
+// A dense-price probe and its full fallback can both recur on the next page.
+const probeQuery = lastStatement();
+const pageQuery = lastStatement();
+
 /** Read-only discovery, not automatic matching. Eligibility is rechecked by settleManually's transaction. */
 export function readManualCandidates(
   connection: DatabaseSync,
@@ -123,25 +132,9 @@ export function readManualCandidates(
   ) {
     throw new ListQueryError("人工关联可能匹配的记录查询无效");
   }
-  let probeEnd: SQLInputValue = null;
   const probeSize = Math.max(64, query.limit + 1);
-  let providers: string[] = [];
-  if (paired) {
-    const context = orders
-      ? receiptContext(connection).get({ $probe: recommended ? probeSize : 0 }, contextId)
-      : orderContext(connection).get(contextId);
-    if (!context) return null;
-    if (orders && !context.eligible) return { selections: [], nextPosition: null };
-    if (orders) probeEnd = context.receipt_end!;
-    providers = JSON.parse(String(context.providers)) as string[];
-  }
-  // A fixed order limits candidates to one receiving account and gateway.
-  // Collapse its identical source copies *after* search, so an exception can
-  // still select its precise ledger entry when searching by internal ID.
-  const groupCopies = !orders && providers.length > 1;
-  const id = orders ? "o.order_id" : groupCopies ? "min(l.ledger_entry_id)" : "l.ledger_entry_id";
-  let grouping = groupCopies ? " GROUP BY l.external_event_id" : "";
-  const time = orders ? "o.created_at" : "l.occurred_at";
+  let probeEnd: SQLInputValue = null;
+  let groupCopies = false;
   const predicates = [manualOrderEligibilitySql("o")];
   const parameters: SQLInputValue[] = [];
   let joins = "";
@@ -151,13 +144,23 @@ export function readManualCandidates(
       LEFT JOIN amount_slots s INDEXED BY amount_slots_order_interval_idx ON s.order_id = o.order_id`;
     parameters.push(contextId);
     if (orders) {
+      const receipt = receiptContext(connection).get({ $probe: recommended ? probeSize : 0 }, contextId);
+      if (!receipt) return null;
+      if (!receipt.eligible) return { selections: [], nextPosition: null };
+      probeEnd = receipt.receipt_end!;
       predicates.push(`o.collection_profile_id IN (
         SELECT profile_id FROM collection_profile_provider_accounts
          WHERE provider_account_key IN (SELECT value FROM json_each(?)))`);
-      parameters.push(JSON.stringify(providers));
+      parameters.push(receipt.providers!);
     } else {
+      const order = orderContext(connection).get(contextId);
+      if (!order) return null;
+      // Use the account's time index for one source. Across generations,
+      // collapse copies only after search so a specific entry stays findable.
+      const providers = JSON.parse(String(order.providers)) as string[];
+      groupCopies = providers.length > 1;
       predicates.push(groupCopies ? "l.provider_account_key IN (SELECT value FROM json_each(?))" : "l.provider_account_key = ?");
-      parameters.push(groupCopies ? JSON.stringify(providers) : providers[0]!);
+      parameters.push(groupCopies ? order.providers! : providers[0]!);
       predicates.push(manualLedgerEligibilitySql(connection, "l"));
     }
     if (recommended) {
@@ -202,33 +205,26 @@ export function readManualCandidates(
     ? "0 AS amount_match, 0 AS overlaps, 0 AS distance"
     : recommended ? "1 AS amount_match, 1 AS overlaps, 0 AS distance" : comparison;
 
-  // Every recommendation now overlaps the payment window. Both views page by
-  // time and ID, retaining the two zero fields in the existing opaque cursor.
-  const cursorParameters: SQLInputValue[] = [];
-  if (query.position) {
-    const { value, keys } = query.position;
-    const priority = numericKey(keys[0]);
-    const recordTime = numericKey(keys[1]);
-    if (
-      keys.length !== 3 ||
-      priority !== 0 ||
-      value !== 0 ||
-      !uuid.test(keys[2] ?? "")
-    )
-      throw new ListQueryError("可能匹配的记录分页游标无效");
+  const id = orders ? "o.order_id" : groupCopies ? "min(l.ledger_entry_id)" : "l.ledger_entry_id";
+  const time = orders ? "o.created_at" : "l.occurred_at";
+  const boundary = pageBoundary(query.position);
+  let grouping = groupCopies ? " GROUP BY l.external_event_id" : "";
+  if (boundary.length) {
     const seek = `(${time}, ${id}) < (?, ?)`;
     if (groupCopies) grouping += " HAVING " + seek;
     else predicates.push(seek);
-    cursorParameters.push(recordTime, keys[2]!);
   }
-  parameters.push(...cursorParameters, query.limit + 1);
-  const select = (source: string, args: SQLInputValue[]) => connection.prepare(`
-    SELECT ${id} AS id, o.version AS order_version, o.payment_status, ${time} AS record_time,
-           ${facts}
-      FROM ${source} o ${joins}
-     WHERE ${predicates.join(" AND ")}${grouping}
-     ORDER BY record_time DESC, id DESC LIMIT ?
-  `).all(...args) as unknown as CandidateRow[];
+  parameters.push(...boundary, query.limit + 1);
+  const select = (source: string, ...prefix: SQLInputValue[]) => {
+    const statement = prefix.length ? probeQuery : pageQuery;
+    return statement(connection, `
+      SELECT ${id} AS id, o.version AS order_version, o.payment_status, ${time} AS record_time,
+             ${facts}
+        FROM ${source} o ${joins}
+       WHERE ${predicates.join(" AND ")}${grouping}
+       ORDER BY record_time DESC, id DESC LIMIT ?
+    `).all(...prefix, ...parameters) as unknown as CandidateRow[];
+  };
   // created_at = eligible_from. No later order can overlap this receipt.
   // Probe a bounded prefix in cursor order before sorting a large same-price history.
   let rows: CandidateRow[] = [];
@@ -236,10 +232,10 @@ export function readManualCandidates(
     const recent = `(SELECT * FROM payment_orders WHERE created_at < ?
       ${query.position ? "AND (created_at, order_id) < (?, ?)" : ""}
       ORDER BY created_at DESC, order_id DESC LIMIT ?)`;
-    rows = select(recent, [probeEnd, ...cursorParameters, probeSize, ...parameters]);
+    rows = select(recent, probeEnd, ...boundary, probeSize);
   }
   // Only a full page plus its lookahead proves that older rows cannot affect this page.
-  if (rows.length <= query.limit) rows = select("payment_orders", parameters);
+  if (rows.length <= query.limit) rows = select("payment_orders");
   const selected = rows.slice(0, query.limit);
   const last = selected.at(-1);
   const historyIds = !paired ? [] : orders ? [contextId] : selected.map(row => row.id);
