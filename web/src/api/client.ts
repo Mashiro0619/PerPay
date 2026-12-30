@@ -15,7 +15,7 @@ export const sessionKey = ["session"] as const;
 let sessionGeneration = 0;
 let sessionController = startRequestSession();
 let loggingOut = false;
-const requestGenerations = new WeakMap<Request, number>();
+const requests = new WeakMap<Request, { generation: number; path: string; followsSession: boolean }>();
 const mutationGenerations = new WeakMap<object, number>();
 let restoreSessionHold: string | null = null;
 const restoreSessionListeners = new Set<() => void>();
@@ -98,6 +98,10 @@ export function isAccessLostError(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 401 || error.status === 403);
 }
 
+function clientError(code: string, message: string, response?: Response) {
+  return new ApiError(response, { error: { code, message } });
+}
+
 type PriorityRequestInit = RequestInit & { priority?: "high" | "low" | "auto" };
 
 client.setConfig({
@@ -119,9 +123,11 @@ function startRequestSession() {
       const request = input instanceof Request ? input : null;
       const caller = request?.signal ?? init?.signal;
       caller?.throwIfAborted();
-      const logout = request && new URL(request.url).pathname.endsWith("/session/logout");
+      const info = request && requests.get(request);
+      const logout = request && (info?.path ?? new URL(request.url).pathname).endsWith("/session/logout");
       const unattended = request?.headers.get("X-PerPay-Unattended") === "1";
-      const combine = !logout && caller && caller !== signal &&
+      // A Request constructed with the SDK default already follows this session.
+      const combine = !info?.followsSession && !logout && caller && caller !== signal &&
         typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function";
       if (!unattended && !combine) return globalThis.fetch(input, init);
 
@@ -134,30 +140,31 @@ function startRequestSession() {
   return controller;
 }
 
-client.interceptors.request.use((request) => {
+client.interceptors.request.use((request, options) => {
   request.signal.throwIfAborted();
   const url = new URL(request.url);
   const path = url.pathname;
   if (loggingOut && !path.endsWith("/session/logout")) {
     throw new DOMException("正在退出登录，已取消并发后台请求。", "AbortError");
   }
-  requestGenerations.set(request, sessionGeneration);
+  requests.set(request, {
+    generation: sessionGeneration,
+    path,
+    followsSession: options.signal === sessionController.signal,
+  });
   if (!isSameOriginUrl(url, window.location.href)) {
     throw new Error("管理请求不能发送到其他业务网站。");
   }
   if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
     if (restoreSessionHold !== null) {
-      throw new ApiError(undefined, { error: {
-        code: "maintenance_in_progress",
-        message: "恢复任务已提交，请在系统运维中查看结果，完成后重新登录。",
-      } });
+      throw clientError("maintenance_in_progress", "恢复任务已提交，请在系统运维中查看结果，完成后重新登录。");
     }
     if (
       isReadOnlyDemo()
       && !["/api/admin/v1/session/login", "/api/admin/v1/session/logout", "/api/admin/v1/orders/export", "/api/admin/v1/audit-events/export"].includes(path)
       && !/^\/api\/admin\/v1\/sites\/[^/]+\/orders\/export$/.test(path)
     ) {
-      throw new ApiError(undefined, {error:{code:"demo_read_only",message:"当前操作不可用。"}});
+      throw clientError("demo_read_only", "当前操作不可用。");
     }
     const token = readCsrfToken();
     if (token) request.headers.set("X-CSRF-Token", token);
@@ -173,7 +180,8 @@ function mediaType(response: Response) {
 }
 
 client.interceptors.response.use((response, request, options) => {
-  requireCurrentGeneration(requestGenerations.get(request));
+  const info = requests.get(request);
+  requireCurrentGeneration(info?.generation);
   request.signal.throwIfAborted();
   // The generated auto parser otherwise treats application/JSON as binary.
   if (options.parseAs === "auto" && mediaType(response) === "application/json") options.parseAs = "json";
@@ -181,7 +189,7 @@ client.interceptors.response.use((response, request, options) => {
     response.status === 401 &&
     !loggingOut &&
     restoreSessionHold === null &&
-    !/\/session(?:\/(?:login|logout))?$|\/setup$/.test(new URL(request.url).pathname)
+    !/\/session(?:\/(?:login|logout))?$|\/setup$/.test(info!.path)
   ) {
     window.dispatchEvent(new Event("perpay:session-expired"));
   }
@@ -209,17 +217,16 @@ export function checkedJson<Data>(reply: SdkReply<Data>, generation: number) {
     throw reply.error;
   }
   const response = checkedResponse(reply, generation);
-  if (reply.error !== undefined || (response.status !== 204 && reply.data === undefined)) {
-    throw new ApiError(response, { error: {
-      code: "invalid_response",
-      message: "服务响应未完整读取或无法解析，暂时无法确认结果。请刷新核查，或重试上一次操作。",
-    } });
+  const noContent = response.status === 204;
+  if (reply.error !== undefined || (!noContent && reply.data === undefined)) {
+    throw clientError(
+      "invalid_response",
+      "服务响应未完整读取或无法解析，暂时无法确认结果。请刷新核查，或重试上一次操作。",
+      response,
+    );
   }
-  if (response.status !== 204 && mediaType(response) !== "application/json") {
-    throw new ApiError(response, { error: {
-      code: "invalid_response",
-      message: "服务未返回有效的 JSON，请检查反向代理配置。",
-    } });
+  if (!noContent && mediaType(response) !== "application/json") {
+    throw clientError("invalid_response", "服务未返回有效的 JSON，请检查反向代理配置。", response);
   }
   return { response, data: reply.data as Data };
 }
@@ -300,7 +307,7 @@ export async function csvResult(request: Promise<SdkReply<string>>): Promise<Blo
   const generation = sessionGeneration;
   const { response, data, type } = checkedDownload(await request, generation);
   if (type !== "text/csv" || typeof data !== "string" || !data.length) {
-    throw new ApiError(response, { error: { code: "invalid_response", message: "未收到完整的 CSV 文件，请重试导出。" } });
+    throw clientError("invalid_response", "未收到完整的 CSV 文件，请重试导出。", response);
   }
   // Fetch's UTF-8 decoder removes a BOM; restore it for spreadsheet applications.
   return new Blob(["\uFEFF", data.replace(/^\uFEFF/, "")], {type:"text/csv;charset=utf-8"});

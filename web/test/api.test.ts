@@ -286,6 +286,30 @@ describe("administrator API boundary", () => {
     finally { client.setConfig({ baseUrl: window.location.origin }); }
   });
 
+  it("applies request guards to a transport supplied for an individual operation", async () => {
+    const send = vi.fn(async () => json({ data: [] }));
+    await expect(result(api.getAdministratorSession({
+      baseUrl: "https://untrusted.example.test",
+      fetch: send,
+    }))).rejects.toBeInstanceOf(ApiError);
+    expect(send).not.toHaveBeenCalled();
+
+    const before = document.documentElement.dataset.perpayDemo;
+    document.documentElement.dataset.perpayDemo = "readonly";
+    try {
+      await expect(result(api.updateBackupSettings({
+        body: { revision: 1, interval_seconds: 3600, keep_count: 7 },
+        fetch: send,
+      }))).rejects.toMatchObject({ code: "demo_read_only" });
+      expect(send).not.toHaveBeenCalled();
+      await expect(result(api.listAdministratorOrders({ fetch: send }))).resolves.toEqual({ data: [] });
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      if (before === undefined) delete document.documentElement.dataset.perpayDemo;
+      else document.documentElement.dataset.perpayDemo = before;
+    }
+  });
+
   it("signals expired sessions without treating incorrect login as an expired session", async () => {
     const expired = vi.fn();
     window.addEventListener("perpay:session-expired", expired);
