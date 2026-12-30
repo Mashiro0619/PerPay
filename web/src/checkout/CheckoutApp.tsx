@@ -91,7 +91,7 @@ import {
 import { checkoutCountdown, type createCheckoutController } from "./controller";
 import { checkoutAmount, checkoutLayout, checkoutSummary } from "./checkout-presentation";
 import { useCheckoutSession } from "./use-checkout-session";
-import { useQrDownload } from "./use-qr-download";
+import { usePaymentQr } from "./use-payment-qr";
 import { AlipayLogo } from "./AlipayLogo";
 import type { CheckoutStudioTarget } from "./studio-preview-protocol";
 import "./checkout-layout.css";
@@ -323,11 +323,7 @@ export function CheckoutApp({
     launchToken.current++;
   });
 
-  const [expanded, setExpanded] = useState(false),
-    [supportQrOpen, setSupportQrOpen] = useState(false),
-    [qrFailed, setQrFailed] = useState(false),
-    [qrRetry, setQrRetry] = useState(0),
-    [logoFailed, setLogoFailed] = useState(false),
+  const [supportQrOpen, setSupportQrOpen] = useState(false),
     [launch, setLaunch] = useState<"idle" | "checking" | "attempted">("idle"),
     [blockedBrowser] = useState(() =>
       !isPreview && typeof navigator !== "undefined" && isAlipaySchemeBlockedBrowser(navigator.userAgent),
@@ -338,13 +334,7 @@ export function CheckoutApp({
       copied: boolean;
       value: string;
     } | null>(null);
-  const qrImage = useRef<HTMLImageElement>(null),
-    brandLogoImage = useRef<HTMLImageElement>(null),
-    lastZoomTrigger = useRef<HTMLButtonElement | null>(null),
-    qrRetryButton = useRef<HTMLButtonElement>(null),
-    heading = useRef<HTMLHeadingElement>(null),
-    wasExpanded = useRef(false),
-    launchToken = useRef(0),
+  const launchToken = useRef(0),
     copyToken = useRef(0);
 
   const order = state.order;
@@ -388,7 +378,14 @@ export function CheckoutApp({
   const helpLabel = display.has_custom_help_label ? display.help_label : messages.helpDefaultLabel;
 
   const isPreviewLoadingQr = canPay && !initial.qrUrl;
-  const showQrBlock = canPay || (paymentPaused && expanded);
+  const {
+    heading, qrImage, brandLogoImage, lastZoomTrigger, qrRetryButton, qrSource, qrFailed,
+    expanded, setExpanded, download, canSaveQr, showQrBlock, qrLogoOverlayUrl, logoFailed,
+    failLogo, failQr, retryQr,
+  } = usePaymentQr({
+    url: initial.qrUrl, logoUrl, overlayLogo: display.qr_center_badge === "logo",
+    canPay, paymentPaused, systemName, messages: messages.qr,
+  });
   const directLaunchUrl = order?.payment_instructions?.collection_code_payload
     ? alipayQrLaunchUrl(order.payment_instructions.collection_code_payload)
     : null;
@@ -397,27 +394,7 @@ export function CheckoutApp({
     !blockedBrowser &&
     canPay &&
     (directLaunchUrl !== null || Boolean(initial.alipayLaunchAvailable));
-  const canSaveQr = canPay && !isPreviewLoadingQr && !qrFailed;
   const launchingAlipay = launch === "checking";
-  const isInlineQrUri =
-    initial.qrUrl.startsWith("blob:") || initial.qrUrl.startsWith("data:");
-  const qrSource =
-    initial.qrUrl +
-    (qrRetry && !isInlineQrUri
-      ? (initial.qrUrl.includes("?") ? "&" : "?") + "retry=" + qrRetry
-      : "");
-  const qrLogoOverlayUrl =
-    display.qr_center_badge === "logo" && logoUrl && !logoFailed ? logoUrl : null;
-  const download = useQrDownload(
-    qrImage,
-    canSaveQr,
-    systemName,
-    messages.qr,
-    {
-      enabled: Boolean(qrLogoOverlayUrl),
-      image: brandLogoImage,
-    },
-  );
 
   const {
     layout, twoColumns, splitActive, showcaseActive, fullBleedSplit, showBanner, cardBanner, hasChrome,
@@ -576,17 +553,11 @@ export function CheckoutApp({
 
   useEffect(() => {
     if (!canPay) {
-      launchToken.current += 1;
-      if (!paymentPaused) setExpanded(false);
-      setQrFailed(false);
+      launchToken.current++;
       setLaunch("idle");
       setLaunchHint(null);
-      if (wasExpanded.current && !paymentPaused) heading.current?.focus();
-    } else if (qrFailed && wasExpanded.current) {
-      qrRetryButton.current?.focus();
     }
-    wasExpanded.current = showQrBlock && expanded;
-  }, [canPay, expanded, paymentPaused, qrFailed, showQrBlock]);
+  }, [canPay]);
   useEffect(() => {
     if (state.feedback) {
       setLaunchHint(null);
@@ -602,18 +573,6 @@ export function CheckoutApp({
     const timer = window.setTimeout(() => setLaunchHint(null), 5000);
     return () => window.clearTimeout(timer);
   }, [launchHint?.status, launchHint?.amount, download.clearMessage]);
-  useEffect(() => {
-    const img = brandLogoImage.current;
-    if (logoUrl && img && img.complete && img.naturalWidth === 0) {
-      setLogoFailed(true);
-      return;
-    }
-    setLogoFailed(false);
-  }, [logoUrl]);
-  useEffect(() => {
-    setQrFailed(false);
-    setQrRetry(0);
-  }, [initial.qrUrl]);
   useEffect(() => {
     if (download.message) {
       copyToken.current++;
@@ -648,6 +607,7 @@ export function CheckoutApp({
       >
         {logoUrl && !logoFailed ? (
           <img
+            key={logoUrl}
             ref={!topbar || showTopbarBrand ? brandLogoImage : undefined}
             src={logoUrl}
             alt=""
@@ -656,7 +616,7 @@ export function CheckoutApp({
             decoding={topbar ? "async" : undefined}
             className={cn(topbar && "checkout-brand-logo", "block size-full object-cover")}
             data-checkout-brand-logo
-            onError={() => setLogoFailed(true)}
+            onError={failLogo}
           />
         ) : (
           <WalletCards className={icon ?? undefined} />
@@ -990,10 +950,7 @@ export function CheckoutApp({
             <Button
               ref={qrRetryButton}
               variant="outline"
-              onClick={() => {
-                setQrFailed(false);
-                setQrRetry((retry) => retry + 1);
-              }}
+              onClick={retryQr}
             >
               {messages.qr.failedRetry}
             </Button>
@@ -1034,6 +991,7 @@ export function CheckoutApp({
                   onClick={(event) => openQrDialog(event.currentTarget)}
                 >
                   <img
+                    key={qrSource}
                     ref={qrImage}
                     src={qrSource}
                     width={240}
@@ -1042,21 +1000,18 @@ export function CheckoutApp({
                     className="block h-auto max-w-full bg-white"
                     alt={messages.qr.alt}
                     data-qr-image
-                    onLoad={() => setQrFailed(false)}
-                    onError={() => {
-                      setQrFailed(true);
-                      setExpanded(false);
-                    }}
+                    onError={failQr}
                   />
                 </Button>
               )}
               {qrLogoOverlayUrl && !isPreviewLoadingQr && (
                 <span className="checkout-qr-logo-badge" aria-hidden="true">
                   <img
+                    key={qrLogoOverlayUrl}
                     ref={!showBrand ? brandLogoImage : undefined}
                     src={qrLogoOverlayUrl}
                     alt=""
-                    onError={() => setLogoFailed(true)}
+                    onError={failLogo}
                   />
                 </span>
               )}
@@ -1088,11 +1043,8 @@ export function CheckoutApp({
           brandAccent={brandAccent}
           customBrandColor={hasCustomBrandColor}
           logoCenterUrl={qrLogoOverlayUrl}
-          onImageError={() => {
-            setQrFailed(true);
-            setExpanded(false);
-          }}
-          onLogoError={() => setLogoFailed(true)}
+          onImageError={failQr}
+          onLogoError={failLogo}
         />
       </div>
     );

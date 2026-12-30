@@ -71,6 +71,7 @@ export default function CheckoutQrDialog({
   const actionBusy = copying || saving;
   const qrImage = (
     <img
+      key={qrSource}
       src={qrSource}
       width={640}
       height={640}
@@ -117,7 +118,7 @@ export default function CheckoutQrDialog({
               <div className="checkout-qr-stage-box">
                 {qrImage}
                 <span className="checkout-qr-logo-badge checkout-qr-logo-badge-lg" aria-hidden="true">
-                  <img src={logoCenterUrl} alt="" onError={onLogoError} />
+                  <img key={logoCenterUrl} src={logoCenterUrl} alt="" onError={onLogoError} />
                 </span>
               </div>
             ) : (

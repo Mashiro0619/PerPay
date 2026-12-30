@@ -1,6 +1,7 @@
 import {
   useCallback,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type RefObject,
@@ -104,28 +105,35 @@ export function useQrDownload(
   qrMessages: CheckoutMessages["qr"] = DEFAULT_QR_MESSAGES,
   logoOverlay?: {
     readonly enabled: boolean;
+    readonly src?: string | null;
     readonly image: RefObject<HTMLImageElement | null>;
   },
+  source?: string,
 ) {
   const [status, setStatus] = useState<TransferState>("idle");
-  const [message, setMessage] = useState("");
-  const session = useRef<{ active: Transfer | null } | null>(null);
+  type Message = "copySuccess" | "copyFailed" | "copyUnsupported" | "saveSuccess" | "saveFailed";
+  const [message, setMessage] = useState<Message | null>(null);
+  const logo = logoOverlay?.enabled ? logoOverlay.image : null;
+  const logoSource = logoOverlay?.enabled ? logoOverlay.src : null;
+  const resource = useMemo(() => ({ image, source, logo, logoSource, systemName }),
+    [image, source, logo, logoSource, systemName]);
+  const session = useRef<{ active: Transfer | null; resource: typeof resource } | null>(null);
 
   const cancel = useCallback(() => {
     if (!session.current) return;
     dispose(session.current.active);
     session.current.active = null;
     setStatus("idle");
-    setMessage("");
+    setMessage(null);
   }, []);
   const clearMessage = useCallback(() => {
     clearTimeout(session.current?.active?.messageTimer);
-    setMessage("");
+    setMessage(null);
   }, []);
   useLayoutEffect(() => {
     if (!available) return;
     const events = new AbortController();
-    session.current = { active: null };
+    session.current = { active: null, resource };
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) cancel();
     }, events);
@@ -135,11 +143,11 @@ export function useQrDownload(
       cancel();
       session.current = null;
     };
-  }, [available, cancel]);
+  }, [available, cancel, resource]);
 
   function transfer(mode: "copying" | "saving") {
     const owner = session.current;
-    if (!owner || owner.active?.pending || document.hidden) return;
+    if (owner?.resource !== resource || owner.active?.pending || document.hidden) return;
     dispose(owner.active);
     const work: Transfer = { pending: true };
     owner.active = work;
@@ -147,28 +155,28 @@ export function useQrDownload(
     const copying = mode === "copying";
     const valid = () => owner.active === work && work.pending && !document.hidden;
 
-    function finish(success: boolean, text: string) {
+    function finish(success: boolean, text: Message) {
       if (!valid()) return;
       work.pending = false;
       if (!success) dispose(work);
       setStatus(success && copying ? "copied" : "idle");
       setMessage(text);
-      work.messageTimer = window.setTimeout(() => setMessage(""), success ? 3000 : 3500);
+      work.messageTimer = window.setTimeout(() => setMessage(null), success ? 3000 : 3500);
       if (success && copying) work.copiedTimer = window.setTimeout(() => setStatus("idle"), 2000);
       if (work.url) work.revokeTimer = window.setTimeout(() => revoke(work), 60000);
     }
-    const failed = () => finish(false, copying ? qrMessages.copyFailed : qrMessages.saveFailed);
+    const failed = () => finish(false, copying ? "copyFailed" : "saveFailed");
 
     try {
       if (copying && (typeof navigator === "undefined" ||
           typeof navigator.clipboard?.write !== "function" || typeof ClipboardItem === "undefined")) {
-        return finish(false, qrMessages.copyUnsupported);
+        return finish(false, "copyUnsupported");
       }
       const img = image.current;
       if (!readyImage(img)) return failed();
       const target = document.createElement("canvas");
       work.canvas = target;
-      drawQr(target, img, logoOverlay?.enabled ? logoOverlay.image.current : null);
+      drawQr(target, img, logo?.current ?? null);
 
       const encode = (resolve: (blob: Blob) => void, reject: (error: Error) => void) => {
         target.toBlob((blob) => {
@@ -183,12 +191,12 @@ export function useQrDownload(
         const png = new Promise<Blob>(encode);
         void png.catch(() => undefined);
         const write = navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
-        void Promise.all([png, write]).then(() => finish(true, qrMessages.copySuccess), failed);
+        void Promise.all([png, write]).then(() => finish(true, "copySuccess"), failed);
       } else {
         encode((blob) => {
           try {
             downloadPng(work, blob, systemName);
-            finish(true, qrMessages.saveSuccess);
+            finish(true, "saveSuccess");
           } catch {
             failed();
           }
@@ -203,7 +211,7 @@ export function useQrDownload(
     busy: status === "saving",
     copying: status === "copying",
     copied: status === "copied",
-    message,
+    message: message ? qrMessages[message] : "",
     save: () => transfer("saving"),
     copy: () => transfer("copying"),
     cancel,

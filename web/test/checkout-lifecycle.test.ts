@@ -1114,6 +1114,17 @@ describe("checkout shadcn view and PNG lifecycle", () => {
     expect(screen.queryByText("二维码加载失败")).not.toBeInTheDocument();
     expect(document.querySelector("[data-qr-trigger]")).toBeEnabled();
   });
+  it("discards an encoder result after switching the QR image while payment stays available", () => {
+    const job = prepareDownload();
+    job.startSave();
+    expect(job.callbacks).toHaveLength(1);
+    const changed = initial({ qrUrl: "/api/public/v1/checkouts/pct1_test/qr.svg?v=2" });
+    job.rerender(createElement(CheckoutApp, { initial: changed }));
+    job.resolvePng();
+    expect(job.create).not.toHaveBeenCalled();
+    expect(job.click).not.toHaveBeenCalled();
+  });
+
   it("cannot restart a QR transfer through a saved callback after unmount", () => {
     const image = new Image();
     image.src = initial().qrUrl;
