@@ -514,6 +514,33 @@ it("drains all workers and reports a failed scan invalidation to both shutdown c
   ]);
 });
 
+it("drains diagnostics even when the automatic notification scheduler fails to stop", async t => {
+  const pending = Promise.withResolvers<void>();
+  const aborted = Promise.withResolvers<void>();
+  t.mock.method(ReconciliationScheduler.prototype, "start", async () => {});
+  t.mock.method(WebhookScheduler.prototype, "start", async () => {});
+  t.mock.method(WebhookScheduler.prototype, "stop", async () => { throw new Error("notification stop failed"); });
+  t.mock.method(SiteWebhookProcessor.prototype, "testWebhook", ({ signal }: { signal: AbortSignal }) => {
+    signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+    return pending.promise;
+  });
+  const runtime = new RuntimeController({
+    database: {} as never, orders: { initialize() {} } as never, accounts: () => [],
+    ledger: {} as never, reconciliation: {} as never, webhooks: {} as never, sites: {} as never,
+  });
+  await runtime.start(unconfiguredSettings);
+  const probe = runtime.testSiteWebhook({
+    siteId: "test", revision: 1, notifyUrl: "https://example.test/", signal: new AbortController().signal,
+  });
+  let closed = false;
+  const stop = assert.rejects(runtime.stop().finally(() => { closed = true; }), /notification stop failed/);
+  await aborted.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(closed, false);
+  pending.resolve();
+  await Promise.all([probe, stop]);
+});
+
 it("rejects concurrent retries of the same delivery and aborts in-flight retries on stop", async (t) => {
   t.mock.method(WebhookScheduler.prototype, "start", async () => ({
     reason: "startup", processed: 0, acknowledged: 0, failed: 0, pending: false,

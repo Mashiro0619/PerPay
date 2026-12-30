@@ -1,7 +1,7 @@
 import type { EpayStore } from "../epay/store.ts";
-import {
-  SiteWebhookProcessor, type PreparedWebhookRetry, type SiteRetryWebhookInput, type WebhookDiagnosticInput,
-} from "../notifications/site-processor.ts";
+import type { SiteRetryWebhookInput, WebhookDiagnosticInput } from "../notifications/site-processor.ts";
+import { WebhookWorker, type SiteBatchRetryWebhookInput } from "./webhook-worker.ts";
+export type { SiteBatchRetryWebhookInput } from "./webhook-worker.ts";
 import type { AlipayAccountSnapshot } from "../alipay-accounts/model.ts";
 import type { SiteStore } from "../sites/store.ts";
 import { CheckoutVerifier } from "./checkout-verification.ts";
@@ -26,15 +26,12 @@ import {
   type LedgerStore,
 } from "../ledger/index.ts";
 import {
-  WebhookScheduler,
   WebhookStoreError,
-  type WebhookBatchRetryItemResult,
   type WebhookBatchRetryResult,
   type WebhookDelivery,
   type WebhookSchedulerHealth,
   type WebhookStore,
 } from "../notifications/index.ts";
-import { AdminOperationError } from "../database/admin-operation-store.ts";
 import type { OrderService } from "../orders/service.ts";
 import {
   ReconciliationScheduler,
@@ -77,33 +74,6 @@ function workerHealth(worker: ReconciliationWorker | null): RevisionedReconcilia
   return worker
     ? Object.freeze({ enabled: true, paymentRevision: worker.paymentRevision, ...worker.scheduler.health() })
     : disabledReconciliationHealth;
-}
-
-const MAX_QUEUED_MANUAL_WEBHOOK_RETRIES = 200;
-
-type QueuedRetry = SiteRetryWebhookInput & { siteId: string };
-
-interface WebhookWorker {
-  readonly scheduler: WebhookScheduler;
-  readonly service: SiteWebhookProcessor;
-  readonly abort: AbortController;
-  readonly tasks: Set<Promise<unknown>>;
-  readonly inFlight: Set<string>;
-  readonly queue: Map<string, QueuedRetry>;
-}
-
-function assertNotRetrying(worker: WebhookWorker, deliveryId: string) {
-  if (worker.inFlight.has(deliveryId) || worker.queue.has(deliveryId)) {
-    throw new WebhookStoreError("webhook_delivery_state_conflict", "该通知已在重试队列中");
-  }
-}
-
-export interface SiteBatchRetryWebhookInput {
-  readonly expectedClientId?: string | undefined;
-  readonly deliveryIds: readonly string[];
-  readonly actorId: string;
-  readonly requestId?: string | undefined;
-  readonly remoteAddressHash?: string | undefined;
 }
 
 /** Owns every background worker that depends on mutable business settings. */
@@ -289,7 +259,7 @@ export class RuntimeController {
   }
 
   webhookHealth(): WebhookSchedulerHealth {
-    if (this.#webhook) return this.#webhook.scheduler.health();
+    if (this.#webhook) return this.#webhook.health();
     const counts = this.#services.webhooks.counts();
     return Object.freeze({
       ...disabledWebhookHealth,
@@ -322,7 +292,7 @@ export class RuntimeController {
   }
 
   async triggerWebhook(reason: string): Promise<void> {
-    await this.#webhook?.scheduler.trigger(reason);
+    await this.#webhook?.trigger(reason);
   }
 
   #activeWebhook(): WebhookWorker {
@@ -333,103 +303,15 @@ export class RuntimeController {
   }
 
   async testSiteWebhook(input: WebhookDiagnosticInput) {
-    const { service, abort, tasks } = this.#activeWebhook();
-    const test = service.testWebhook({ ...input, signal: AbortSignal.any([input.signal, abort.signal]) });
-    tasks.add(test);
-    try { return await test; }
-    finally { tasks.delete(test); }
+    return this.#activeWebhook().testWebhook(input);
   }
 
   retryWebhookDelivery(input: SiteRetryWebhookInput): WebhookDelivery {
-    const worker = this.#activeWebhook();
-    assertNotRetrying(worker, input.deliveryId);
-    const retry = worker.service.retryDelivery(input);
-    this.#launchManualWebhookRetry(worker, retry);
-    return retry.delivery;
+    return this.#activeWebhook().retryDelivery(input);
   }
 
   retryWebhookDeliveriesBatch(input: SiteBatchRetryWebhookInput): WebhookBatchRetryResult {
-    const worker = this.#activeWebhook();
-    const { deliveryIds, ...context } = input;
-    const prepared: PreparedWebhookRetry[] = [];
-    const queued: QueuedRetry[] = [];
-    const reserved = new Set<string>();
-
-    const result = this.#services.webhooks.acceptBatchRetry({ ...context, now: safeNow(this.#clock()) }, claim => {
-      const items: WebhookBatchRetryItemResult[] = [];
-      const siteIds = new Set<string>();
-      for (const deliveryId of new Set(deliveryIds)) {
-        try {
-          assertNotRetrying(worker, deliveryId);
-          const request = { ...context, deliveryId, recordAudit: false };
-          const retry = worker.service.retryDelivery(request, claim, reserved);
-          if (retry.execute) {
-            reserved.add(retry.siteId);
-            prepared.push(retry);
-          } else {
-            if (worker.queue.size + queued.length >= MAX_QUEUED_MANUAL_WEBHOOK_RETRIES) {
-              throw new WebhookStoreError("webhook_unavailable", "批量重试队列已满，请稍后再试");
-            }
-            queued.push({ ...request, siteId: retry.siteId });
-          }
-          siteIds.add(retry.siteId);
-          items.push({
-            deliveryId,
-            outcome: retry.execute ? "started" : "queued",
-            delivery: retry.delivery,
-            code: null,
-            message: null,
-          });
-        } catch (error) {
-          if (!(error instanceof WebhookStoreError || error instanceof AdminOperationError)) throw error;
-          items.push({ deliveryId, outcome: "skipped", delivery: null, code: error.code, message: error.message });
-        }
-      }
-      const startedCount = prepared.length;
-      const queuedCount = queued.length;
-      const acceptedCount = startedCount + queuedCount;
-      return {
-        result: { acceptedCount, startedCount, queuedCount, skippedCount: items.length - acceptedCount, items },
-        siteIds,
-      };
-    });
-
-    // Publish only after the transaction commits. Queued requests retain no credentials.
-    for (const request of queued) worker.queue.set(request.deliveryId, request);
-    for (const retry of prepared) this.#launchManualWebhookRetry(worker, retry);
-    this.#drainManualWebhookRetryQueue();
-    return result;
-  }
-
-  #launchManualWebhookRetry(worker: WebhookWorker, retry: PreparedWebhookRetry): void {
-    const { deliveryId } = retry.delivery;
-    worker.inFlight.add(deliveryId);
-    const task = retry.execute(worker.abort.signal)
-      .catch((error: unknown) => {
-        this.#logError("webhook_manual_retry_failed", error, { delivery_id: deliveryId });
-      })
-      .finally(() => {
-        worker.tasks.delete(task);
-        worker.inFlight.delete(deliveryId);
-        this.#drainManualWebhookRetryQueue();
-      });
-    worker.tasks.add(task);
-  }
-
-  #drainManualWebhookRetryQueue(): void {
-    const worker = this.#webhook;
-    if (!worker) return;
-    for (const [deliveryId, request] of worker.queue) {
-      if (this.#shutdown || this.#transitioning) return;
-      if (!worker.service.canDispatch(request.siteId)) continue;
-      worker.queue.delete(deliveryId);
-      try {
-        this.retryWebhookDelivery(request);
-      } catch (error) {
-        if (error instanceof WebhookStoreError || error instanceof AdminOperationError) continue;
-        this.#logError("webhook_manual_retry_failed", error, { delivery_id: deliveryId });
-      }
-    }
+    return this.#activeWebhook().retryBatch(input);
   }
 
   assertProviderSwitchAllowed(
@@ -532,7 +414,7 @@ export class RuntimeController {
       // A later pause closes admission immediately, before its queued stop runs.
       if (this.#pauseVersion === pauseVersion) {
         this.#transitioning = false;
-        this.#drainManualWebhookRetryQueue();
+        this.#webhook?.drain();
       }
     } catch (error) {
       this.#transitioning = true;
@@ -574,9 +456,7 @@ export class RuntimeController {
     const worker = this.#webhook;
     if (!worker) return;
     this.#webhook = null;
-    worker.queue.clear();
-    worker.abort.abort();
-    await Promise.allSettled([worker.scheduler.stop(), ...worker.tasks]);
+    await worker.stop();
   }
 
   #createLedgerScheduler(account: AlipayAccountSnapshot): LedgerIngestScheduler {
@@ -710,45 +590,21 @@ export class RuntimeController {
 
   async #installWebhookScheduler(): Promise<void> {
     if (!this.#started || this.#shutdown) return;
-    const service = new SiteWebhookProcessor({
-      onAvailable: () => this.#drainManualWebhookRetryQueue(),
+    const worker: WebhookWorker = new WebhookWorker({
       sites: this.#services.sites,
       webhooks: this.#services.webhooks,
       epay: this.#services.epay,
-      clock: this.#clock,
       activity: this.#services.activity,
-    });
-    const scheduler = new WebhookScheduler({
-      activity: this.#services.activity,
-      service,
-      store: this.#services.webhooks,
-      intervalMilliseconds: 1_000,
-      maximumDeliveriesPerRun: 32,
       clock: this.#clock,
-      onResult: (result, health) => {
-        if (result.reason === "scheduled" && result.processed === 0) return;
-        console.log(JSON.stringify({
-          level: result.failed > 0 || health.state === "degraded" ? "warn" : "info",
-          event: "webhook_delivery_finished",
-          reason: result.reason,
-          processed: result.processed,
-          acknowledged: result.acknowledged,
-          failed: result.failed,
-          pending: result.pending,
-          dead_letters: health.deadLetters,
-        }));
-      },
-      onUnexpectedError: (error) => this.#logError("webhook_scheduler_failed", error),
+      canDispatch: () => this.#webhook === worker && !this.#shutdown && !this.#transitioning,
+      onError: (event, error, details) => this.#logError(event, error, details),
     });
-    this.#webhook = {
-      service, scheduler, abort: new AbortController(),
-      tasks: new Set(), inFlight: new Set(), queue: new Map(),
-    };
+    this.#webhook = worker;
     try {
-      void scheduler.start().catch(error => this.#logError("webhook_scheduler_startup_failed", error));
+      worker.start();
     } catch (error) {
       this.#webhook = null;
-      await scheduler.stop().catch(() => undefined);
+      await worker.stop().catch(() => undefined);
       throw error;
     }
   }

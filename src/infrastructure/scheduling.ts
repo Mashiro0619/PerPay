@@ -71,9 +71,9 @@ export class SchedulerRuns<T> {
   get size() { return this.#active.size; }
   get current() { return this.#active.values().next().value; }
 
-  run(start: () => Promise<T>, released?: () => void): Promise<T> {
+  run<R extends T>(start: () => Promise<R>, released?: () => void): Promise<R> {
     if (this.#stopped) return Promise.reject(new Error("scheduler is stopped"));
-    const task = Promise.withResolvers<T>();
+    const task = Promise.withResolvers<R>();
     const result = task.promise.finally(() => {
       this.#active.delete(result);
       released?.();
@@ -84,7 +84,7 @@ export class SchedulerRuns<T> {
     return result;
   }
 
-  stop(cancel: () => void, finish: () => void | Promise<void>): Promise<void> {
+  stop(cancel: () => void | Promise<void>, finish?: () => void | Promise<void>): Promise<void> {
     if (this.#closing) return this.#closing;
     const drain = Promise.withResolvers<void>();
     this.#stopped = true;
@@ -96,8 +96,8 @@ export class SchedulerRuns<T> {
     return drain.promise;
   }
 
-  async #drain(cancel: () => void, finish: () => void | Promise<void>) {
-    try { cancel(); } finally { await Promise.allSettled(this.#active); }
-    await finish();
+  async #drain(cancel: () => void | Promise<void>, finish?: () => void | Promise<void>) {
+    try { await cancel(); } finally { await Promise.allSettled(this.#active); }
+    await finish?.();
   }
 }
