@@ -637,17 +637,6 @@ function invalidDisplay(): never {
   throw new TypeError("checkout display response is invalid");
 }
 
-function optionalText(value: unknown, maxLength = CHECKOUT_TEXT_MAX_LENGTH) {
-  if (value === undefined) return null;
-  const text = normalizeCheckoutOptionalText(value, maxLength);
-  return text === undefined ? invalidDisplay() : text;
-}
-
-function optionalBoolean(value: unknown, fallback = true): boolean {
-  if (value === undefined) return fallback;
-  return typeof value === "boolean" ? value : invalidDisplay();
-}
-
 type DisplaySource =
   | { response: Record<string, unknown> }
   | { render: Partial<PublicCheckoutDisplay> };
@@ -674,10 +663,24 @@ function displayFields(
     return strict ? invalidDisplay() : fallback;
   }
 
+  // Render inputs are typed. Validate API text and reject explicit null flags
+  // while still allowing missing fields from older releases.
+  function flag(value: unknown, rule: typeof enabled) {
+    if (!strict) return (value ?? rule.initial) as boolean;
+    if (value === undefined) return rule.initial;
+    return typeof value === "boolean" ? value : invalidDisplay();
+  }
+
+  function copy(value: unknown, rule: ReturnType<typeof text>) {
+    if (!strict) return (value ?? null) as string | null;
+    return normalized(value, normalizeCheckoutOptionalText(value, rule.limit), null);
+  }
+
   function color(value: unknown) {
     return normalized(value, normalizeCheckoutHexColor(value), null);
   }
 
+  const fields = CHECKOUT_FIELDS;
   const css = item.custom_css;
   if (strict && css !== null && css !== undefined && typeof css !== "string") invalidDisplay();
   const badges = normalizeCheckoutStringList(
@@ -689,7 +692,7 @@ function displayFields(
   return {
     theme_mode: themeModeOption.read(item.theme_mode, strict),
     desktop_layout: desktopLayoutOption.read(item.desktop_layout, strict),
-    split_reverse: render ? render.split_reverse ?? false : optionalBoolean(item.split_reverse, false),
+    split_reverse: flag(item.split_reverse, fields.checkout_split_reverse),
     brand_accent: brandAccentOption.read(item.brand_accent, strict),
     brand_color: color(item.brand_color),
     brand_secondary_color: color(item.brand_secondary_color),
@@ -703,7 +706,7 @@ function displayFields(
     font_style: fontStyleOption.read(item.font_style, strict),
     amount_emphasis: amountEmphasisOption.read(item.amount_emphasis, strict),
     button_style: buttonStyleOption.read(item.button_style, strict),
-    button_pill: render ? render.button_pill ?? false : optionalBoolean(item.button_pill, false),
+    button_pill: flag(item.button_pill, fields.checkout_button_pill),
     logo_version: checked(item.logo_version, isCheckoutLogoVersion, null),
     logo_shape: logoShapeOption.read(item.logo_shape, strict),
     qr_dot_style: qrDotStyleOption.read(item.qr_dot_style, strict),
@@ -719,68 +722,42 @@ function displayFields(
     banner_version: checked(item.banner_version, isCheckoutAssetVersion, null),
     background_version: checked(item.background_version, isCheckoutAssetVersion, null),
     support_qr_version: checked(item.support_qr_version, isCheckoutAssetVersion, null),
-    support_qr_label: render
-      ? render.support_qr_label ?? null
-      : optionalText(item.support_qr_label, CHECKOUT_SUPPORT_QR_LABEL_MAX_LENGTH),
+    support_qr_label: copy(item.support_qr_label, fields.checkout_support_qr_label),
     locale: localeOption.read(item.locale, strict),
-    show_locale_toggle: render
-      ? render.show_locale_toggle ?? false
-      : optionalBoolean(item.show_locale_toggle, false),
+    show_locale_toggle: flag(item.show_locale_toggle, fields.checkout_show_locale_toggle),
     auto_return_seconds: checked(
       item.auto_return_seconds,
       isCheckoutAutoReturnSeconds,
       DEFAULT_CHECKOUT_AUTO_RETURN_SECONDS,
     ),
     name: identity.name,
-    subtitle: render
-      ? render.subtitle ?? null
-      : optionalText(item.subtitle, CHECKOUT_SUBTITLE_MAX_LENGTH),
+    subtitle: copy(item.subtitle, fields.checkout_subtitle),
     help_url: identity.help_url,
-    help_label: render
-      ? render.help_label ?? null
-      : optionalText(item.help_label, CHECKOUT_HELP_LABEL_MAX_LENGTH),
-    show_brand: render ? render.show_brand ?? true : optionalBoolean(item.show_brand),
+    help_label: copy(item.help_label, fields.checkout_help_label),
+    show_brand: flag(item.show_brand, fields.checkout_show_brand),
     show_product_name: identity.show_product_name,
-    show_merchant_order_no: render
-      ? render.show_merchant_order_no ?? true
-      : optionalBoolean(item.show_merchant_order_no),
+    show_merchant_order_no: flag(item.show_merchant_order_no, fields.checkout_show_merchant_order_no),
     // Historic visibility flags can suppress custom copy, never mandatory payment guidance.
-    show_countdown: !strict || optionalBoolean(item.show_countdown),
-    show_amount_adjustment: !strict || optionalBoolean(item.show_amount_adjustment),
-    show_alipay_launch: render
-      ? render.show_alipay_launch ?? true
-      : optionalBoolean(item.show_alipay_launch),
-    show_theme_toggle: render
-      ? render.show_theme_toggle ?? false
-      : optionalBoolean(item.show_theme_toggle, false),
-    show_payment_instructions: !strict || optionalBoolean(item.show_payment_instructions),
-    show_expired_detail: render
-      ? render.show_expired_detail ?? true
-      : optionalBoolean(item.show_expired_detail),
-    show_disputed_detail: render
-      ? render.show_disputed_detail ?? true
-      : optionalBoolean(item.show_disputed_detail),
-    show_closed_detail: render
-      ? render.show_closed_detail ?? true
-      : optionalBoolean(item.show_closed_detail),
-    payment_instructions: render
-      ? render.show_payment_instructions === false ? null : render.payment_instructions ?? null
-      : optionalText(item.payment_instructions),
-    adjustment_hint: render
-      ? render.show_amount_adjustment === false ? null : render.adjustment_hint ?? null
-      : optionalText(item.adjustment_hint),
-    notice: render ? render.notice ?? null : optionalText(item.notice),
+    show_countdown: !strict || flag(item.show_countdown, fields.checkout_show_countdown),
+    show_amount_adjustment: !strict || flag(item.show_amount_adjustment, fields.checkout_show_amount_adjustment),
+    show_alipay_launch: flag(item.show_alipay_launch, fields.checkout_show_alipay_launch),
+    show_theme_toggle: flag(item.show_theme_toggle, fields.checkout_show_theme_toggle),
+    show_payment_instructions: !strict || flag(item.show_payment_instructions, fields.checkout_show_payment_instructions),
+    show_expired_detail: flag(item.show_expired_detail, fields.checkout_show_expired_detail),
+    show_disputed_detail: flag(item.show_disputed_detail, fields.checkout_show_disputed_detail),
+    show_closed_detail: flag(item.show_closed_detail, fields.checkout_show_closed_detail),
+    payment_instructions: render?.show_payment_instructions === false
+      ? null
+      : copy(item.payment_instructions, fields.checkout_payment_instructions),
+    adjustment_hint: render?.show_amount_adjustment === false
+      ? null
+      : copy(item.adjustment_hint, fields.checkout_adjustment_hint),
+    notice: copy(item.notice, fields.checkout_notice),
     notice_tone: noticeToneOption.read(item.notice_tone, strict),
     trust_badges: normalized(item.trust_badges, badges, []),
-    pay_heading: render
-      ? render.pay_heading ?? null
-      : optionalText(item.pay_heading, CHECKOUT_PAY_HEADING_MAX_LENGTH),
-    query_button_label: render
-      ? render.query_button_label ?? null
-      : optionalText(item.query_button_label, CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH),
-    footer_text: render
-      ? render.footer_text ?? null
-      : optionalText(item.footer_text, CHECKOUT_FOOTER_TEXT_MAX_LENGTH),
+    pay_heading: copy(item.pay_heading, fields.checkout_pay_heading),
+    query_button_label: copy(item.query_button_label, fields.checkout_query_button_label),
+    footer_text: copy(item.footer_text, fields.checkout_footer_text),
     highlights: normalized(item.highlights, highlights, []),
     faq: normalized(item.faq, normalizeCheckoutFaqList(item.faq), []),
     confirmed_guide: normalized(item.confirmed_guide, normalizeCheckoutConfirmedGuide(item.confirmed_guide), null),
@@ -794,10 +771,10 @@ function displayFields(
       normalizeCheckoutBlockOrder(item.payment_blocks, CHECKOUT_PAYMENT_BLOCKS),
       DEFAULT_CHECKOUT_PAYMENT_BLOCKS,
     ),
-    confirmed_detail: render ? render.confirmed_detail ?? null : optionalText(item.confirmed_detail),
-    expired_detail: render ? render.expired_detail ?? null : optionalText(item.expired_detail),
-    disputed_detail: render ? render.disputed_detail ?? null : optionalText(item.disputed_detail),
-    closed_detail: render ? render.closed_detail ?? null : optionalText(item.closed_detail),
+    confirmed_detail: copy(item.confirmed_detail, fields.checkout_confirmed_detail),
+    expired_detail: copy(item.expired_detail, fields.checkout_expired_detail),
+    disputed_detail: copy(item.disputed_detail, fields.checkout_disputed_detail),
+    closed_detail: copy(item.closed_detail, fields.checkout_closed_detail),
   };
 }
 
