@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useMemo, type ReactNode } from "react";
+import { lazy, memo, Suspense, useLayoutEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import { useAuth } from "@/context/auth";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router";
@@ -733,7 +733,12 @@ export function OverviewPage() {
           ) : recentOrders.length === 0 ? (
             <TabEmptyPanel title="暂无订单" description="等待业务网站创建订单。" />
           ) : (
-            <RecentOrders rows={recentOrders} activeId={orderSheet.activeId} select={orderSheet.setActive} />
+            <RecentOrders
+              rows={recentOrders}
+              activeId={orderSheet.activeId}
+              select={orderSheet.setActive}
+              todayIso={todayIso}
+            />
           )}
         </TabsContent>
 
@@ -825,18 +830,31 @@ export function OverviewPage() {
 }
 
 function RecentOrders({
-  rows, activeId, select,
+  rows, activeId, select, todayIso,
 }: {
+  todayIso: string;
   rows: readonly AdminOrderSummary[];
   activeId: string | null;
   select: (id: string) => void;
 }) {
   const { siteId, siteName } = useWorkspace();
-  const [container, wide] = useWideLayout();
-  const orderSite = (row: AdminOrderSummary) => row.site_name ?? siteName(row.api_client_id);
+  const [container, wide] = useWideLayout(null);
+  const committed = useRef(select);
+  useLayoutEffect(() => { committed.current = select; }, [select]);
+  const items = wide === null ? null : rows.map((row) => (
+    <RecentOrder
+      key={row.order_id}
+      row={row}
+      day={todayIso}
+      site={siteId ? undefined : row.site_name ?? siteName(row.api_client_id)}
+      wide={wide}
+      isActive={wide && activeId === row.order_id}
+      select={committed}
+    />
+  ));
   return (
     <div ref={container} className="overflow-hidden rounded-lg border bg-card @min-[56rem]/main:[--wide-layout:wide]">
-      {wide ? (
+      {wide === null ? null : wide ? (
         <Table containerLabel="近期订单">
           <TableHeader className="bg-muted">
             <TableRow className="hover:bg-transparent">
@@ -848,83 +866,87 @@ function RecentOrders({
               <TableHead className="pr-4 text-right">创建时间</TableHead>
             </TableRow>
           </TableHeader>
-          <TableBody>
-            {rows.map((row) => {
-              const isActive = activeId === row.order_id;
-
-              return (
-                <TableRow
-                  key={row.order_id}
-                  data-state={isActive ? "selected" : undefined}
-                  onClick={(e) => {
-                    if (!isInteractiveTarget(e.target)) select(row.order_id);
-                  }}
-                  className="h-12 cursor-pointer"
-                >
-                  <TableCell className="max-w-[260px] pl-4 font-medium">
-                    <Button
-                      data-detail-trigger={row.order_id}
-                      type="button"
-                      variant="link"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        select(row.order_id);
-                      }}
-                      className="h-auto max-w-full justify-start p-0 text-left font-medium text-foreground"
-                    >
-                      <span className="truncate">{row.product_name}</span>
-                    </Button>
-                  </TableCell>
-                  <TableCell className="max-w-[210px] text-muted-foreground">
-                    <CopyText
-                      subtle
-                      value={row.merchant_order_no}
-                      label="商户单号"
-                      className="max-w-full"
-                    />
-                  </TableCell>
-                  {!siteId && (
-                    <TableCell className="max-w-[160px] truncate text-sm text-muted-foreground">
-                      {orderSite(row)}
-                    </TableCell>
-                  )}
-                  <TableCell>
-                    <StatusPill {...orderStatusProps(row)} size="xs" />
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    <OrderAmount order={row} />
-                  </TableCell>
-                  <TableCell
-                    title={preciseDateTime(row.created_at)}
-                    className="pr-4 text-right text-xs text-muted-foreground tabular-nums"
-                  >
-                    {compactDateTime(row.created_at)}
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
+          <TableBody>{items}</TableBody>
         </Table>
       ) : (
-        <ul className="divide-y">
-          {rows.map((row) => (
-            <li key={row.order_id}>
-              <Button
-                type="button"
-                variant="ghost"
-                data-detail-trigger={row.order_id}
-                onClick={() => select(row.order_id)}
-                className="flex h-auto w-full flex-col items-stretch rounded-none border-0 px-3 py-3 text-left whitespace-normal hover:bg-muted/45 focus-visible:ring-2 focus-visible:ring-inset"
-              >
-                <MobileOrderSummary order={row} site={siteId ? undefined : orderSite(row)} />
-              </Button>
-            </li>
-          ))}
-        </ul>
+        <ul className="divide-y">{items}</ul>
       )}
     </div>
   );
 }
+
+const RecentOrder = memo(function RecentOrder({ row, site, wide, isActive, select }: {
+  row: AdminOrderSummary;
+  site: string | undefined;
+  wide: boolean;
+  isActive: boolean;
+  // Relative day labels must refresh at Beijing midnight even when the order is unchanged.
+  day: string;
+  select: RefObject<(id: string) => void>;
+}) {
+  if (!wide) return (
+    <li>
+      <Button
+        type="button"
+        variant="ghost"
+        data-detail-trigger={row.order_id}
+        onClick={() => select.current(row.order_id)}
+        className="flex h-auto w-full flex-col items-stretch rounded-none border-0 px-3 py-3 text-left whitespace-normal hover:bg-muted/45 focus-visible:ring-2 focus-visible:ring-inset"
+      >
+        <MobileOrderSummary order={row} site={site} />
+      </Button>
+    </li>
+  );
+  return (
+    <TableRow
+      data-state={isActive ? "selected" : undefined}
+      onClick={(e) => {
+        if (!isInteractiveTarget(e.target)) select.current(row.order_id);
+      }}
+      className="h-12 cursor-pointer"
+    >
+      <TableCell className="max-w-[260px] pl-4 font-medium">
+        <Button
+          data-detail-trigger={row.order_id}
+          type="button"
+          variant="link"
+          onClick={(e) => {
+            e.stopPropagation();
+            select.current(row.order_id);
+          }}
+          className="h-auto max-w-full justify-start p-0 text-left font-medium text-foreground"
+        >
+          <span className="truncate">{row.product_name}</span>
+        </Button>
+      </TableCell>
+      <TableCell className="max-w-[210px] text-muted-foreground">
+        <CopyText
+          subtle
+          value={row.merchant_order_no}
+          label="商户单号"
+          className="max-w-full"
+        />
+      </TableCell>
+      {site !== undefined && (
+        <TableCell className="max-w-[160px] truncate text-sm text-muted-foreground">
+          {site}
+        </TableCell>
+      )}
+      <TableCell>
+        <StatusPill {...orderStatusProps(row)} size="xs" />
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        <OrderAmount order={row} />
+      </TableCell>
+      <TableCell
+        title={preciseDateTime(row.created_at)}
+        className="pr-4 text-right text-xs text-muted-foreground tabular-nums"
+      >
+        {compactDateTime(row.created_at)}
+      </TableCell>
+    </TableRow>
+  );
+});
 
 const SiteRanking = memo(function SiteRanking({ overview, range }: { overview: ListSiteOverviewResponse; range: RangeDays }) {
   const navigate = useNavigate();

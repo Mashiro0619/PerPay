@@ -44,9 +44,10 @@ export function useTableCards() {
 }
 
 // Read the same container query as the layout, including rem and sidebar changes.
-export function useWideLayout() {
+// Lists can defer mounting either layout until the first container measurement.
+export function useWideLayout<T extends false | null = false>(initial?: T) {
   const container = useRef<HTMLDivElement>(null);
-  const [wide, setWide] = useState(false);
+  const [wide, setWide] = useState<boolean | T>(initial === undefined ? false : initial);
   useLayoutEffect(() => {
     const element = container.current!;
     const update = () => setWide(getComputedStyle(element).getPropertyValue("--wide-layout").trim() === "wide");
