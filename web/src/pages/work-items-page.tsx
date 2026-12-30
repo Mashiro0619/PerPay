@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { shortcutBlocked, useWindowShortcut } from "@/hooks/use-window-shortcut";
+import { useMemo } from "react";
+import { useWorkFocus } from "@/features/work-items/use-work-focus";
 import { RestoreButton, useWorkRows, WorkItemQueue } from "@/features/work-items/work-item-queue";
-import { Link, useNavigate } from "react-router";
+import { Link } from "react-router";
 import {
   ArrowUpRightIcon,
   ChevronDownIcon,
@@ -22,7 +22,7 @@ import {
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { cursorPagination, ErrorPaginationBar } from "@/components/data-table";
 import { useSiteFilter } from "@/components/list-controls";
-import { DetailLinks, useDetailSelection, useRelatedDetails } from "@/components/detail-navigation";
+import { DetailLinks } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
 import { MultiFacetedFilter } from "@/components/faceted-filter";
@@ -89,19 +89,6 @@ const SORT_ITEMS: ReadonlyArray<{ value: WorkItemSortKey; label: string }> = [
   { value: "created_at", label: "按创建时间" },
 ];
 
-function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  if (
-    target.closest(
-      "input, textarea, select, [contenteditable='true'], [role='dialog'], [role='alertdialog'], [role='combobox'], [role='listbox'], [role='menu'], [data-slot='select-trigger']",
-    )
-  ) {
-    return true;
-  }
-  return shortcutBlocked("all");
-}
-
 const WORK_ITEM_PARAM_DEFAULTS = {
   type: "ALL",
   visibility: "ACTIVE",
@@ -109,7 +96,6 @@ const WORK_ITEM_PARAM_DEFAULTS = {
 } as const;
 
 export function WorkItemsPage() {
-  const navigate = useNavigate();
   const {
     searchParams,
     searchRef,
@@ -142,28 +128,12 @@ export function WorkItemsPage() {
     limit: 50,
   }, fetchWorkItems);
   const tabScrollRef = useScrollFade<HTMLDivElement>(typeFilter);
-  const { owner } = paging;
-  const [splitKey, setSplitKey] = useState<string | null>(null);
-  const [mobileSheetKey, setMobileSheetKey] = useDetailSelection();
-  const relatedOpen = useRelatedDetails().length > 0;
-  const position = useRef({ owner, split: 0, sheet: 0 });
-
+  const page = JSON.stringify(paging.queryKey);
   const [toolbar, isDesktopSplit] = useWideLayout();
-  // Preserve the rail across layout changes, but never across an empty result.
-  const railScroll = useRef(0);
-  const restoreRail = useCallback((node: HTMLDivElement | null) => {
-    if (!node) return;
-    node.scrollTop = railScroll.current;
-    return () => { railScroll.current = node.scrollTop; };
-  }, []);
-  const queueRailRef = useRef<HTMLDivElement | null>(null);
-  const inspectorBodyRef = useRef<HTMLDivElement | null>(null);
-  const shouldScrollActiveRef = useRef(false);
 
   const patchParams = (updates: Record<string, string | undefined>) => {
     patchSearchParams(updates);
     paging.reset();
-    position.current = { owner, split: 0, sheet: 0 };
     clearSelection();
   };
 
@@ -193,110 +163,21 @@ export function WorkItemsPage() {
     ignoreAllOpen, clearSelection, toggleAll, toggleOne, handleIgnore, handleRestore, handleRestoreSelected,
     confirmFilter, dismissConfirmation,
   } = useReminderActions({
-    queue, page: JSON.stringify(paging.queryKey), siteId, siteFilters, typeFilter, keyword, ignoring,
+    queue, page, siteId, siteFilters, typeFilter, keyword, ignoring,
     demoReadOnly, isPlaceholder, search: searchParams.toString(),
   });
   const busy = busyKey !== null;
 
-  // The sheet owns the current item until its history entry is closed. Resolve
-  // it once so a newly mounted inspector cannot replace it with the first row.
-  const currentKey = mobileSheetKey ?? splitKey;
-  const found = currentKey ? queue.findIndex(entry => entry.key === currentKey) : -1;
-  const lastIndex = mobileSheetKey ? position.current.sheet : position.current.split;
-  const fallback = currentKey && position.current.owner === owner ? lastIndex : 0;
-  const activeIndex = found >= 0 ? found : Math.min(fallback, rows.length - 1);
-  const active = queue[activeIndex];
-  const resolvedKey = active?.key ?? null;
-  const mobile = mobileSheetKey ? active ?? null : null;
-  const split = isDesktopSplit && !mobileSheetKey ? active : null;
-  const ready = !isPlaceholder && !query.isPending;
-
-  useEffect(() => {
-    if (position.current.owner !== owner) position.current = { owner, split: 0, sheet: 0 };
-    if (!resolvedKey) railScroll.current = 0;
-    if (!ready || relatedOpen) return;
-    if (!resolvedKey) {
-      setSplitKey(null);
-      if (mobileSheetKey) setMobileSheetKey(null);
-    } else if (isDesktopSplit) {
-      position.current.split = activeIndex;
-      if (mobileSheetKey || currentKey !== resolvedKey) {
-        shouldScrollActiveRef.current = currentKey !== null;
-        setSplitKey(resolvedKey);
-        if (mobileSheetKey) setMobileSheetKey(null);
-      }
-    } else if (mobileSheetKey) {
-      position.current.sheet = activeIndex;
-      if (mobileSheetKey !== resolvedKey) setMobileSheetKey(resolvedKey);
-    }
-  }, [owner, ready, relatedOpen, isDesktopSplit, mobileSheetKey, currentKey, resolvedKey, activeIndex]);
-
-  function selectAt(index: number, source: "row" | "step" = "step") {
-    const entry = queue[index];
-    if (isPlaceholder || !entry) return;
-    if (source === "row") cancelPendingSearch();
-    if (isDesktopSplit && (!mobileSheetKey || source === "row")) {
-      if (source === "step") shouldScrollActiveRef.current = true;
-      position.current.split = index;
-      setSplitKey(entry.key);
-    } else {
-      position.current.sheet = index;
-      setMobileSheetKey(entry.key);
-    }
-  }
-
-  // Reset right inspector scroll & scroll active row into view on keyboard step or auto-advance.
-  useEffect(() => {
-    if (!isDesktopSplit || mobileSheetKey) return;
-    if (inspectorBodyRef.current) inspectorBodyRef.current.scrollTop = 0;
-    if (!splitKey || !shouldScrollActiveRef.current) return;
-    shouldScrollActiveRef.current = false;
-    const btn = queueRailRef.current?.querySelector<HTMLButtonElement>('button[aria-current="true"]');
-    if (!btn) return;
-    const scroller = btn.closest<HTMLElement>(".overflow-y-auto");
-    if (scroller) {
-      const br = btn.getBoundingClientRect();
-      const sr = scroller.getBoundingClientRect();
-      if (br.top < sr.top) {
-        scroller.scrollTop += br.top - sr.top;
-      } else if (br.bottom > sr.bottom) {
-        scroller.scrollTop += br.bottom - sr.bottom;
-      }
-    }
-    if (queueRailRef.current && queueRailRef.current.contains(document.activeElement)) {
-      btn.focus({ preventScroll: true });
-    }
-  }, [splitKey, isDesktopSplit, mobileSheetKey]);
-
+  const toggleReminder = ignoring ? handleIgnore : handleRestore;
+  const {
+    active, activeIndex, split, mobile, mobileSheetKey, resolvedKey,
+    queueRailRef, inspectorBodyRef, restoreRail, selectAt, closeSheet, resetPosition,
+  } = useWorkFocus({
+    queue, page, siteId, isDesktopSplit, isPlaceholder, pending: query.isPending, demoReadOnly,
+    cancelPendingSearch, toggleOne, toggleReminder,
+  });
   const detailItem = mobile?.row ?? split?.row;
   const detailPath = detailItem && !isPlaceholder ? workItemDetailPath(detailItem, siteId) : undefined;
-
-  const toggleReminder = ignoring ? handleIgnore : handleRestore;
-
-  useWindowShortcut(!isPlaceholder && !relatedOpen, (event) => {
-    if (!split || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-    const key = event.key.toLowerCase();
-    if (!["j", "k", "i", "o", "x", "arrowdown", "arrowup"].includes(key) || isEditableElement(event.target)) return;
-    const inInspector = event.target instanceof Node && inspectorBodyRef.current?.contains(event.target);
-    if (key === "j" || (event.key === "ArrowDown" && !inInspector)) {
-      if (activeIndex >= rows.length - 1) return;
-      event.preventDefault();
-      selectAt(activeIndex + 1);
-    } else if (key === "k" || (event.key === "ArrowUp" && !inInspector)) {
-      if (activeIndex <= 0) return;
-      event.preventDefault();
-      selectAt(activeIndex - 1);
-    } else if (key === "x" && split.enabled) {
-      event.preventDefault();
-      toggleOne(split.key);
-    } else if (key === "i" && !demoReadOnly && !split.row.ended) {
-      event.preventDefault();
-      void toggleReminder(split.row);
-    } else if (key === "o") {
-      event.preventDefault();
-      void navigate(workItemDetailPath(split.row, siteId), { state: { from: "work-items" } });
-    }
-  });
 
   function renderDetailContent({ type, resource_id: id }: AdminWorkItem) {
     const props = { mode: "sheet" as const, hideReminderAction: true };
@@ -327,7 +208,7 @@ export function WorkItemsPage() {
   const mobileMenuCount = (!siteId ? siteFilters.length : 0) + (sortBy !== "priority" ? 1 : 0);
   const pagination = cursorPagination(paging, isPlaceholder ? null : nextCursor, query.isFetching, () => {
     clearSelection();
-    if (isDesktopSplit || !rows.length) setSplitKey(null);
+    resetPosition();
   });
   const { hasPrev, hasNext } = pagination;
   const ActionIcon = busy ? Spinner : ignoring ? EyeOffIcon : EyeIcon;
@@ -880,7 +761,7 @@ export function WorkItemsPage() {
       {/* Mobile item or a related record opened from the desktop inspector */}
       <DetailSheet
         open={mobile !== null && !isPlaceholder}
-        onOpenChange={(open) => !open && setMobileSheetKey(null)}
+        onOpenChange={(open) => !open && closeSheet()}
         activeTriggerKey={isDesktopSplit ? resolvedKey : null}
         scrollResetKey={mobileSheetKey}
         title={mobile?.row.type === "LEDGER_CONFLICT" ? "账本冲突" : active?.summary.title ?? "待处理"}
