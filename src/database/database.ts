@@ -1611,34 +1611,26 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
 
   const paymentMatchEventViolations = readViolationCount(
     connection,
-    `SELECT COUNT(*) AS violations
-       FROM (
-         SELECT match_event.event_sequence AS subject
-           FROM payment_match_events AS match_event
-           LEFT JOIN payment_matches AS payment_match
-             ON payment_match.payment_match_id = match_event.payment_match_id
-          WHERE payment_match.payment_match_id IS NULL
-             OR match_event.status NOT IN ('SETTLED', 'REVERSED')
-             OR (match_event.status = payment_match.status AND
-                 match_event.occurred_at != payment_match.updated_at)
-             OR (match_event.status = 'SETTLED' AND
-                 match_event.occurred_at != payment_match.created_at)
-             OR (match_event.status = 'REVERSED' AND payment_match.status != 'REVERSED')
-
-         UNION ALL
-
-         SELECT payment_match.payment_match_id AS subject
-           FROM payment_matches AS payment_match
-          WHERE (SELECT COUNT(*) FROM payment_match_events AS match_event
-                  WHERE match_event.payment_match_id = payment_match.payment_match_id) !=
-                CASE WHEN payment_match.status = 'SETTLED' THEN 1 ELSE 2 END
-
-         UNION ALL
-
-         SELECT 'payment_match_event_sequence' AS subject
-          WHERE (SELECT COUNT(*) FROM payment_match_events) ${hasLegacyHistoryArchiveFlag(connection) ? ">" : "!="}
-                (SELECT COALESCE(MAX(event_sequence), 0) FROM payment_match_events)
-       )`,
+    `SELECT
+       (SELECT COUNT(*)
+          FROM payment_match_events AS event
+          LEFT JOIN payment_matches AS payment_match
+            ON payment_match.payment_match_id = event.payment_match_id
+         WHERE payment_match.payment_match_id IS NULL
+            OR event.status NOT IN ('SETTLED', 'REVERSED')
+            OR (event.status = payment_match.status AND event.occurred_at != payment_match.updated_at)
+            OR (event.status = 'SETTLED' AND event.occurred_at != payment_match.created_at)
+            OR (event.status = 'REVERSED' AND payment_match.status != 'REVERSED')
+       ) +
+       (SELECT COUNT(*)
+          FROM payment_matches AS payment_match
+         WHERE (SELECT COUNT(*) FROM payment_match_events AS event
+                 WHERE event.payment_match_id = payment_match.payment_match_id)
+               != CASE WHEN payment_match.status = 'SETTLED' THEN 1 ELSE 2 END
+       ) +
+       ((SELECT COUNT(*) FROM payment_match_events) ${hasLegacyHistoryArchiveFlag(connection) ? ">" : "!="}
+        (SELECT COALESCE(MAX(event_sequence), 0) FROM payment_match_events))
+       AS violations`,
     "payment match event",
   );
 
