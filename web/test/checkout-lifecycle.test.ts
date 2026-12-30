@@ -847,6 +847,28 @@ describe("checkout controller", () => {
     expect(view.getViewSnapshot().qrAvailable).toBe(true);
   });
 
+  it("keeps rate-limit notice and backoff across offline, hidden-online and BFCache restore", async () => {
+    const fetch = stubFetchSequence([statusResponse(429, "1"), statusResponse(429, "1")]);
+    const view = controller();
+    await view.refresh();
+    const first = view.getSnapshot().retryAt;
+    setOnline(false);
+    setOnline(true);
+    expect(view.getSnapshot()).toMatchObject({ message: "rateLimited", retryAt: first });
+    setHidden(true);
+    setOnline(true);
+    setHidden(false);
+    expect(view.getSnapshot()).toMatchObject({ message: "rateLimited", retryAt: first });
+    setOnline(false);
+    dispatchPageHide();
+    online = true;
+    restorePage();
+    expect(view.getSnapshot()).toMatchObject({ message: "rateLimited", retryAt: first });
+    await vi.advanceTimersByTimeAsync(first - Date.now());
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(view.getSnapshot().retryAt - Date.now()).toBeGreaterThanOrEqual(5000);
+  });
+
   it("retains a retry-after deadline across offline/online transitions", async () => {
     const fetch = stubFetch(() => statusResponse(429, "10"));
     const view = controller();

@@ -85,6 +85,8 @@ export function createCheckoutController(initial: CheckoutInitial) {
   let events: AbortController | undefined;
   let pending: PendingRead | undefined;
   let failures = 0;
+  // Connectivity messages may temporarily cover a server-imposed cooldown.
+  let rateLimited = initial.initialError?.status === 429;
   let manualDeadline = 0;
   let verificationId: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -178,9 +180,10 @@ export function createCheckoutController(initial: CheckoutInitial) {
 
   function online() {
     if (!state.initialized || !navigator.onLine) return;
-    failures = 0;
+    const cooling = rateLimited && Date.now() < state.retryAt;
+    if (!cooling) failures = 0;
     emit({
-      message: document.hidden ? "" : "online",
+      message: cooling ? "rateLimited" : document.hidden ? "" : "online",
       qrAvailable: false,
       revalidatingAfterRestore: state.revalidatingAfterRestore || state.visual === "CONFIRMED",
     });
@@ -191,13 +194,14 @@ export function createCheckoutController(initial: CheckoutInitial) {
     if (!event.persisted) return;
     syncClock(serverNow());
     cancelRead();
+    const notice = rateLimited ? "rateLimited" : state.message === "offline" ? "" : state.message;
     emit({
       initialized: true,
       revalidatingAfterRestore: true,
       busy: false,
       feedback: "",
       qrAvailable: false,
-      message: !navigator.onLine ? "offline" : Date.now() < state.retryAt ? state.message : "",
+      message: !navigator.onLine ? "offline" : Date.now() < state.retryAt ? notice : "",
     });
     visibility();
   }
@@ -251,11 +255,11 @@ export function createCheckoutController(initial: CheckoutInitial) {
       });
       return;
     }
-    const limited = response?.status === 429;
+    rateLimited = response?.status === 429;
     const retryAfter = response?.headers.get("retry-after") ?? null;
     const count = failures++;
     // A short Retry-After must not accelerate polling on a shared network.
-    const delay = limited
+    const delay = rateLimited
       ? Math.max(
           interval(),
           retryDelay(retryAfter, 2500),
@@ -263,7 +267,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
         )
       : retryDelay(retryAfter, Math.min(30000, 1000 * 2 ** Math.min(failures, 5)));
     const serviceDown = response?.status === 503;
-    const visual = serviceDown ? "UNAVAILABLE" : limited && !state.order ? "RATE_LIMITED" : state.visual;
+    const visual = serviceDown ? "UNAVAILABLE" : rateLimited && !state.order ? "RATE_LIMITED" : state.visual;
     let feedback = state.feedback;
     if (state.reviewing || state.busy) {
       manualDeadline = 0;
@@ -276,11 +280,11 @@ export function createCheckoutController(initial: CheckoutInitial) {
       feedback,
       busy: false,
       qrAvailable: false,
-      message: limited
+      message: rateLimited
         ? "rateLimited"
         : serviceDown ? "" : timedOut ? "refreshTimeout" : "refreshUnavailable",
       // Manual/visibility retries may bypass local backoff, never a server deadline.
-      retryAt: limited || retryAfter !== null ? Date.now() + delay : 0,
+      retryAt: rateLimited || retryAfter !== null ? Date.now() + delay : 0,
     });
     schedule(delay);
   }
@@ -366,6 +370,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
         syncClock(date + 1000 + downlinkMargin);
       }
       failures = 0;
+      rateLimited = false;
       const visual = checkoutState(order);
       const reviewing = visual === "UNPAID" && state.reviewing;
       emit({
