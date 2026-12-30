@@ -121,20 +121,26 @@ function startRequestSession() {
     fetch(input, init) {
       signal.throwIfAborted();
       const request = input instanceof Request ? input : null;
-      const caller = request?.signal ?? init?.signal;
+      const transport = init?.signal;
+      const caller = request?.signal ?? transport;
       caller?.throwIfAborted();
+      if (transport && transport !== caller) transport.throwIfAborted();
       const info = request && requests.get(request);
       const logout = request && (info?.path ?? new URL(request.url).pathname).endsWith("/session/logout");
       const unattended = request?.headers.get("X-PerPay-Unattended") === "1";
       // A transport wrapper can replace the Request's signal, even with null.
-      const inheritsSession = info?.followsSession && init?.signal === undefined;
+      const inheritsSession = info?.followsSession && transport === undefined;
       const combine = !inheritsSession && !logout && caller && caller !== signal &&
         typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function";
       if (!unattended && !combine) return globalThis.fetch(input, init);
 
       const options: PriorityRequestInit = { ...init };
       if (unattended) options.priority = "low";
-      if (combine) options.signal = AbortSignal.any([signal, caller]);
+      if (combine) {
+        const sources = [signal, caller];
+        if (transport && transport !== caller && transport !== signal) sources.push(transport);
+        options.signal = AbortSignal.any(sources);
+      }
       return globalThis.fetch(input, options);
     },
   });

@@ -32,6 +32,25 @@ describe("administrator API boundary", () => {
     expect(fetchMock.mock.calls[1]![0].signal.aborted).toBe(false);
   });
 
+  it.each(["before", "during"])("honors a wrapper abort %s a write", async timing => {
+    const extra = new AbortController();
+    const send = client.getConfig().fetch!;
+    const transport = vi.fn(async (input: Request, init?: RequestInit) => {
+      const sent = new Request(input, init);
+      extra.abort();
+      sent.signal.throwIfAborted();
+      return json({ data: { revision: 2 } });
+    });
+    vi.stubGlobal("fetch", transport);
+    if (timing === "before") extra.abort();
+    const write = api.updateBackupSettings({
+      body: { revision: 1, interval_seconds: 3600, keep_count: 7 },
+      fetch: input => send(input, { signal: extra.signal }),
+    });
+    await expect(result(write)).rejects.toMatchObject({ name: "AbortError" });
+    expect(transport).toHaveBeenCalledTimes(timing === "before" ? 0 : 1);
+  });
+
   it("marks reads as unattended once the administrator has stopped using the page, and never marks writes", async () => {
     const fetchMock = vi.fn(async (_request: Request) => json({ data: [] }));
     vi.stubGlobal("fetch", fetchMock);
