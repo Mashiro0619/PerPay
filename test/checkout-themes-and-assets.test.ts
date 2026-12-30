@@ -485,6 +485,33 @@ describe("CheckoutThemeStore lifecycle, syncing, and site->theme asset fallback"
     } finally { f.close(); }
   });
 
+  it("records the stored site name when removing a theme from a legacy configuration", async () => {
+    const f = await createSitePaymentFixture();
+    try {
+      const store = new CheckoutThemeStore(f.database);
+      const audit = { actorId: "admin" };
+      const theme = store.create({ name: "历史主题", theme_config: DEFAULT_THEME_CONFIG }, audit);
+      const site = f.createSite("历史网站");
+      const configuration = structuredClone(site.configuration);
+      configuration.policy.display.checkout_theme_id = theme.theme_id;
+      // SQLite and JavaScript decode an unpaired JSON surrogate differently.
+      const raw = JSON.stringify({ ...configuration, name: "旧\ud800站" });
+      f.database.write(db => db.prepare(
+        "UPDATE sites SET configuration = ?, revision = revision + 1 WHERE client_id = ?",
+      ).run(raw, site.clientId));
+
+      store.delete(theme.theme_id, { revision: theme.revision }, audit);
+      const row = f.database.read(db => db.prepare(`
+        SELECT c.site_name, json_extract(s.configuration, '$.name') AS stored
+          FROM audit_events e JOIN audit_event_context c USING(event_id)
+          JOIN sites s ON s.client_id = c.site_id
+         WHERE e.action = 'site.checkout_theme_unbound' AND s.client_id = ?
+      `).get(site.clientId));
+      assert.ok(row?.stored);
+      assert.equal(row.site_name, row.stored);
+    } finally { f.close(); }
+  });
+
   it("supports theme CRUD, 409 revision checks, cloning assets, syncing bound sites without clobbering identity, and safe unbinding on delete", async () => {
     const f = await createSitePaymentFixture();
     try {

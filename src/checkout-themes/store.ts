@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
-import { assertChangedOnce, statementFor } from "../database/statement.ts";
+import { assertChangedOnce, readByKey, statementFor } from "../database/statement.ts";
 import { auditChanges, auditSiteContext } from "../audit/context.ts";
 import type { SettingsAuditContext } from "../settings/store.ts";
 import {
@@ -162,16 +162,17 @@ function mapAssetMeta(row: AssetMetaRow): CheckoutAssetMetadata {
   };
 }
 
+function themeConfig(row: StoredTheme): CheckoutThemeConfig {
+  return checkoutThemeConfigSchema.parse(JSON.parse(row.theme_config));
+}
+
 function mapTheme(row: ThemeRow): CheckoutThemeSnapshot {
-  const parsedConfig = checkoutThemeConfigSchema.parse(
-    JSON.parse(row.theme_config),
-  ) as CheckoutThemeConfig;
   return {
     theme_id: row.theme_id,
     name: row.name,
     description: row.description,
     revision: Number(row.revision),
-    theme_config: parsedConfig,
+    theme_config: themeConfig(row),
     assets: {
       banner_version: row.banner_version,
       background_version: row.background_version,
@@ -193,15 +194,22 @@ const THEME_FROM = `
   LEFT JOIN checkout_assets AS asset ON asset.owner_type = 'theme' AND asset.owner_id = theme.theme_id`;
 const SITE_THEME = "json_extract(configuration, '$.policy.display.checkout_theme_id')";
 
-function readThemeRow(connection: DatabaseSync, themeId: string): ThemeRow | undefined {
-  return connection.prepare(
-    `SELECT ${THEME_COLUMNS},
-            (SELECT COUNT(*) FROM sites
-              WHERE deleted_at IS NULL AND ${SITE_THEME} = theme.theme_id) AS bound_site_count
-       ${THEME_FROM}
-      WHERE theme.theme_id = ?
-      GROUP BY theme.theme_id`,
-  ).get(themeId) as ThemeRow | undefined;
+const storedTheme = statementFor("SELECT * FROM checkout_themes WHERE theme_id = ?");
+const readTheme = readByKey(
+  `SELECT ${THEME_COLUMNS},
+          (SELECT COUNT(*) FROM sites
+            WHERE deleted_at IS NULL AND ${SITE_THEME} = theme.theme_id) AS bound_site_count
+     ${THEME_FROM}
+    WHERE theme.theme_id = ?
+    GROUP BY theme.theme_id`,
+  mapTheme,
+);
+
+// The response includes the stored configuration, asset versions and active bindings.
+function writtenTheme(connection: DatabaseSync, themeId: string, missing: string) {
+  const theme = readTheme(connection, themeId);
+  if (!theme) throw new Error(missing);
+  return theme;
 }
 
 function requireTheme(
@@ -209,8 +217,7 @@ function requireTheme(
   themeId: string,
   expected?: { revision: number; conflict: string },
 ): StoredTheme {
-  const row = connection.prepare("SELECT * FROM checkout_themes WHERE theme_id = ?")
-    .get(themeId) as StoredTheme | undefined;
+  const row = storedTheme(connection).get(themeId) as StoredTheme | undefined;
   if (!row) throw new CheckoutThemeError("theme_not_found", "收银台主题不存在。");
   if (expected && Number(row.revision) !== expected.revision) {
     throw new CheckoutThemeError("theme_revision_conflict", expected.conflict);
@@ -261,26 +268,26 @@ function adminAction(audit: SettingsAuditContext, occurredAt: number) {
 const updateSite = statementFor(`
   UPDATE sites SET configuration = ?, revision = revision + 1, updated_at = ?
    WHERE client_id = ? AND revision = ? AND deleted_at IS NULL
+   RETURNING json_extract(configuration, '$.name') AS site_name
 `);
 
-function boundSites(connection: DatabaseSync, themeId: string, ordered: boolean) {
-  return connection.prepare(
-    `SELECT client_id, revision, configuration, updated_at FROM sites
-      WHERE deleted_at IS NULL AND ${SITE_THEME} = ?
-      ${ordered ? "ORDER BY client_id" : ""}`,
-  ).all(themeId) as Array<{
-    client_id: string;
-    revision: number | bigint;
-    configuration: string;
-    updated_at: number | bigint;
-  }>;
-}
+type ThemeBinding = {
+  client_id: string;
+  revision: number | bigint;
+  configuration: string;
+  updated_at: number | bigint;
+};
+
+const BOUND_SITES = `
+  SELECT client_id, revision, configuration, updated_at FROM sites
+  WHERE deleted_at IS NULL AND ${SITE_THEME} = ?`;
+const boundSites = statementFor(BOUND_SITES);
+const orderedBindings = statementFor(`${BOUND_SITES} ORDER BY client_id`);
 
 function planThemeSync(connection: DatabaseSync, theme: StoredTheme, prepareWrites = false) {
   const themeId = theme.theme_id;
-  const config = checkoutThemeConfigSchema.parse(JSON.parse(theme.theme_config));
   // A legacy theme can carry private site fields. Apply only the visual whitelist and this binding.
-  const patch = { ...extractCheckoutThemeConfig(config), checkout_theme_id: themeId };
+  const patch = { ...extractCheckoutThemeConfig(themeConfig(theme)), checkout_theme_id: themeId };
   const fields = Object.keys(patch);
   const updates: Array<{
     site: { client_id: string; revision: number; changed_fields: readonly string[] };
@@ -288,7 +295,8 @@ function planThemeSync(connection: DatabaseSync, theme: StoredTheme, prepareWrit
     updatedAt: number;
   }> = [];
 
-  const sites = boundSites(connection, themeId, true).map((row) => {
+  const rows = orderedBindings(connection).all(themeId) as ThemeBinding[];
+  const sites = rows.map((row) => {
     const configuration = siteConfigurationSchema.parse(JSON.parse(row.configuration));
     const display = configuration.policy.display;
     const changed = summarizeThemeConfigDiff(display, patch, fields);
@@ -317,8 +325,8 @@ function writeThemeBinding(
   fields?: readonly string[],
 ) {
   const revision = Number(site.revision);
-  const result = updateSite(connection).run(JSON.stringify(configuration), writtenAt, site.client_id, revision);
-  if (Number(result.changes) !== 1) {
+  const updated = updateSite(connection).get(JSON.stringify(configuration), writtenAt, site.client_id, revision);
+  if (!updated) {
     throw new CheckoutThemeError("theme_revision_conflict", "网站已更新，请重新核对同步清单。");
   }
   appendAuditEvent(connection, {
@@ -331,7 +339,7 @@ function writeThemeBinding(
       revision: revision + 1,
       ...(fields ? { changed_fields: fields } : { reason: "theme_deleted" }),
     },
-    context: auditSiteContext(connection, site.client_id),
+    context: { siteId: site.client_id, siteName: typeof updated.site_name === "string" ? updated.site_name : null },
   });
 }
 
@@ -362,10 +370,7 @@ export class CheckoutThemeStore {
 
   get(themeId: string): CheckoutThemeSnapshot | null {
     checkoutThemeIdSchema.parse(themeId);
-    return this.#database.read((connection) => {
-      const row = readThemeRow(connection, themeId);
-      return row ? mapTheme(row) : null;
-    });
+    return this.#database.read(connection => readTheme(connection, themeId));
   }
 
   create(
@@ -435,9 +440,7 @@ export class CheckoutThemeStore {
         },
       });
 
-      const created = readThemeRow(connection, themeId);
-      if (!created) throw new Error("created checkout theme missing");
-      return mapTheme(created);
+      return writtenTheme(connection, themeId, "created checkout theme missing");
     });
   }
 
@@ -450,10 +453,8 @@ export class CheckoutThemeStore {
     checkoutThemeIdSchema.parse(themeId);
     const parsed = updateCheckoutThemeInputSchema.parse(input);
     return this.#database.write((connection) => {
-      const current = requireTheme(connection, themeId, {
-        revision: parsed.revision,
-        conflict: "收银台主题已被其他操作修改，请刷新后重试。",
-      });
+      const conflict = "收银台主题已被其他操作修改，请刷新后重试。";
+      const current = requireTheme(connection, themeId, { revision: parsed.revision, conflict });
       const writtenAt = Math.max(now, Number(current.updated_at));
       const updated = connection
         .prepare(
@@ -470,10 +471,7 @@ export class CheckoutThemeStore {
           parsed.revision,
         );
       if (Number(updated.changes) !== 1) {
-        throw new CheckoutThemeError(
-          "theme_revision_conflict",
-          "收银台主题已被其他操作修改，请刷新后重试。",
-        );
+        throw new CheckoutThemeError("theme_revision_conflict", conflict);
       }
 
       const previousThemeConfig = JSON.parse(current.theme_config) as Record<string, unknown>;
@@ -503,10 +501,8 @@ export class CheckoutThemeStore {
         },
       });
 
-      const next = readThemeRow(connection, themeId);
-      if (!next) throw new Error("updated checkout theme missing");
       return {
-        theme: mapTheme(next),
+        theme: writtenTheme(connection, themeId, "updated checkout theme missing"),
         synced_site_count: 0,
       };
     });
@@ -550,10 +546,8 @@ export class CheckoutThemeStore {
         subjectId: themeId,
         details: { theme_id: themeId, revision: parsed.revision, synced_site_count: syncedSiteCount },
       });
-      const next = readThemeRow(connection, themeId);
-      if (!next) throw new Error("checkout theme missing after sync");
       return {
-        theme: mapTheme(next),
+        theme: writtenTheme(connection, themeId, "checkout theme missing after sync"),
         synced_site_count: syncedSiteCount,
       };
     });
@@ -572,7 +566,7 @@ export class CheckoutThemeStore {
         revision: parsed.revision,
         conflict: "收银台主题已更新，请刷新后再删除。",
       });
-      const boundRows = boundSites(connection, themeId, false);
+      const boundRows = boundSites(connection).all(themeId) as ThemeBinding[];
       for (const site of boundRows) {
         const config = siteConfigurationSchema.parse(JSON.parse(site.configuration));
         config.policy.display.checkout_theme_id = null;
