@@ -695,31 +695,43 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
   app.get("/admin/*", serveAdmin);
 
+  function checkoutReturnUrl(token: string) {
+    return new URL(`/api/public/v1/checkouts/${encodeURIComponent(token)}/return`, dependencies.config.publicOrigin).href;
+  }
+
+  function readCheckout(token: string) {
+    const snapshot = dependencies.orders.publicCheckoutContext(token);
+    const { checkout, orderId } = snapshot;
+    captureCheckoutAuditContext(snapshot);
+    if (!checkout.returnUrl || !dependencies.database.read(db => readEpayOrder(db, orderId))) {
+      return snapshot;
+    }
+    return { ...snapshot, checkout: { ...checkout, returnUrl: checkoutReturnUrl(token) } };
+  }
+
   app.get("/checkout/:token", async (context) => {
     const acceptLanguage = context.req.header("accept-language") ?? null;
     context.header("vary", "Accept-Language");
-    const sourceAddress = remoteAddress(context);
-    if (!await admitCheckout(sourceAddress)) {
+    const reject = (status: 404 | 429) => {
+      const scope = currentAuditContext();
+      if (scope) scope.errorCode = status === 429 ? "public_checkout_rate_limited" : "checkout_not_found";
+      return context.html(renderCheckoutRejection(status, context.get("cspNonce"), acceptLanguage), status);
+    };
+    if (!await admitCheckout(remoteAddress(context))) {
       context.header("retry-after", "1");
-      const auditScope = currentAuditContext();
-      if (auditScope) auditScope.errorCode = "public_checkout_rate_limited";
-      return context.html(renderCheckoutRejection(429, context.get("cspNonce"), acceptLanguage), 429);
+      return reject(429);
     }
     const token = context.req.param("token");
     if (!isCheckoutFrontendReady()) {
       return context.text("公开收银台尚未构建，请运行 npm run build:checkout", 503);
     }
-    if (!isCanonicalCheckoutToken(token)) {
-      const auditScope = currentAuditContext();
-      if (auditScope) auditScope.errorCode = "checkout_not_found";
-      return context.html(renderCheckoutRejection(404, context.get("cspNonce"), acceptLanguage), 404);
-    }
+    if (!isCanonicalCheckoutToken(token)) return reject(404);
 
     let checkout: PublicCheckoutProjection | null = null;
     let initialError: CheckoutPageInitialError | null = null;
     let status: 200 | 404 | 503 = 200;
     try {
-      const snapshot = publicCheckout(dependencies, token);
+      const snapshot = readCheckout(token);
       checkout = snapshot.checkout;
       if (checkout.paymentInstructions !== null) requirePaymentEntryReady(dependencies, snapshot.alipayAccountId);
     } catch (error) {
@@ -754,10 +766,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       helpUrl: checkout?.display?.help_url ?? null,
       notFoundDetail: display?.checkoutNotFoundDetail ?? null,
       checkoutToken: token,
-      internalReturnUrl: new URL(
-        `/api/public/v1/checkouts/${encodeURIComponent(token)}/return`,
-        dependencies.config.publicOrigin,
-      ).href,
+      internalReturnUrl: checkoutReturnUrl(token),
       checkout,
       showProductName: checkout?.display?.show_product_name ?? false,
       qrImageUrl: status === 503 || checkout?.paymentInstructions === null || checkout === null
@@ -768,8 +777,41 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }), status);
   });
 
+  app.get("/api/public/v1/checkouts/:token", checkoutAdmission, (context) => {
+    const { checkout, orderId, alipayAccountId } = readCheckout(context.req.param("token"));
+    if (checkout.paymentInstructions !== null) requirePaymentEntryReady(dependencies, alipayAccountId);
+    return context.json({ data: serializePublicCheckout(checkout, dependencies.checkoutVerification?.(orderId)) });
+  });
+
+  app.post("/api/public/v1/checkouts/:token/check", async (context) => {
+    requireSameOrigin(context, dependencies.config.publicOrigin);
+    if (dependencies.demoMode) throw new HttpApiError(403, "origin_not_allowed", "当前操作不可用。");
+    if (!await admitManualCheck(remoteAddress(context))) {
+      throw new HttpApiError(429, "public_checkout_rate_limited", "手动核实过于频繁，请稍后重试", 5);
+    }
+    await readJson(context, emptyObjectSchema, { maximumBytes: 1024 });
+    const token = context.req.param("token");
+    const { orderId, alipayAccountId, checkout: initial } = readCheckout(token);
+    let checkout = initial;
+    let verification = dependencies.checkoutVerification?.(orderId);
+    if (checkout.paymentInstructions !== null) {
+      requirePaymentEntryReady(dependencies, alipayAccountId);
+      if (!dependencies.requestCheckoutVerification) throw new HttpApiError(503, "system_not_ready", "暂时无法发起付款核实");
+      try { verification = dependencies.requestCheckoutVerification(orderId); }
+      catch { throw new HttpApiError(503, "system_not_ready", "付款核实暂时不可用，请稍后重试"); }
+      // The scan can change the payment before it returns.
+      checkout = readCheckout(token).checkout;
+    }
+    const data = serializePublicCheckout(checkout, verification);
+    if (checkout.paymentInstructions !== null && verification && !["COMPLETED", "FAILED"].includes(verification.state)) {
+      context.header("retry-after", String(Math.max(1, verification.retry_after_seconds)));
+      return context.json({ data }, 202);
+    }
+    return context.json({ data });
+  });
+
   app.get("/api/public/v1/checkouts/:token/qr.svg", checkoutAdmission, (context) => {
-    const { checkout, alipayAccountId } = publicCheckout(dependencies, context.req.param("token"));
+    const { checkout, alipayAccountId } = readCheckout(context.req.param("token"));
     if (checkout.paymentInstructions === null) {
       throw new HttpApiError(404, "checkout_code_not_found", "收款码不可用");
     }
@@ -2084,36 +2126,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const data = dependencies.database.read(db => nativeEvent(db, context.get("apiClientId"), id));
     if (!data) throw new HttpApiError(404, "event_not_found", "通知事件不存在");
     return context.json({ data });
-  });
-
-  app.post("/api/public/v1/checkouts/:token/check", async (context) => {
-    requireSameOrigin(context, dependencies.config.publicOrigin);
-    if (dependencies.demoMode) throw new HttpApiError(403, "origin_not_allowed", "当前操作不可用。");
-    if (!await admitManualCheck(remoteAddress(context))) {
-      throw new HttpApiError(429, "public_checkout_rate_limited", "手动核实过于频繁，请稍后重试", 5);
-    }
-    await readJson(context, emptyObjectSchema, { maximumBytes: 1024 });
-    const token = context.req.param("token");
-    const { orderId, alipayAccountId, checkout: beforeCheck } = publicCheckout(dependencies, token);
-    let checkout = beforeCheck;
-    let verification = dependencies.checkoutVerification?.(orderId);
-    if (checkout.checkout.status === "OPEN" && checkout.payment.status === "UNPAID") {
-      requirePaymentEntryReady(dependencies, alipayAccountId);
-      if (!dependencies.requestCheckoutVerification) throw new HttpApiError(503, "system_not_ready", "暂时无法发起付款核实");
-      try { verification = dependencies.requestCheckoutVerification(orderId); }
-      catch { throw new HttpApiError(503, "system_not_ready", "付款核实暂时不可用，请稍后重试"); }
-      checkout = publicCheckout(dependencies, token).checkout;
-    }
-    const pending = checkout.checkout.status === "OPEN" && checkout.payment.status === "UNPAID" && verification && !["COMPLETED", "FAILED"].includes(verification.state);
-    if (pending && verification) context.header("retry-after", String(Math.max(1, verification.retry_after_seconds)));
-    return context.json({data:{...serializePublicCheckout(checkout),...(verification ? {verification} : {})}},pending ? 202 : 200);
-  });
-
-  app.get("/api/public/v1/checkouts/:token", checkoutAdmission, (context) => {
-    const { checkout, orderId, alipayAccountId } = publicCheckout(dependencies, context.req.param("token"));
-    if (checkout.paymentInstructions !== null) requirePaymentEntryReady(dependencies, alipayAccountId);
-    const verification = dependencies.checkoutVerification?.(orderId);
-    return context.json({ data: { ...serializePublicCheckout(checkout), ...(verification ? {verification} : {}) } });
   });
 
   app.get("/api/v2/system/status", signedApi(0), (context) => {
@@ -3781,17 +3793,4 @@ function adminQuery(context: Context<AppEnvironment>): URLSearchParams {
 function administratorEndpoint(context: Context<AppEnvironment>, suffix: string): string {
   const clientId = context.get("adminSiteId");
   return "/api/admin/v1" + (clientId ? "/sites/" + encodeURIComponent(clientId) : "") + suffix;
-}
-
-function publicCheckout(dependencies: AppDependencies, token: string) {
-  const snapshot = dependencies.orders.publicCheckoutContext(token);
-  const { checkout, orderId } = snapshot;
-  captureCheckoutAuditContext(snapshot);
-  if (!checkout.returnUrl) return snapshot;
-  if (!dependencies.database.read(connection => readEpayOrder(connection, orderId))) return snapshot;
-  const returnUrl = new URL(
-    `/api/public/v1/checkouts/${encodeURIComponent(token)}/return`,
-    dependencies.config.publicOrigin,
-  ).href;
-  return { ...snapshot, checkout: { ...checkout, returnUrl } };
 }

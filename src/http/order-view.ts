@@ -1,3 +1,4 @@
+import type { CheckoutVerification } from "../shared/checkout-verification.ts";
 import type {
   AdminOrderSummaryProjection, OrderProjection, OrderStateProjection, PublicCheckoutProjection,
 } from "../orders/model.ts";
@@ -71,7 +72,7 @@ export function serializeOrder(order: OrderProjection, publicOrigin: string) {
   };
 }
 
-export function serializePublicCheckout(checkout: PublicCheckoutProjection) {
+export function serializePublicCheckout(checkout: PublicCheckoutProjection, verification?: CheckoutVerification) {
   return {
     ...(checkout.display ? { display: checkout.display } : {}),
     merchant_order_no: checkout.merchantOrderNo,
@@ -88,5 +89,6 @@ export function serializePublicCheckout(checkout: PublicCheckoutProjection) {
             collection_code_payload: checkout.paymentInstructions.collectionCodePayload,
           },
     ...serializeOrderState(checkout),
+    ...(verification ? { verification } : {}),
   };
 }
