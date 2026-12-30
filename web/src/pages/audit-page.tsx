@@ -5,6 +5,7 @@ import { DownloadIcon, RefreshCwIcon, XIcon } from "lucide-react";
 import { cn } from "cn";
 import {
   AUDIT_ACTIVITY_ONLY_CATEGORIES,
+  AUDIT_FILTER_KEYS,
   auditEventsQuery,
   auditMetadataKey,
   auditMetadataQuery,
@@ -75,6 +76,14 @@ const ACTOR_OPTIONS = [
   { value: "ALL", label: "全部主体" },
   ...AUDIT_ACTOR_TYPES.map((a) => ({ value: a, label: ACTOR_TYPE_LABEL[a] ?? a })),
 ];
+
+const ALL_CATEGORIES = [
+  { value: "ALL" as const, label: "全部分类" },
+  ...AUDIT_CATEGORIES.map((value) => ({ value, label: auditCategoryLabel(value) })),
+];
+const CORE_CATEGORIES = ALL_CATEGORIES.filter(
+  ({ value }) => value === "ALL" || !AUDIT_ACTIVITY_ONLY_CATEGORIES.has(value),
+);
 
 function methodBadgeTone(method: string): string {
   switch (method.toUpperCase()) {
@@ -150,6 +159,203 @@ function AuditRequest({ item }: { item: AuditEventItem }) {
   );
 }
 
+const EMPTY_CELL = <span className="text-xs text-muted-foreground">—</span>;
+
+function describeAuditRow(item: AuditEventItem) {
+  const label = auditActionLabel(item.action);
+  const targetSite = item.site_name;
+  const targetId = !targetSite && item.source_type !== "HTTP" ? item.subject_id : null;
+  return { label, rawAction: label === item.action, targetSite, targetId };
+}
+
+function renderTime(occurredAt: string, className: string) {
+  return (
+    <span title={preciseDateTime(occurredAt)} className={`${className} tabular-nums`}>
+      {compactDateTime(occurredAt)}
+    </span>
+  );
+}
+
+function renderOutcome(outcome: AuditEventItem["outcome"], className: string) {
+  const ok = outcome === "SUCCESS";
+  return (
+    <span
+      className={cn(
+        className,
+        ok ? "text-success-foreground" : "font-medium text-danger-foreground",
+      )}
+    >
+      {ok ? "成功" : "失败"}
+    </span>
+  );
+}
+
+function renderAggregateBadge(item: AuditEventItem, className: string) {
+  if (!(item.is_aggregate && item.event_count > 1)) return null;
+  return (
+    <Badge variant="outline" className={cn("h-4.5 shrink-0 px-1.5 tabular-nums", className)}>
+      ×{item.event_count}
+    </Badge>
+  );
+}
+
+const AUDIT_COLUMNS: readonly ColumnDef<AuditEventItem>[] = [
+  {
+    id: "occurred_at",
+    header: "时间",
+    className: "w-[88px] px-2 pl-3.5",
+    cell: (r) => renderTime(r.occurred_at, "text-xs text-muted-foreground"),
+  },
+  {
+    id: "actor",
+    header: "主体",
+    className: "w-[72px] px-2",
+    cell: (r) => (
+      <span className="block truncate text-xs text-foreground/85">
+        {ACTOR_TYPE_LABEL[r.actor_type] ?? r.actor_type}
+      </span>
+    ),
+  },
+  {
+    id: "event",
+    header: "事件",
+    hideable: false,
+    className: "min-w-[156px] px-2",
+    cell: (r) => {
+      const { label, rawAction, targetSite, targetId } = describeAuditRow(r);
+      const tooltip = [
+        label,
+        targetSite ?? targetId,
+        rawAction ? null : `(${r.action})`,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      return (
+        <div className="flex w-0 min-w-full items-center gap-2">
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5" title={tooltip}>
+            <span className={cn("truncate text-sm font-medium", rawAction && "font-mono text-xs")}>
+              {label}
+            </span>
+            {targetSite && <span className="truncate text-xs text-muted-foreground">{targetSite}</span>}
+            {targetId && <CompactId value={targetId} className="text-xs text-muted-foreground" />}
+          </span>
+          {renderAggregateBadge(r, "font-mono text-[11px]")}
+        </div>
+      );
+    },
+  },
+  {
+    id: "outcome",
+    header: "结果",
+    align: "right",
+    className: "w-[66px] px-2",
+    cell: (r) => renderOutcome(r.outcome, "text-xs"),
+  },
+  {
+    id: "request",
+    header: "请求",
+    className: "w-[38%] px-2",
+    cell: (r) => (
+      <div className="w-0 min-w-full">
+        <AuditRequest item={r} />
+      </div>
+    ),
+  },
+  {
+    id: "ip",
+    defaultHidden: true,
+    header: "IP",
+    className: "w-[104px] px-2",
+    cell: (r) =>
+      r.source_address ? (
+        <CopyText
+          subtle
+          value={r.source_address}
+          label="来源 IP"
+          className="max-w-[92px] text-xs text-muted-foreground"
+        />
+      ) : (
+        EMPTY_CELL
+      ),
+  },
+  {
+    id: "client",
+    defaultHidden: true,
+    header: "客户端",
+    className: "w-[116px] max-w-[128px] @min-[66rem]/main:max-w-[152px] px-2",
+    cell: (r) => {
+      const client = formatAuditClient(r.user_agent);
+      return client ? (
+        <span
+          title={r.user_agent ?? undefined}
+          className="block max-w-[112px] truncate text-xs text-muted-foreground @min-[66rem]/main:max-w-[136px]"
+        >
+          {client}
+        </span>
+      ) : (
+        EMPTY_CELL
+      );
+    },
+  },
+  {
+    id: "category",
+    header: "分类",
+    defaultHidden: true,
+    className: "w-[88px] px-2",
+    cell: (r) => (
+      <span className="text-xs text-muted-foreground">{auditCategoryLabel(r.category)}</span>
+    ),
+  },
+  {
+    id: "site",
+    header: "网站",
+    defaultHidden: true,
+    className: "w-[112px] px-2",
+    cell: (r) =>
+      r.site_name ? (
+        <span className="block max-w-[100px] truncate text-xs text-muted-foreground">
+          {r.site_name}
+        </span>
+      ) : r.site_id ? (
+        <CompactId value={r.site_id} className="block max-w-[100px] text-xs text-muted-foreground" />
+      ) : (
+        EMPTY_CELL
+      ),
+  },
+];
+
+function renderAuditMobileCard(item: AuditEventItem) {
+  const { label, rawAction, targetSite, targetId } = describeAuditRow(item);
+  const client = formatAuditClient(item.user_agent);
+  return (
+    <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+      <div className="flex items-baseline justify-between gap-2">
+        <span
+          title={item.action}
+          className={cn(
+            "min-w-0 truncate text-sm font-medium text-foreground",
+            rawAction && "font-mono text-xs",
+          )}
+        >
+          {label}
+        </span>
+        {renderAggregateBadge(item, "mr-auto")}
+        {renderTime(item.occurred_at, "shrink-0")}
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="shrink-0">{ACTOR_TYPE_LABEL[item.actor_type] ?? item.actor_type}</span>
+        {targetSite && <span title={targetSite} className="truncate border-l pl-2">{targetSite}</span>}
+        {targetId && <CompactId value={targetId} />}
+        {renderOutcome(item.outcome, "ml-auto shrink-0")}
+      </div>
+      <AuditRequest item={item} />
+      {(item.source_address || client) && (
+        <span className="truncate">{[item.source_address, client].filter(Boolean).join(" · ")}</span>
+      )}
+    </div>
+  );
+}
+
 /**
  * Unified audit log console: every row combines the business event with its linked
  * HTTP method, route, status, IP, and client in a single consistent table. Routine
@@ -177,14 +383,12 @@ export function AuditPage() {
     };
   }, [searchParams]);
 
-  const filterKey = JSON.stringify(filters);
-  const paging = useCursorPagination(filterKey);
-
+  const paging = useCursorPagination(JSON.stringify(filters));
   const csv = useCsvExport();
 
-  const currentCursor = paging.cursor;
   const metaQuery = useQuery(auditMetadataQuery());
-  const listQuery = useQuery(auditEventsQuery(filters, currentCursor));
+  const meta = metaQuery.data?.data;
+  const listQuery = useQuery(auditEventsQuery(filters, paging.cursor));
 
   const setParam = (updates: Record<string, string | undefined>) => {
     paging.reset();
@@ -198,29 +402,24 @@ export function AuditPage() {
       next.delete("view");
       if (enabled) {
         next.set("include_activity", "1");
-      } else {
-        next.delete("include_activity");
-        const cat = next.get("category") as AuditCategory | null;
-        if (cat && AUDIT_ACTIVITY_ONLY_CATEGORIES.has(cat)) {
-          next.delete("category");
-          next.delete("action");
-        } else {
-          const selectedAction = next.get("action");
-          if (selectedAction) {
-            const allActions = metaQuery.data?.data.actions ?? [];
-            const matchesCore = allActions.some(
-              (item) =>
-                item.action === selectedAction && !AUDIT_ACTIVITY_ONLY_CATEGORIES.has(item.category),
-            );
-            if (!matchesCore) next.delete("action");
-          }
-        }
+        return;
+      }
+      next.delete("include_activity");
+      const category = next.get("category") as AuditCategory | null;
+      const action = next.get("action");
+      if (category && AUDIT_ACTIVITY_ONLY_CATEGORIES.has(category)) {
+        next.delete("category");
+        next.delete("action");
+      } else if (action && !meta?.actions?.some(
+        (item) => item.action === action && !AUDIT_ACTIVITY_ONLY_CATEGORIES.has(item.category),
+      )) {
+        next.delete("action");
       }
     });
   };
 
   const rows: readonly AuditEventItem[] = listQuery.data?.data ?? [];
-  const retention = metaQuery.data?.data.retention;
+  const retention = meta?.retention;
   const isTransitioning = listQuery.isPlaceholderData;
 
   const detail = useListDetailSheet({
@@ -231,48 +430,32 @@ export function AuditPage() {
     dismissMissing: listQuery.isSuccess,
   });
 
-  const categoryOptions = useMemo(() => {
-    const allowed = includeActivity
-      ? AUDIT_CATEGORIES
-      : AUDIT_CATEGORIES.filter((c) => !AUDIT_ACTIVITY_ONLY_CATEGORIES.has(c));
-    return [
-      { value: "ALL", label: "全部分类" },
-      ...allowed.map((c) => ({ value: c, label: auditCategoryLabel(c) })),
-    ];
-  }, [includeActivity]);
-
   const actionOptions = useMemo(() => {
-    const list = metaQuery.data?.data.actions ?? [];
-    const filtered = list.filter((item) => {
-      if (filters.category && item.category !== filters.category) return false;
-      if (!includeActivity && AUDIT_ACTIVITY_ONLY_CATEGORIES.has(item.category)) {
-        return false;
-      }
-      return true;
-    });
-    const seen = new Set<string>();
-    const opts: Array<{ value: string; label: string }> = [{ value: "ALL", label: "全部动作" }];
-    for (const item of filtered) {
-      if (seen.has(item.action)) continue;
-      seen.add(item.action);
-      opts.push({ value: item.action, label: auditActionLabel(item.action) });
+    const actions = new Set<string>();
+    for (const item of meta?.actions ?? []) {
+      if (filters.category && item.category !== filters.category) continue;
+      if (!includeActivity && AUDIT_ACTIVITY_ONLY_CATEGORIES.has(item.category)) continue;
+      actions.add(item.action);
     }
     return withSelectedOptions(
-      opts,
+      [
+        { value: "ALL", label: "全部动作" },
+        ...Array.from(actions, (value) => ({ value, label: auditActionLabel(value) })),
+      ],
       filters.action ? [filters.action] : [],
       auditActionLabel,
     );
-  }, [metaQuery.data, filters.category, filters.action, includeActivity]);
+  }, [meta?.actions, filters.category, filters.action, includeActivity]);
 
   const rawSiteParam = searchParams.get("site_id");
   const siteFilters = useMemo(() => parseMultiSiteParam(rawSiteParam), [rawSiteParam]);
-  const metaSites = metaQuery.data?.data.sites ?? [];
+  const metaSites = meta?.sites;
   const siteOptions = useMemo(
     () =>
       withSelectedOptions(
         [
           { value: AUDIT_UNASSOCIATED_SITE, label: "无关联网站" },
-          ...metaSites.map((s) => ({
+          ...(metaSites ?? []).map((s) => ({
             value: s.site_id,
             label: s.deleted
               ? `${s.site_name ?? s.site_id}（已删除）`
@@ -284,188 +467,15 @@ export function AuditPage() {
     [metaSites, siteFilters],
   );
 
-  const capture = metaQuery.data?.data.capture;
-  const captureDegraded = Boolean(capture && capture.state !== "healthy");
-  const captureMeta = capture
+  const capture = meta?.capture;
+  const captureMeta = capture && capture.state !== "healthy"
     ? (HEALTH_STATE_META[capture.state] ?? { label: capture.state, tone: "muted" as const })
     : null;
 
-  const columns = useMemo<ColumnDef<AuditEventItem>[]>(
-    () => [
-      {
-        id: "occurred_at",
-        header: "时间",
-        className: "w-[88px] px-2 pl-3.5",
-        cell: (r) => (
-          <span
-            title={preciseDateTime(r.occurred_at)}
-            className="text-xs text-muted-foreground tabular-nums"
-          >
-            {compactDateTime(r.occurred_at)}
-          </span>
-        ),
-      },
-      {
-        id: "actor",
-        header: "主体",
-        className: "w-[72px] px-2",
-        cell: (r) => (
-          <span className="block truncate text-xs text-foreground/85">
-            {ACTOR_TYPE_LABEL[r.actor_type] ?? r.actor_type}
-          </span>
-        ),
-      },
-      {
-        id: "event",
-        header: "事件",
-        hideable: false,
-        className: "min-w-[156px] px-2",
-        cell: (r) => {
-          const label = auditActionLabel(r.action);
-          const targetSite = r.site_name;
-          const targetId = !targetSite && r.source_type !== "HTTP" ? r.subject_id : null;
-          const tooltip = [
-            label,
-            targetSite ?? targetId,
-            label !== r.action ? `(${r.action})` : null,
-          ]
-            .filter(Boolean)
-            .join(" ");
-          return (
-            <div className="flex w-0 min-w-full items-center gap-2">
-              <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5" title={tooltip}>
-                <span className={cn("truncate text-sm font-medium", label === r.action && "font-mono text-xs")}>
-                  {label}
-                </span>
-                {targetSite && <span className="truncate text-xs text-muted-foreground">{targetSite}</span>}
-                {targetId && <CompactId value={targetId} className="text-xs text-muted-foreground" />}
-              </span>
-              {r.is_aggregate && r.event_count > 1 && (
-                <Badge
-                  variant="outline"
-                  className="h-4.5 shrink-0 px-1.5 font-mono text-[11px] tabular-nums"
-                >
-                  ×{r.event_count}
-                </Badge>
-              )}
-            </div>
-          );
-        },
-      },
-      {
-        id: "outcome",
-        header: "结果",
-        align: "right",
-        className: "w-[66px] px-2",
-        cell: (r) => (
-          <span
-            className={cn(
-              "text-xs",
-              r.outcome === "SUCCESS"
-                ? "text-success-foreground"
-                : "font-medium text-danger-foreground",
-            )}
-          >
-            {r.outcome === "SUCCESS" ? "成功" : "失败"}
-          </span>
-        ),
-      },
-      {
-        id: "request",
-        header: "请求",
-        className: "w-[38%] px-2",
-        cell: (r) => (
-          <div className="w-0 min-w-full">
-            <AuditRequest item={r} />
-          </div>
-        ),
-      },
-      {
-        id: "ip",
-        defaultHidden: true,
-        header: "IP",
-        className: "w-[104px] px-2",
-        cell: (r) =>
-          r.source_address ? (
-            <CopyText
-              subtle
-              value={r.source_address}
-              label="来源 IP"
-              className="max-w-[92px] text-xs text-muted-foreground"
-            />
-          ) : (
-            <span className="text-xs text-muted-foreground">—</span>
-          ),
-      },
-      {
-        id: "client",
-        defaultHidden: true,
-        header: "客户端",
-        className: "w-[116px] max-w-[128px] @min-[66rem]/main:max-w-[152px] px-2",
-        cell: (r) => {
-          const client = formatAuditClient(r.user_agent);
-          return client ? (
-            <span
-              title={r.user_agent ?? undefined}
-              className="block max-w-[112px] truncate text-xs text-muted-foreground @min-[66rem]/main:max-w-[136px]"
-            >
-              {client}
-            </span>
-          ) : (
-            <span className="text-xs text-muted-foreground">—</span>
-          );
-        },
-      },
-      {
-        id: "category",
-        header: "分类",
-        defaultHidden: true,
-        className: "w-[88px] px-2",
-        cell: (r) => (
-          <span className="text-xs text-muted-foreground">
-            {auditCategoryLabel(r.category)}
-          </span>
-        ),
-      },
-      {
-        id: "site",
-        header: "网站",
-        defaultHidden: true,
-        className: "w-[112px] px-2",
-        cell: (r) =>
-          r.site_name ? (
-            <span className="block max-w-[100px] truncate text-xs text-muted-foreground">
-              {r.site_name}
-            </span>
-          ) : r.site_id ? (
-            <CompactId value={r.site_id} className="block max-w-[100px] text-xs text-muted-foreground" />
-          ) : (
-            <span className="text-xs text-muted-foreground">—</span>
-          ),
-      },
-    ],
-    [],
-  );
-
-  const { hidden: hiddenColumns, toggle: toggleColumn } = useHiddenColumns(columns);
-
-  const hasFilters = Boolean(
-    includeActivity ||
-      filters.category ||
-      filters.action ||
-      filters.outcome ||
-      filters.actor_type ||
-      filters.site_id ||
-      filters.source_address ||
-      filters.created_from ||
-      filters.created_to ||
-      filters.q,
-  );
-  const extraFilterCount =
-    (filters.action ? 1 : 0) +
-    (filters.outcome ? 1 : 0) +
-    (filters.site_id ? 1 : 0) +
-    (includeActivity ? 1 : 0);
+  const { hidden: hiddenColumns, toggle: toggleColumn } = useHiddenColumns(AUDIT_COLUMNS);
+  const hasFilters = includeActivity || AUDIT_FILTER_KEYS.some((key) => key !== "source" && filters[key]);
+  const extraFilterCount = [filters.action, filters.outcome, filters.site_id, includeActivity]
+    .filter(Boolean).length;
 
   const resetAllFilters = () => {
     cancelPendingSearch();
@@ -489,7 +499,7 @@ export function AuditPage() {
       <PageToolbar
         end={
           <>
-            {capture && captureDegraded && captureMeta && (
+            {capture && captureMeta && (
               <Popover>
                 <PopoverTrigger
                   render={
@@ -506,18 +516,16 @@ export function AuditPage() {
                 <PopoverContent align="end" className="w-76 text-xs">
                   <div className="flex flex-col gap-1.5">
                     <div className="font-medium text-foreground">审计采集诊断</div>
-                    <div className="flex justify-between text-muted-foreground">
-                      <span>缓冲事件</span>
-                      <span className="font-mono tabular-nums">{capture.buffered_events}</span>
-                    </div>
-                    <div className="flex justify-between text-muted-foreground">
-                      <span>丢弃事件</span>
-                      <span className="font-mono tabular-nums">{capture.dropped_events}</span>
-                    </div>
-                    <div className="flex justify-between text-muted-foreground">
-                      <span>写入失败</span>
-                      <span className="font-mono tabular-nums">{capture.write_failures}</span>
-                    </div>
+                    {[
+                      ["缓冲事件", capture.buffered_events],
+                      ["丢弃事件", capture.dropped_events],
+                      ["写入失败", capture.write_failures],
+                    ].map(([label, value]) => (
+                      <div key={label} className="flex justify-between text-muted-foreground">
+                        <span>{label}</span>
+                        <span className="font-mono tabular-nums">{value}</span>
+                      </div>
+                    ))}
                     {capture.last_error_code && (
                       <div className="flex justify-between gap-2 text-muted-foreground">
                         <span className="shrink-0">最近错误</span>
@@ -526,27 +534,20 @@ export function AuditPage() {
                         </span>
                       </div>
                     )}
-                    {capture.last_dropped_at && (
-                      <div className="flex justify-between text-muted-foreground">
-                        <span>最近丢弃</span>
-                        <span className="font-mono tabular-nums">
-                          {preciseDateTime(capture.last_dropped_at)}
-                        </span>
+                    {[
+                      ["最近丢弃", capture.last_dropped_at],
+                      ["最近写入", capture.last_flush_at],
+                    ].map(([label, time]) => time && (
+                      <div key={label} className="flex justify-between text-muted-foreground">
+                        <span>{label}</span>
+                        <span className="font-mono tabular-nums">{preciseDateTime(time)}</span>
                       </div>
-                    )}
-                    {capture.last_flush_at && (
-                      <div className="flex justify-between text-muted-foreground">
-                        <span>最近写入</span>
-                        <span className="font-mono tabular-nums">
-                          {preciseDateTime(capture.last_flush_at)}
-                        </span>
-                      </div>
-                    )}
+                    ))}
                   </div>
                 </PopoverContent>
               </Popover>
             )}
-            <ColumnToggleButton columns={columns} hiddenIds={hiddenColumns} onToggle={toggleColumn} />
+            <ColumnToggleButton columns={AUDIT_COLUMNS} hiddenIds={hiddenColumns} onToggle={toggleColumn} />
             <Button
               type="button"
               variant="outline"
@@ -596,7 +597,7 @@ export function AuditPage() {
           label="分类"
           value={filters.category ?? "ALL"}
           allValue="ALL"
-          options={categoryOptions}
+          options={includeActivity ? ALL_CATEGORIES : CORE_CATEGORIES}
           onChange={(v) => setParam({ category: v, action: undefined })}
         />
         <FacetedFilter
@@ -627,7 +628,7 @@ export function AuditPage() {
                 onChange={(v) => setParam({ outcome: v })}
               />
             </Field>
-            {(metaSites.length > 0 || siteFilters.length > 0) && (
+            {(Boolean(metaSites?.length) || siteFilters.length > 0) && (
               <Field>
                 <FieldLabel className="text-xs">关联网站</FieldLabel>
                 <MultiFacetedFilter
@@ -693,53 +694,13 @@ export function AuditPage() {
         tableLabel="审计日志列表"
         {...recordTable(listQuery, paging, detail, cancelPendingSearch)}
         className={cn(isTransitioning && "opacity-60")}
-        columns={columns}
+        columns={AUDIT_COLUMNS}
         hiddenColumnIds={hiddenColumns}
         footerSummary={includeActivity && `接口请求与后台任务保留 ${retention?.activity_days ?? 30} 天，核心审计长期保留`}
         emptyTitle={hasFilters ? "没有匹配的审计事件" : "暂无审计事件"}
         emptyDescription=""
         onResetFilters={hasFilters ? resetAllFilters : undefined}
-        renderMobileCard={(r) => {
-          const label = auditActionLabel(r.action);
-          const targetSite = r.site_name;
-          const targetId = !targetSite && r.source_type !== "HTTP" ? r.subject_id : null;
-          const client = formatAuditClient(r.user_agent);
-          return (
-            <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
-              <div className="flex items-baseline justify-between gap-2">
-                <span title={r.action} className={cn(
-                  "min-w-0 truncate text-sm font-medium text-foreground",
-                  label === r.action && "font-mono text-xs",
-                )}>
-                  {label}
-                </span>
-                {r.is_aggregate && r.event_count > 1 && (
-                  <Badge variant="outline" className="mr-auto h-4.5 shrink-0 px-1.5 tabular-nums">
-                    ×{r.event_count}
-                  </Badge>
-                )}
-                <span title={preciseDateTime(r.occurred_at)} className="shrink-0 tabular-nums">
-                  {compactDateTime(r.occurred_at)}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="shrink-0">{ACTOR_TYPE_LABEL[r.actor_type] ?? r.actor_type}</span>
-                {targetSite && <span title={targetSite} className="truncate border-l pl-2">{targetSite}</span>}
-                {targetId && <CompactId value={targetId} />}
-                <span className={cn(
-                  "ml-auto shrink-0",
-                  r.outcome === "SUCCESS" ? "text-success-foreground" : "font-medium text-danger-foreground",
-                )}>
-                  {r.outcome === "SUCCESS" ? "成功" : "失败"}
-                </span>
-              </div>
-              <AuditRequest item={r} />
-              {(r.source_address || client) && (
-                <span className="truncate">{[r.source_address, client].filter(Boolean).join(" · ")}</span>
-              )}
-            </div>
-          );
-        }}
+        renderMobileCard={renderAuditMobileCard}
       />
 
       <DetailSheet
