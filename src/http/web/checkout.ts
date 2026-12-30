@@ -21,6 +21,7 @@ import { checkoutFrontend } from "./checkout-frontend.ts";
 import {
   initialCheckoutState,
   merchantReturnUrl,
+  type CheckoutBootstrap,
   type CheckoutInitial,
 } from "../../shared/checkout-view.ts";
 
@@ -85,7 +86,7 @@ function requireCheckoutFrontend() {
 // load the same assets and serialize only the public bootstrap fields.
 function checkoutBody(
   frontend: NonNullable<typeof checkoutFrontend>,
-  initial: CheckoutInitial,
+  initial: CheckoutBootstrap,
   nonce: string,
   themeCss = "",
 ) {
@@ -254,48 +255,7 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
  */
 export function renderCheckoutPreviewShell(cspNonce: string): string {
   const frontend = requireCheckoutFrontend();
-  const now = Date.now();
-  const initial: CheckoutInitial = {
-    previewMode: true,
-    resolvedLocale: "zh-CN",
-    systemName: DEFAULT_SYSTEM_NAME,
-    helpUrl: null,
-    showProductName: true,
-    serverTime: now,
-    demoMode: false,
-    apiUrl: "",
-    qrUrl: "",
-    qrAvailable: true,
-    alipayLaunchAvailable: true,
-    initialError: null,
-    checkout: {
-      display: {
-        name: "PerPay",
-        help_url: null,
-        show_product_name: true,
-      },
-      merchant_order_no: "ORD-20260418-8842",
-      requested_amount_cents: 9900,
-      currency: "CNY",
-      product_name: "示例商品 · 专业版年度订阅",
-      return_url: "https://merchant.example/return",
-      payment_instructions: {
-        payable_amount_cents: 9901,
-        currency: "CNY",
-      },
-      checkout: {
-        status: "OPEN",
-        expires_at: new Date(now + 298_000).toISOString(),
-        closed_at: null,
-      },
-      payment: {
-        status: "UNPAID",
-        basis: "NONE",
-        received_amount_cents: null,
-      },
-      refund: { status: "NONE" },
-    },
-  };
+  const initial: CheckoutBootstrap = { previewMode: true, serverTime: Date.now() };
   const nonceAttr = ' nonce="' + escapeHtml(cspNonce) + '"';
   return (
     '<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8">' +

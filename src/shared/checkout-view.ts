@@ -67,6 +67,10 @@ export interface CheckoutInitial {
   alipayLaunchAvailable?: boolean;
   serverTime: number;
 }
+
+// The editor supplies the preview order after the iframe is ready.
+export type CheckoutBootstrap = CheckoutInitial | { previewMode: true; serverTime: number };
+
 export const checkoutCopy: Readonly<
   Record<
     CheckoutViewState,

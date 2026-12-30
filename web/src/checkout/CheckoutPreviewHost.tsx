@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { buildCheckoutCustomThemeCss } from "../../../src/shared/checkout-theme-color";
 import { renderQrCodeSvg } from "../../../src/shared/qr-svg";
-import type { CheckoutInitial } from "../../../src/shared/checkout-view";
+import { DEFAULT_SYSTEM_NAME } from "../../../src/shared/branding";
 import { CheckoutApp } from "./CheckoutApp";
 import {
   buildStudioPreview,
@@ -60,18 +60,16 @@ function isEmbeddedPreview(): boolean {
   return typeof window !== "undefined" && window.parent !== window;
 }
 
-function createDefaultPreviewPayload(
-  initial: CheckoutInitial,
-): CheckoutStudioPreviewPayload {
+function createDefaultPreviewPayload(): CheckoutStudioPreviewPayload {
   return {
-    display: initial.checkout?.display ?? {
-      name: initial.systemName ?? "PerPay",
+    display: {
+      name: DEFAULT_SYSTEM_NAME,
       help_url: null,
       show_product_name: true,
     },
     orderState: "UNPAID",
     theme: "light",
-    locale: initial.resolvedLocale ?? "zh-CN",
+    locale: "zh-CN",
     sample: CHECKOUT_STUDIO_SAMPLE_ORDERS[0]!,
     logoPngBase64: null,
     assetUrls: {
@@ -99,10 +97,9 @@ function handleShortcut(event: KeyboardEvent) {
   notifyStudio({ type: "perpay:studio-shortcut", shortcut });
 }
 
-export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutInitial }) {
-  const baseTime = useRef(initial.serverTime || Date.now());
+export function CheckoutPreviewHost({ serverTime }: { readonly serverTime: number }) {
   const [payload, setPayload] = useState<CheckoutStudioPreviewPayload | null>(() =>
-    isEmbeddedPreview() ? null : createDefaultPreviewPayload(initial),
+    isEmbeddedPreview() ? null : createDefaultPreviewPayload(),
   );
 
   useEffect(() => {
@@ -179,13 +176,10 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
     return URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
   }, [hasPayload, dotStyle, centerBadge, fgColor]));
 
-  const liveInitial = useMemo<CheckoutInitial | null>(() => {
-    if (!payload) return null;
-    return {
-      ...initial,
-      ...buildStudioPreview(payload, baseTime.current, qrBlobUrl ?? "", logoBlobUrl),
-    };
-  }, [initial, payload, qrBlobUrl, logoBlobUrl]);
+  const liveInitial = useMemo(
+    () => payload && buildStudioPreview(payload, serverTime, qrBlobUrl ?? "", logoBlobUrl),
+    [payload, serverTime, qrBlobUrl, logoBlobUrl],
+  );
 
   if (!payload || !liveInitial || (payload.orderState === "UNPAID" && !qrBlobUrl)) {
     return null;
