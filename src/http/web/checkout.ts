@@ -1,3 +1,4 @@
+import { DEFAULT_SYSTEM_NAME, escapeHtml } from "../../shared/branding.ts";
 import { checkoutHelpUrl } from "../../shared/checkout-help.ts";
 import { isCheckoutLogoVersion } from "../../shared/checkout-logo.ts";
 import {
@@ -7,7 +8,7 @@ import {
   isCheckoutThemeMode,
 } from "../../shared/checkout-display.ts";
 import { buildCheckoutCustomThemeCss } from "../../shared/checkout-theme-color.ts";
-import { alipayQrLaunchUrl } from "../../shared/collection-code.ts";
+import { collectionCodeError } from "../../shared/collection-code.ts";
 import {
   getCheckoutMessages,
   parseAcceptLanguage,
@@ -23,14 +24,8 @@ import {
   type CheckoutInitial,
 } from "../../shared/checkout-view.ts";
 
-export type CheckoutPageErrorStatus = 404 | 429 | 503;
-
-export interface CheckoutPageInitialError {
-  readonly status: CheckoutPageErrorStatus;
-  readonly code: string;
-  readonly message: string;
-  readonly retryAfterSeconds: number | null;
-}
+export type CheckoutPageInitialError = Readonly<NonNullable<CheckoutInitial["initialError"]>>;
+export type CheckoutPageErrorStatus = CheckoutPageInitialError["status"];
 
 export interface CheckoutPageInput {
   readonly serverTime?: number;
@@ -75,58 +70,77 @@ export function isCheckoutFrontendReady(): boolean {
   return checkoutFrontend !== null;
 }
 
+const styleLinks = checkoutFrontend?.styles
+  .map((href) => '<link rel="stylesheet" href="' + href + '">')
+  .join("") ?? "";
+const defaultFavicon = '<link rel="icon" type="image/svg+xml" href="' +
+  escapeHtml(WEB_ASSET_URLS.defaultFavicon) + '">';
+
+function requireCheckoutFrontend() {
+  if (!checkoutFrontend) throw new Error("公开收银台尚未构建，请运行 npm run build:checkout");
+  return checkoutFrontend;
+}
+
+// The preview starts empty and receives drafts from the studio. Both modes
+// load the same assets and serialize only the public bootstrap fields.
+function checkoutBody(
+  frontend: NonNullable<typeof checkoutFrontend>,
+  initial: CheckoutInitial,
+  nonce: string,
+  themeCss = "",
+) {
+  const style = themeCss || initial.previewMode
+    ? `<style id="perpay-custom-theme"${nonce}>${themeCss}</style>`
+    : "";
+  const payload = escapeHtml(JSON.stringify(initial));
+  const markup = initial.previewMode ? "" : frontend.render(initial);
+  return (
+    styleLinks + style +
+    `</head><body><div id="checkout-root" data-initial="${payload}">` +
+    markup +
+    `</div><script${nonce} type="module" src="${frontend.script}"></script></body></html>`
+  );
+}
+
 export function renderCheckoutPage(input: CheckoutPageInput): string {
   validateInput(input);
-  if (!checkoutFrontend)
-    throw new Error("公开收银台尚未构建，请运行 npm run build:checkout");
+  const frontend = requireCheckoutFrontend();
   const missing = input.checkout === null && input.initialError?.status === 404;
   const order = input.checkout;
-  const showProductName =
-    input.showProductName === false
-      ? false
-      : (order?.display?.show_product_name ?? true);
-  const showMerchantOrderNo = order?.display?.show_merchant_order_no ?? true;
-  const orderDisplay = order?.display
-    ? { ...order.display, show_product_name: showProductName }
-    : undefined;
+  const display = order?.display;
+  const showProductName = input.showProductName !== false && (display?.show_product_name ?? true);
+  const showMerchantOrderNo = display?.show_merchant_order_no ?? true;
+  const orderDisplay = display ? { ...display, show_product_name: showProductName } : undefined;
   const resolvedLocale = orderDisplay
     ? resolveCheckoutLocale(orderDisplay.locale, input.acceptLanguage)
     : parseAcceptLanguage(input.acceptLanguage);
   const messages = getCheckoutMessages(resolvedLocale);
-  const resolvedQrUrl = missing
-    ? ""
-    : input.qrImageUrl !== null
-      ? appendQrStyleQuery(
-          input.qrImageUrl,
-          orderDisplay?.qr_dot_style,
-          orderDisplay?.qr_center_badge,
-          orderDisplay?.qr_fg_color,
-        )
-      : checkoutQrPath(input.checkoutToken, {
-          ...(orderDisplay?.qr_dot_style ? { dotStyle: orderDisplay.qr_dot_style } : {}),
-          ...(orderDisplay?.qr_center_badge ? { centerBadge: orderDisplay.qr_center_badge } : {}),
-          ...(orderDisplay?.qr_fg_color ? { fgColor: orderDisplay.qr_fg_color } : {}),
-        });
+  const apiUrl = missing ? "" : checkoutApiPath(input.checkoutToken);
+  const { qr_dot_style: dot, qr_center_badge: badge, qr_fg_color: color } = orderDisplay ?? {};
+  const resolvedQrUrl = missing ? "" : appendQrStyleQuery(
+    input.qrImageUrl ?? `${apiUrl}/qr.svg`,
+    input.qrImageUrl === null ? dot || undefined : dot,
+    input.qrImageUrl === null ? badge || undefined : badge,
+    color,
+  );
   const initial: CheckoutInitial = {
     resolvedLocale,
-    systemName: input.systemName ?? "PerPay",
+    systemName: input.systemName ?? DEFAULT_SYSTEM_NAME,
     helpUrl: checkoutHelpUrl(input.helpUrl),
     ...(input.notFoundDetail !== undefined ? { notFoundDetail: input.notFoundDetail } : {}),
     serverTime: input.serverTime ?? Date.now(),
     demoMode: input.demoMode ?? false,
     showProductName,
-    apiUrl: missing ? "" : checkoutApiPath(input.checkoutToken),
+    apiUrl,
     ...(input.internalReturnUrl ? { internalReturnUrl: input.internalReturnUrl } : {}),
     qrUrl: resolvedQrUrl,
-    ...(missing
-      ? {}
-      : {
-          logoBaseUrl: checkoutLogoPath(input.checkoutToken),
-          assetBaseUrl: checkoutAssetBasePath(input.checkoutToken),
-        }),
+    ...(!missing && {
+      logoBaseUrl: `${apiUrl}/logo.png`,
+      assetBaseUrl: `${apiUrl}/assets`,
+    }),
     qrAvailable: input.qrImageUrl !== null,
     alipayLaunchAvailable: order?.paymentInstructions
-      ? alipayQrLaunchUrl(order.paymentInstructions.collectionCodePayload) !== null
+      ? collectionCodeError(order.paymentInstructions.collectionCodePayload) === null
       : false,
     initialError: input.initialError,
     checkout: order
@@ -149,7 +163,7 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
       : null,
   };
   const initialVisualState = initialCheckoutState(initial);
-  const titleSystemName = orderDisplay?.name ?? initial.systemName ?? "PerPay";
+  const titleSystemName = orderDisplay?.name ?? initial.systemName ?? DEFAULT_SYSTEM_NAME;
   const titleSubject =
     initialVisualState !== "UNAVAILABLE" && order && showMerchantOrderNo
       ? order.merchantOrderNo
@@ -160,8 +174,8 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
       : messages.pageTitle(titleSubject, titleSystemName);
   const nonceAttr = input.cspNonce ? ' nonce="' + escapeHtml(input.cspNonce) + '"' : "";
   const themeTag = input.cspNonce
-    ? '<script' + nonceAttr + '>' + checkoutFrontend.themeInline + '</script>'
-    : '<script src="' + checkoutFrontend.theme + '"></script>';
+    ? '<script' + nonceAttr + '>' + frontend.themeInline + '</script>'
+    : '<script src="' + frontend.theme + '"></script>';
   const logoVersion =
     typeof orderDisplay?.logo_version === "string" &&
     isCheckoutLogoVersion(orderDisplay.logo_version)
@@ -172,9 +186,7 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
       ? '<link rel="icon" type="image/png" href="' +
         escapeHtml(`${initial.logoBaseUrl}?v=${logoVersion}`) +
         '">'
-      : '<link rel="icon" type="image/svg+xml" href="' +
-        escapeHtml(WEB_ASSET_URLS.defaultFavicon) +
-        '">';
+      : defaultFavicon;
   const qrPreloadTag =
     initialVisualState === "UNPAID" && initial.qrAvailable && initial.qrUrl
       ? '<link rel="preload" as="image" href="' + escapeHtml(initial.qrUrl) + '" fetchpriority="high">'
@@ -213,9 +225,6 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
     customThemeCss && !customThemeCss.includes("<") && !/<\/style/i.test(customThemeCss)
       ? customThemeCss
       : "";
-  const customThemeStyleTag = safeCustomThemeCss
-    ? `<style id="perpay-custom-theme"${nonceAttr}>${safeCustomThemeCss}</style>`
-    : "";
 
   return (
     '<!doctype html><html lang="' +
@@ -235,19 +244,7 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
     faviconTag +
     qrPreloadTag +
     themeTag +
-    checkoutFrontend.styles
-      .map((href) => '<link rel="stylesheet" href="' + href + '">')
-      .join("") +
-    customThemeStyleTag +
-    '</head><body><div id="checkout-root" data-initial="' +
-    escapeHtml(JSON.stringify(initial)) +
-    '">' +
-    checkoutFrontend.render(initial) +
-    '</div><script' +
-    nonceAttr +
-    ' type="module" src="' +
-    checkoutFrontend.script +
-    '"></script></body></html>'
+    checkoutBody(frontend, initial, nonceAttr, safeCustomThemeCss)
   );
 }
 
@@ -256,14 +253,12 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
  * bundle inside the Checkout Studio iframe. Receives live draft updates via same-origin postMessage.
  */
 export function renderCheckoutPreviewShell(cspNonce: string): string {
-  if (!checkoutFrontend) {
-    throw new Error("公开收银台尚未构建，请运行 npm run build:checkout");
-  }
+  const frontend = requireCheckoutFrontend();
   const now = Date.now();
   const initial: CheckoutInitial = {
     previewMode: true,
     resolvedLocale: "zh-CN",
-    systemName: "PerPay",
+    systemName: DEFAULT_SYSTEM_NAME,
     helpUrl: null,
     showProductName: true,
     serverTime: now,
@@ -310,17 +305,7 @@ export function renderCheckoutPreviewShell(cspNonce: string): string {
     '<meta name="robots" content="noindex, nofollow, noarchive">' +
     '<meta name="perpay-theme-toggle" content="false">' +
     '<title>Checkout Preview</title>' +
-    checkoutFrontend.styles
-      .map((href) => '<link rel="stylesheet" href="' + href + '">')
-      .join("") +
-    `<style id="perpay-custom-theme"${nonceAttr}></style>` +
-    '</head><body><div id="checkout-root" data-initial="' +
-    escapeHtml(JSON.stringify(initial)) +
-    '"></div><script' +
-    nonceAttr +
-    ' type="module" src="' +
-    checkoutFrontend.script +
-    '"></script></body></html>'
+    checkoutBody(frontend, initial, nonceAttr)
   );
 }
 
@@ -375,15 +360,6 @@ function assertSameOriginPath(value: string, label: string): void {
   }
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
 /** Reject untrusted traffic without rendering React, reading settings, or echoing input. */
 export function renderCheckoutRejection(
   status: 404 | 429,
@@ -397,9 +373,8 @@ export function renderCheckoutRejection(
   return '<!doctype html><html lang="' + escapeHtml(locale) + '"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
     '<meta name="text-scale" content="scale"><meta name="color-scheme" content="light dark">' +
-    '<title>' + message + '</title><link rel="icon" type="image/svg+xml" href="' +
-    escapeHtml(WEB_ASSET_URLS.defaultFavicon) +
-    '"><style nonce="' + escapeHtml(cspNonce) + '">' +
+    '<title>' + message + '</title>' + defaultFavicon +
+    '<style nonce="' + escapeHtml(cspNonce) + '">' +
     ':root{color-scheme:light dark;font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:#fff;color:#171717;--muted:#525252;--border:#d4d4d4;--focus:#525252}' +
     '*{box-sizing:border-box}body{margin:0;min-width:320px;min-height:100svh;display:grid;place-items:center;padding:24px}' +
     'main{width:100%;max-width:30rem}h1{margin:8px 0 16px;font-size:1.5rem;line-height:1.4;overflow-wrap:anywhere}p{margin:0 0 16px;line-height:1.7;color:var(--muted)}' +

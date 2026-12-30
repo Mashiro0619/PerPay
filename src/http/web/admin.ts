@@ -1,4 +1,4 @@
-import { DEFAULT_SYSTEM_NAME, SYSTEM_NAME_MARKER, escapeSystemName } from "../../shared/branding.ts";
+import { DEFAULT_SYSTEM_NAME, SYSTEM_NAME_MARKER, escapeHtml } from "../../shared/branding.ts";
 import { readFileSync, readdirSync } from "node:fs";
 import { readWebAsset, type WebAsset } from "./asset-response.ts";
 
@@ -9,15 +9,6 @@ export interface AdminFrontend {
 
 const CSP_NONCE_MARKER = "__PERPAY_CSP_NONCE__";
 const THEME_SCRIPT_MARKER = "__PERPAY_THEME_SCRIPT__";
-
-function escapeHtmlAttribute(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
 
 export function loadAdminFrontend(root = new URL("../../../web-dist/admin/", import.meta.url)): AdminFrontend | null {
   let template: string;
@@ -42,16 +33,17 @@ export function loadAdminFrontend(root = new URL("../../../web-dist/admin/", imp
     assets.set(`/admin/${file}`, readWebAsset(new URL(file, root)).asset);
   }
   return {
-    render: (initialized, systemName = DEFAULT_SYSTEM_NAME, setupTokenEnabled = false, cspNonce) => preparedTemplate
-      .replace(THEME_SCRIPT_MARKER, () =>
-        cspNonce
-          ? `<script nonce="${escapeHtmlAttribute(cspNonce)}">${themeInline}</script>`
-          : '<script src="/admin/theme.js"></script>',
-      )
-      .replaceAll(` nonce="${CSP_NONCE_MARKER}"`, () => (cspNonce ? ` nonce="${escapeHtmlAttribute(cspNonce)}"` : ""))
-      .replace("__PERPAY_INITIALIZED__", String(initialized))
-      .replace("__PERPAY_SETUP_TOKEN_REQUIRED__", String(!initialized && setupTokenEnabled))
-      .replaceAll(SYSTEM_NAME_MARKER, () => escapeSystemName(systemName)),
+    render(initialized, systemName = DEFAULT_SYSTEM_NAME, setupTokenEnabled = false, cspNonce) {
+      const nonce = cspNonce ? ` nonce="${escapeHtml(cspNonce)}"` : "";
+      return preparedTemplate
+        .replace(THEME_SCRIPT_MARKER, () => nonce
+          ? `<script${nonce}>${themeInline}</script>`
+          : '<script src="/admin/theme.js"></script>')
+        .replaceAll(` nonce="${CSP_NONCE_MARKER}"`, () => nonce)
+        .replace("__PERPAY_INITIALIZED__", String(initialized))
+        .replace("__PERPAY_SETUP_TOKEN_REQUIRED__", String(!initialized && setupTokenEnabled))
+        .replaceAll(SYSTEM_NAME_MARKER, () => escapeHtml(systemName));
+    },
     assets,
   };
 }
