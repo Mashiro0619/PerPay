@@ -49,6 +49,7 @@ import {
 } from "@/components/ui/popover";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { submitManualScan } from "@/lib/admin-batch";
+import { detailTarget } from "@/lib/scope";
 import { planManualScan } from "@/lib/manual-scan";
 import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
@@ -69,6 +70,10 @@ import {
 } from "@/lib/labels";
 
 export type LedgerHubTab = "entries" | "matches";
+
+const MAX_LEDGER_AMOUNT_CENTS = 999_999_999_999;
+const ENTRY_FILTER_KEYS = ["direction", "state", "assoc", "rev", "min", "max", "account", "from", "to"];
+const TAB_CLEAR_KEYS = ["q", ...ENTRY_FILTER_KEYS, "mstatus", "sort", "order", "dir", "reversals"];
 
 const DIRECTION_OPTIONS = [
   { value: "ALL", label: "全部方向" },
@@ -103,7 +108,7 @@ const REVERSAL_OPTIONS = [
 function parseCentsParam(raw: string | null): number | undefined {
   if (!raw || !/^\d+$/.test(raw)) return undefined;
   const n = Number(raw);
-  return Number.isSafeInteger(n) && n >= 0 && n <= 999_999_999_999 ? n : undefined;
+  return Number.isSafeInteger(n) && n >= 0 && n <= MAX_LEDGER_AMOUNT_CENTS ? n : undefined;
 }
 
 function centsToYuanInput(cents: number | undefined): string {
@@ -119,7 +124,7 @@ function parseYuanToCents(raw: string): number | undefined {
     throw new Error("请输入有效金额（最多两位小数，例如 10 或 19.99）。");
   }
   const cents = Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
-  if (!Number.isSafeInteger(cents) || cents < 0 || cents > 999_999_999_999) {
+  if (!Number.isSafeInteger(cents) || cents < 0 || cents > MAX_LEDGER_AMOUNT_CENTS) {
     throw new Error("金额超出允许范围。");
   }
   return cents;
@@ -136,10 +141,7 @@ function AmountRangeFilter({
 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
-  const [minText, setMinText] = useState("");
-  const [maxText, setMaxText] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const active = minCents !== undefined || maxCents !== undefined;
+  const [draft, setDraft] = useState({ min: "", max: "", error: "" });
 
   const summaryLabel =
     minCents !== undefined && maxCents !== undefined
@@ -159,9 +161,7 @@ function AmountRangeFilter({
       open={open}
       onOpenChange={(next) => {
         if (next) {
-          setMinText(centsToYuanInput(minCents));
-          setMaxText(centsToYuanInput(maxCents));
-          setError(null);
+            setDraft({ min: centsToYuanInput(minCents), max: centsToYuanInput(maxCents), error: "" });
         }
         setOpen(next);
       }}
@@ -176,62 +176,48 @@ function AmountRangeFilter({
         onSubmit={(e) => {
           e.preventDefault();
           try {
-            const min = parseYuanToCents(minText);
-            const max = parseYuanToCents(maxText);
+            const min = parseYuanToCents(draft.min);
+            const max = parseYuanToCents(draft.max);
             if (min !== undefined && max !== undefined && min > max) {
-              setError("最低金额不能大于最高金额。");
+              setDraft({ ...draft, error: "最低金额不能大于最高金额。" });
               return;
             }
             onApply(min, max);
             setOpen(false);
           } catch (err) {
-            setError(err instanceof Error ? err.message : "金额格式无效。");
+            setDraft({ ...draft, error: err instanceof Error ? err.message : "金额格式无效。" });
           }
         }}
       >
         <FieldGroup>
           <div className="grid grid-cols-2 gap-2.5">
-            <Field data-invalid={Boolean(error) || undefined}>
-              <FieldLabel htmlFor={`${id}-min`} className="text-xs">
-                最低（元）
-              </FieldLabel>
-              <Input
-                id={`${id}-min`}
-                inputMode="decimal"
-                placeholder="不限"
-                value={minText}
-                onChange={(e) => {
-                  setMinText(e.target.value);
-                  if (error) setError(null);
-                }}
-                className="h-8 font-mono text-xs tabular-nums"
-              />
-            </Field>
-            <Field data-invalid={Boolean(error) || undefined}>
-              <FieldLabel htmlFor={`${id}-max`} className="text-xs">
-                最高（元）
-              </FieldLabel>
-              <Input
-                id={`${id}-max`}
-                inputMode="decimal"
-                placeholder="不限"
-                value={maxText}
-                onChange={(e) => {
-                  setMaxText(e.target.value);
-                  if (error) setError(null);
-                }}
-                className="h-8 font-mono text-xs tabular-nums"
-              />
-            </Field>
+            {(["min", "max"] as const).map((bound) => (
+              <Field key={bound} data-invalid={Boolean(draft.error) || undefined}>
+                <FieldLabel htmlFor={`${id}-${bound}`} className="text-xs">
+                  {bound === "min" ? "最低（元）" : "最高（元）"}
+                </FieldLabel>
+                <Input
+                  id={`${id}-${bound}`}
+                  inputMode="decimal"
+                  placeholder="不限"
+                  value={draft[bound]}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setDraft((current) => ({ ...current, [bound]: value, error: "" }));
+                  }}
+                  className="h-8 font-mono text-xs tabular-nums"
+                />
+              </Field>
+            ))}
           </div>
-          {error && <FieldError>{error}</FieldError>}
+          {draft.error && <FieldError>{draft.error}</FieldError>}
         </FieldGroup>
         <div className="flex items-center justify-between gap-2 pt-0.5">
           <Button
             type="button"
             variant="ghost"
             size="xs"
-            disabled={!active && !minText && !maxText}
+            disabled={!summaryLabel && !draft.min && !draft.max}
             onClick={() => {
               onApply(undefined, undefined);
               setOpen(false);
@@ -254,9 +240,9 @@ function AmountRangeFilter({
 }
 
 const LEDGER_TABS = ["entries", "matches"] as const;
-const DIRECTION_VALUES = ["ALL", "CREDIT", "DEBIT"] as const;
-const ASSOC_VALUES = ["ALL", "MATCHED", "UNMATCHED", "MULTIPLE"] as const;
-const MATCH_STATUS_VALUES = ["ALL", "SETTLED", "REVERSED"] as const;
+const DIRECTION_VALUES = DIRECTION_OPTIONS.map((item) => item.value);
+const ASSOC_VALUES = ASSOC_OPTIONS.map((item) => item.value);
+const MATCH_STATUS_VALUES = MATCH_STATUS_OPTIONS.map((item) => item.value);
 const LEDGER_SORT_KEYS = ["occurred_at", "amount_cents"] as const;
 
 const LEDGER_PARAM_DEFAULTS = {
@@ -295,6 +281,11 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const { accounts, status, siteName } = useWorkspace();
 
   const rawTabParam = searchParams.get("tab");
+  const redirect = rawTabParam === "exceptions"
+    ? "/work-items?type=FINANCIAL_EXCEPTION"
+    : rawTabParam === "conflicts"
+      ? "/work-items?type=LEDGER_CONFLICT"
+      : null;
   const tab = parseParam(rawTabParam, LEDGER_TABS, defaultTab);
 
   const direction = parseParam(searchParams.get("direction"), DIRECTION_VALUES, "ALL");
@@ -334,7 +325,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const controls = route.controls(paging);
   const patchParams = controls.patch;
   const resetFilters = () => tab === "entries"
-    ? controls.reset("direction", "state", "assoc", "rev", "min", "max", "account", "from", "to")
+    ? controls.reset(...ENTRY_FILTER_KEYS)
     : controls.reset("mstatus");
 
   const cursor = paging.cursor ? { cursor: paging.cursor } : {};
@@ -344,25 +335,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     cancelPendingSearch();
     paging.reset();
     updateParams((params) => {
-      for (const key of [
-        "q",
-        "direction",
-        "dir",
-        "state",
-        "assoc",
-        "account",
-        "rev",
-        "reversals",
-        "min",
-        "max",
-        "from",
-        "to",
-        "sort",
-        "order",
-        "mstatus",
-      ]) {
-        params.delete(key);
-      }
+      for (const key of TAB_CLEAR_KEYS) params.delete(key);
       if (next === defaultTab) params.delete("tab");
       else params.set("tab", next);
     }, false);
@@ -370,7 +343,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
 
   const entriesQuery = useQuery({
     queryKey: ["ledger-entries", entryFilters, paging.cursor ?? null],
-    enabled: tab === "entries" && rawTabParam !== "exceptions" && rawTabParam !== "conflicts",
+    enabled: !redirect && tab === "entries",
     queryFn: ({ signal }) =>
       result(
         api.listAdministratorLedgerEntries({
@@ -382,7 +355,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
 
   const matchesQuery = useQuery({
     queryKey: ["recon-matches", matchFilters, paging.cursor ?? null],
-    enabled: tab === "matches" && rawTabParam !== "exceptions" && rawTabParam !== "conflicts",
+    enabled: !redirect && tab === "matches",
     queryFn: ({ signal }) =>
       result(
         api.listPaymentMatches({
@@ -433,6 +406,19 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   };
 
   const accountOptions = useMemo(() => buildAccountOptions(accounts), [accounts]);
+  const extraFilters = [
+    { key: "direction", label: "收支方向", value: direction, items: DIRECTION_OPTIONS },
+    { key: "assoc", label: "订单关联", value: assoc, items: ASSOC_OPTIONS },
+    { key: "rev", label: "撤销记录", value: hasReversals ? "YES" : "ALL", items: REVERSAL_OPTIONS },
+    {
+      key: "account",
+      label: "收款账号",
+      value: accountFilter,
+      items: accountOptions.length > 2 ? accountOptions : null,
+    },
+  ];
+  // A bookmarked account still filters the results when there is no choice to display.
+  const extraFilterCount = extraFilters.filter((field) => field.value !== "ALL").length;
 
   const entryCols = useMemo<ColumnDef<AdminLedgerSummary>[]>(
     () => [
@@ -663,33 +649,15 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const description = row && "order" in row
     ? `${money(row.ledger_entry.amount_cents)} · ${MATCH_EVIDENCE_LABEL[row.evidence_type] ?? row.evidence_type}`
     : row?.external_event_id;
-  const encodedActiveId = detail.active ? encodeURIComponent(detail.active) : null;
-  const activeFullPage =
-    encodedActiveId && tab === "entries"
-      ? `/ledger/${encodedActiveId}`
-      : encodedActiveId && tab === "matches"
-        ? `/reconciliation/matches/${encodedActiveId}`
-        : undefined;
+  const activeFullPage = detail.active
+    ? detailTarget(tab === "entries" ? "ledger" : "match", detail.active).to
+    : undefined;
+  const dirty = q !== "" || (tab === "matches"
+    ? matchStatus !== "ALL"
+    : extraFilterCount > 0 || state !== "ALL" || minAmountCents !== undefined ||
+      maxAmountCents !== undefined || Boolean(from || to));
 
-  const dirty =
-    q !== "" ||
-    (tab === "entries" &&
-      (direction !== "ALL" ||
-        state !== "ALL" ||
-        assoc !== "ALL" ||
-        hasReversals ||
-        minAmountCents !== undefined ||
-        maxAmountCents !== undefined ||
-        accountFilter !== "ALL" ||
-        Boolean(from || to))) ||
-    (tab === "matches" && matchStatus !== "ALL");
-
-  if (rawTabParam === "exceptions") {
-    return <Navigate to="/work-items?type=FINANCIAL_EXCEPTION" replace />;
-  }
-  if (rawTabParam === "conflicts") {
-    return <Navigate to="/work-items?type=LEDGER_CONFLICT" replace />;
-  }
+  if (redirect) return <Navigate to={redirect} replace />;
 
   const actionableCount = openExceptions + openConflicts;
   const idleScanLabel = scanAccount === null ? "立即查账" : "查此账号";
@@ -883,83 +851,46 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
           }
           ariaLabel="搜索流水与收款关联"
         />
-        {tab === "entries" && (() => {
-          const extraFilterCount =
-            (direction !== "ALL" ? 1 : 0) +
-            (assoc !== "ALL" ? 1 : 0) +
-            (hasReversals ? 1 : 0) +
-            (accountFilter !== "ALL" ? 1 : 0);
-          return (
-            <>
-              <FacetedFilter
-                label="状态"
-                value={state}
-                allValue="ALL"
-                options={STATE_OPTIONS}
-                onChange={(v) => patchParams({ state: v })}
-              />
-              <AmountRangeFilter
-                minCents={minAmountCents}
-                maxCents={maxAmountCents}
-                onApply={(min, max) =>
-                  patchParams({
-                    min: min !== undefined ? String(min) : undefined,
-                    max: max !== undefined ? String(max) : undefined,
-                  })
-                }
-              />
-              <ToolbarDateRange {...controls.date} label="入账日期" />
-              <ToolbarFilterPopover
-                badge={extraFilterCount > 0 ? extraFilterCount : undefined}
-              >
-                <FieldGroup className="gap-3">
-                  <Field>
-                    <FieldLabel className="text-xs">收支方向</FieldLabel>
+        {tab === "entries" && (
+          <>
+            <FacetedFilter
+              label="状态"
+              value={state}
+              allValue="ALL"
+              options={STATE_OPTIONS}
+              onChange={(v) => patchParams({ state: v })}
+            />
+            <AmountRangeFilter
+              minCents={minAmountCents}
+              maxCents={maxAmountCents}
+              onApply={(min, max) =>
+                patchParams({
+                  min: min !== undefined ? String(min) : undefined,
+                  max: max !== undefined ? String(max) : undefined,
+                })
+              }
+            />
+            <ToolbarDateRange {...controls.date} label="入账日期" />
+            <ToolbarFilterPopover
+              badge={extraFilterCount > 0 ? extraFilterCount : undefined}
+            >
+              <FieldGroup className="gap-3">
+                {extraFilters.map(({ key, label, value, items }) => items && (
+                  <Field key={key}>
+                    <FieldLabel className="text-xs">{label}</FieldLabel>
                     <ToolbarSelect
-                      value={direction}
-                      items={DIRECTION_OPTIONS}
-                      ariaLabel="按收支方向筛选"
+                      value={value}
+                      items={items}
+                      ariaLabel={`按${label}筛选`}
                       className="w-full"
-                      onChange={(v) => patchParams({ direction: v })}
+                      onChange={(next) => patchParams({ [key]: next })}
                     />
                   </Field>
-                  <Field>
-                    <FieldLabel className="text-xs">订单关联</FieldLabel>
-                    <ToolbarSelect
-                      value={assoc}
-                      items={ASSOC_OPTIONS}
-                      ariaLabel="按订单关联筛选"
-                      className="w-full"
-                      onChange={(v) => patchParams({ assoc: v })}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel className="text-xs">撤销记录</FieldLabel>
-                    <ToolbarSelect
-                      value={hasReversals ? "YES" : "ALL"}
-                      items={REVERSAL_OPTIONS}
-                      ariaLabel="按撤销记录筛选"
-                      className="w-full"
-                      onChange={(v) => patchParams({ rev: v })}
-                    />
-                  </Field>
-                  {accountOptions.length > 2 && (
-                    <Field>
-                      <FieldLabel className="text-xs">收款账号</FieldLabel>
-                      <ToolbarSelect
-                        value={accountFilter}
-                        items={accountOptions}
-                        ariaLabel="按收款账号筛选"
-                        className="w-full"
-                        onChange={(v) => patchParams({ account: v })}
-                      />
-                    </Field>
-                  )}
-                </FieldGroup>
-              </ToolbarFilterPopover>
-            </>
-          );
-        })()}
+                ))}
+              </FieldGroup>
+            </ToolbarFilterPopover>
+          </>
+        )}
         {tab === "matches" && (
           <FacetedFilter
             label="状态"
