@@ -57,10 +57,12 @@ export function useReminderActions({
   // filter, never the placeholder rows still visible under the menu.
   const [confirmation, setConfirmation] = useState<{ siteId: string | null; search: string } | null>(null);
   const matches = confirmation?.siteId === siteId && confirmation.search === search;
-  const ignoreAllOpen = matches && ignoring && !isPlaceholder && queue.length > 0 && !demoReadOnly;
+  const canIgnore = ignoring && queue.length > 0 && !demoReadOnly;
+  const ignoreAllOpen = matches && !isPlaceholder && canIgnore;
   useEffect(() => {
-    setConfirmation(current => current?.siteId === siteId && current.search === search ? current : null);
-  }, [siteId, search]);
+    setConfirmation(current => current?.siteId === siteId && current.search === search &&
+      (isPlaceholder || canIgnore) ? current : null);
+  }, [siteId, search, isPlaceholder, canIgnore]);
 
   function clearSelection() {
     setBatch(newBatch(page));

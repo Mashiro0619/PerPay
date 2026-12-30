@@ -304,6 +304,29 @@ test("a cold mobile inbox keeps the same notification when widening to the deskt
   await expect(page).toHaveURL(list);
 });
 
+test("the inbox sends one request for simultaneous shortcuts and retries the same operation", async ({ page, manifest }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await login(page, manifest);
+  const url = manifest.origin + "/admin/work-items?type=NOTIFICATION_FAILURE";
+  await showEditableControls(page, url);
+  const operations: string[] = [];
+  await page.route("**/work-items/actions/ignore-selected", async route => {
+    const body = route.request().postDataJSON();
+    operations.push(body.operation_id);
+    await route.fulfill({ status: 409, json: { error: { code: "conflict", message: "模拟冲突" } } });
+  });
+  await page.goto(url);
+  await expect(page.getByRole("button", { name: "关联订单", exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    for (let i = 0; i < 2; i++) window.dispatchEvent(new KeyboardEvent("keydown", { key: "i", cancelable: true }));
+  });
+  await expect(page.getByText("忽略失败", { exact: true })).toBeVisible();
+  expect(operations).toHaveLength(1);
+  expect(operations[0]).toBeTruthy();
+  await page.keyboard.press("i");
+  await expect.poll(() => operations.slice()).toEqual([operations[0], operations[0]]);
+});
+
 test("Escape returns from a related order without clearing the inbox selection", async ({ page, manifest }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await login(page, manifest);

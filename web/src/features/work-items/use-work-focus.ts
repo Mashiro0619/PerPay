@@ -94,22 +94,24 @@ export function useWorkFocus<Entry extends Row>({
   const shouldScrollActiveRef = useRef(false);
 
   const closing = useRef<string | null>(null);
-  const reconcileHistory = useEffectEvent((target: string | null) => setMobileSheetKey(target));
+  function closeSheet() {
+    if (!mobileSheetKey || closing.current === locationKey) return;
+    closing.current = locationKey;
+    setMobileSheetKey(null);
+  }
+  const reconcileHistory = useEffectEvent((target: string | null) => {
+    if (target === null) closeSheet();
+    else if (closing.current !== locationKey) setMobileSheetKey(target);
+  });
   useEffect(() => {
     if (!resolvedKey) railScroll.current = 0;
     if (next.splitKey && (redirect === null || (position.splitKey && position.splitKey !== next.splitKey))) {
       shouldScrollActiveRef.current = true;
     }
     if (position !== next) setPosition(next);
-    if (redirect === undefined) {
-      closing.current = null;
-      return;
-    }
-    // A router back operation is asynchronous. The same history entry can
-    // render more than once while its replacement is on the way.
-    if (redirect === null && closing.current === locationKey) return;
-    closing.current = redirect === null ? locationKey : null;
-    reconcileHistory(redirect);
+    // A back navigation can outlive multiple layout changes.
+    if (closing.current !== locationKey) closing.current = null;
+    if (redirect !== undefined) reconcileHistory(redirect);
   }, [position, next, resolvedKey, redirect, locationKey]);
 
   function selectAt(index: number, source: "row" | "step" = "step") {
@@ -175,7 +177,7 @@ export function useWorkFocus<Entry extends Row>({
   return {
     active, activeIndex, split, mobile, mobileSheetKey, resolvedKey,
     queueRailRef, inspectorBodyRef, restoreRail, selectAt,
-    closeSheet: () => setMobileSheetKey(null),
+    closeSheet,
     resetPosition: () => setPosition({ page, splitKey: null, splitIndex: 0, sheetIndex: 0 }),
   };
 }
