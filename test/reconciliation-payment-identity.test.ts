@@ -11,7 +11,7 @@ import { AlipayAccountStore, AlipayAccountService } from "../src/alipay-accounts
 import { OrderService } from "../src/orders/service.ts";
 import { LedgerStore } from "../src/ledger/store.ts";
 import { ReconciliationStore } from "../src/reconciliation/store.ts";
-import { hasSettledPaymentIdentity, ledgerPageSources } from "../src/reconciliation/payment-identity.ts";
+import { hasSettledPaymentIdentity, ledgerPageSources, requiresNativeEventLog } from "../src/reconciliation/payment-identity.ts";
 import { keyMaster, privatePem, platformPem, keyAudit } from "./application-key-fixture.ts";
 
 async function withCopies(test: (fixture: Awaited<ReturnType<typeof createCopies>>) => void, rebuild = false) {
@@ -216,5 +216,21 @@ it("keeps distinct accounts, environments and unmapped historical sources isolat
     db.exec("ROLLBACK TO history; RELEASE history");
     assert.equal(page().archives, null);
     assert.deepEqual(JSON.parse(page().siblings!), ["old-provider"]);
+  } finally { db.close(); }
+});
+
+it("does not reuse a rolled-back schema when deciding whether to verify the merchant event", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const version = () => db.prepare("PRAGMA main.schema_version").get()!.schema_version;
+    db.exec("SAVEPOINT trial; CREATE TABLE scratch (id TEXT)");
+    const tentative = version();
+    assert.equal(requiresNativeEventLog(db), false);
+    db.exec("ROLLBACK TO trial; CREATE TABLE native_event_log (event_id TEXT)");
+    assert.equal(version(), tentative);
+    assert.equal(requiresNativeEventLog(db), true);
+    db.exec("ROLLBACK TO trial; RELEASE trial; CREATE TABLE other (id TEXT)");
+    assert.equal(version(), tentative);
+    assert.equal(requiresNativeEventLog(db), false);
   } finally { db.close(); }
 });

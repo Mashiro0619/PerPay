@@ -16,7 +16,7 @@ function installIdentityFunctions(db: DatabaseSync) {
 }
 
 // Backup integrity checks and older standalone ledgers can lack some evidence.
-function inspectSchema(db: DatabaseSync, version: number, members?: ReturnType<typeof installIdentityFunctions>) {
+function inspectSchema(db: DatabaseSync, version: number | null, members?: ReturnType<typeof installIdentityFunctions>) {
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map(row => row.name));
   const columns = (table: "ledger_entries" | "ledger_conflicts" | "payment_orders") =>
     new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(row => row.name));
@@ -41,9 +41,16 @@ function identitySchema(db: DatabaseSync) {
   const version = Number(schemaVersion(db).get()!.schema_version);
   const previous = schemas.get(db);
   if (previous?.version === version) return previous;
-  const schema = inspectSchema(db, version, previous?.members);
+  // A savepoint rollback can reuse a tentative schema version for different tables.
+  const schema = inspectSchema(db, db.isTransaction ? null : version, previous?.members);
   schemas.set(db, schema);
   return schema;
+}
+
+// Prime long-lived connections outside a transaction so reads can share the
+// committed schema without trusting observations made inside a savepoint.
+export function preparePaymentIdentity(db: DatabaseSync): void {
+  identitySchema(db);
 }
 
 // Both the order origin and the merchant feed were introduced in v55.

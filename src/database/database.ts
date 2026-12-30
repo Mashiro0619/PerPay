@@ -34,7 +34,7 @@ import {
 import { LEGACY_MIGRATIONS_V1_TO_V52 } from "./legacy-manifest.ts";
 import { currentAuditContext, inspectAuditContexts } from "../audit/context.ts";
 import { countAdminOperationViolations } from "./admin-operation-integrity.ts";
-import { settledPaymentIdentitySql } from "../reconciliation/payment-identity.ts";
+import { preparePaymentIdentity, settledPaymentIdentitySql } from "../reconciliation/payment-identity.ts";
 import { countSiteDomainViolations } from "../sites/integrity.ts";
 import { countEpayDomainViolations } from "../epay/integrity.ts";
 import { epayRequestFingerprint, EMPTY_WEBHOOK_BODY_FINGERPRINT } from "../notifications/epay.ts";
@@ -244,6 +244,7 @@ export class AppDatabase {
       startupLeaseHeartbeat.assertHealthy();
       initializeFreshRuntimeConfiguration(connection);
       initializeCheckoutKey(connection);
+      preparePaymentIdentity(connection);
       // Verify checkout history and the rest of the data on the same WAL snapshot.
       connection.exec("BEGIN");
       try {

@@ -1,6 +1,7 @@
 import { on } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
+import { preparePaymentIdentity } from "../reconciliation/payment-identity.ts";
 import { ListQueryError } from "../shared/list-query.ts";
 import { configureTemporaryStorage } from "./connection.ts";
 import type { ReadJob } from "./search.ts";
@@ -24,7 +25,11 @@ function openReader() {
 // The model owns a single synchronous read. End the snapshot before CPU-only
 // CSV formatting or transferring data back to the HTTP thread.
 function read<T>(operation: (connection: DatabaseSync) => T): T {
-  const db = pages ??= openReader();
+  if (!pages) {
+    pages = openReader();
+    preparePaymentIdentity(pages);
+  }
+  const db = pages;
   db.exec("BEGIN");
   try {
     return operation(db);
