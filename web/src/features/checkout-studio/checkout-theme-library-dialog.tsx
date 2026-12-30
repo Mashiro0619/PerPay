@@ -71,9 +71,10 @@ function ThemeColorDot({ hex, accent }: { hex: string | null | undefined; accent
 }
 
 type CreateThemeDraft = { name: string; description: string; cloneAssets: boolean };
-type ThemeDialog =
-  | { kind: "overwrite" | "delete" | "preview"; theme: CheckoutThemeSnapshot }
-  | { kind: "sync"; theme: CheckoutThemeSnapshot; data: CheckoutThemeSyncPreviewEnvelope["data"] };
+type ThemeDialog = { theme: CheckoutThemeSnapshot; closing?: true } & (
+  | { kind: "overwrite" | "delete" | "preview" }
+  | { kind: "sync"; data: CheckoutThemeSyncPreviewEnvelope["data"] }
+);
 
 function refreshThemes() {
   return Promise.all([
@@ -109,17 +110,16 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
   const [dialog, setDialog] = useState<ThemeDialog | null>(null);
   const [pending, setPending] = useState<string[]>([]);
   const busy = pending.length > 0;
-  const overwriteTheme = dialog?.kind === "overwrite" ? dialog.theme : null;
   const syncPreview = dialog?.kind === "sync" ? dialog : null;
   const changedSites = syncPreview?.data.sites.filter((site) => site.changed_fields.length) ?? [];
   const deleteTarget = dialog?.kind === "delete" ? dialog.theme : null;
-  const lastDeleteTargetRef = useRef<CheckoutThemeSnapshot | null>(null);
-  if (deleteTarget) lastDeleteTargetRef.current = deleteTarget;
-  const visibleDeleteTarget = deleteTarget ?? lastDeleteTargetRef.current;
+  const confirming = dialog?.kind === "overwrite" || dialog?.kind === "sync";
+  const canSubmit = !syncPreview || changedSites.length > 0;
   const boundThemeId = currentDisplay.checkout_theme_id;
 
   function closeDialog() {
-    setDialog((current) => current === dialog ? null : current);
+    // Keep the content stable through exit. A late response cannot close a newer action.
+    setDialog((current) => current && current === dialog ? { ...current, closing: true } : current);
   }
 
   function setOpen(next: boolean) {
@@ -188,8 +188,8 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
   }
 
   function handleOverwrite() {
-    if (!overwriteTheme || disabled) return;
-    const { theme_id, name, description, revision } = overwriteTheme;
+    if (dialog?.kind !== "overwrite" || dialog.closing || disabled) return;
+    const { theme_id, name, description, revision } = dialog.theme;
     return run(theme_id, "更新主题失败", async () => {
       const { data } = await result(api.updateCheckoutTheme({
         path: { themeId: theme_id },
@@ -221,7 +221,7 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
   }
 
   function handleSync() {
-    if (!syncPreview || !changedSites.length) return;
+    if (!syncPreview || syncPreview.closing || !changedSites.length) return;
     const { theme, data } = syncPreview;
     return run(`sync-${theme.theme_id}`, "同步失败，请重新核对清单", async () => {
       const res = await result(api.syncCheckoutTheme({
@@ -452,48 +452,24 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
       </LibraryContent>
 
       <Dialog
-        open={overwriteTheme !== null}
-        onOpenChange={(o) => !o && closeDialog()}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>更新主题「{overwriteTheme?.name}」</DialogTitle>
-            <DialogDescription>
-              只更新主题外观，保留原图，绑定网站不变。要换图，请另存为新主题并勾选复制图片。
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy}
-              onClick={closeDialog}
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleOverwrite()}
-            >
-              <ButtonBusyContent pending={busy}>确认更新</ButtonBusyContent>
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog
-        open={syncPreview !== null}
-        onOpenChange={(open) => {
-          if (!open && !busy) closeDialog();
+        open={confirming && !dialog.closing}
+        onOpenChange={(next) => {
+          if (!next && (!syncPreview || !busy)) closeDialog();
+        }}
+        onOpenChangeComplete={(shown) => {
+          if (!shown) setDialog((current) => current?.closing && current.kind !== "delete" ? null : current);
         }}
       >
-        <DialogContent className="flex max-h-[85dvh] flex-col sm:max-w-lg">
+        <DialogContent className={syncPreview ? "flex max-h-[85dvh] flex-col sm:max-w-lg" : "sm:max-w-md"}>
           <DialogHeader>
-            <DialogTitle>同步主题「{syncPreview?.theme.name}」</DialogTitle>
+            <DialogTitle>{syncPreview ? "同步" : "更新"}主题「{dialog?.theme.name}」</DialogTitle>
             <DialogDescription>
-              {syncPreview?.data.sites.length} 个绑定网站中，{changedSites.length} 个外观不同。
-              同步会立即覆盖下列网站的外观。图片、客服、文案和跳转不变。
+              {syncPreview ? (
+                <>
+                  {syncPreview.data.sites.length} 个绑定网站中，{changedSites.length} 个外观不同。
+                  同步会立即覆盖下列网站的外观。图片、客服、文案和跳转不变。
+                </>
+              ) : "只更新主题外观，保留原图，绑定网站不变。要换图，请另存为新主题并勾选复制图片。"}
             </DialogDescription>
           </DialogHeader>
           {changedSites.length ? (
@@ -509,17 +485,17 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
                 </li>
               ))}
             </ul>
-          ) : (
+          ) : syncPreview && (
             <p className="text-sm text-muted-foreground">没有需要更新的网站。</p>
           )}
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy} onClick={closeDialog}>
-              {changedSites.length ? "取消" : "关闭"}
+              {canSubmit ? "取消" : "关闭"}
             </Button>
-            {changedSites.length > 0 && (
-              <Button type="button" disabled={busy} onClick={() => void handleSync()}>
+            {canSubmit && (
+              <Button type="button" disabled={busy} onClick={() => void (syncPreview ? handleSync() : handleOverwrite())}>
                 <ButtonBusyContent pending={busy}>
-                  确认同步到 {changedSites.length} 个网站
+                  {syncPreview ? `确认同步到 ${changedSites.length} 个网站` : "确认更新"}
                 </ButtonBusyContent>
               </Button>
             )}
@@ -528,12 +504,12 @@ export function CheckoutThemeLibraryDialog(props: ThemeLibraryProps) {
       </Dialog>
 
       <ConfirmDialog
-        open={deleteTarget !== null}
+        open={deleteTarget !== null && !dialog?.closing}
         onOpenChange={(o) => !o && closeDialog()}
-        title={`删除主题「${visibleDeleteTarget?.name ?? ""}」`}
+        title={`删除主题「${deleteTarget?.name ?? ""}」`}
         description={
-          visibleDeleteTarget && visibleDeleteTarget.bound_site_count > 0
-            ? `${visibleDeleteTarget.bound_site_count} 个网站将解绑并保留原有样式。引用的主题横幅和背景将永久删除。`
+          deleteTarget && deleteTarget.bound_site_count > 0
+            ? `${deleteTarget.bound_site_count} 个网站将解绑并保留原有样式。引用的主题横幅和背景将永久删除。`
             : "主题及其图片将永久删除。"
         }
         confirmLabel="确认删除"
