@@ -42,7 +42,7 @@ import {
   readLedgerConflictPageQuery, readOrderWebhookDeliveryPageQuery,
   readPaymentMatchHistoryPageQuery, readWebhookDeliveryPageQuery, siteFilter,
 } from "./admin-list-query.ts";
-import { readLedgerPage } from "../database/search.ts";
+import { readLedgerPage, readReviewPage, type ReviewJob } from "../database/search.ts";
 import { readAdminLedgerDetail } from "../ledger/admin-query.ts";
 import { adminLedgerEntryAccount, adminLedgerEntryEnvironment, readAdminLedgerPageQuery, encodeAdminLedgerCursor } from "./admin-ledger-query.ts";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -1862,10 +1862,18 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({ data: store.listCandidates(id).map(serializeCandidate) });
   });
 
+  async function reviewPage<Job extends ReviewJob>(context: AdminContext, job: Job) {
+    reconciliationStore();
+    const page = await dependencies.database.read(db => readReviewPage(db, job, context.req.raw.signal));
+    requireCurrentSession(context, dependencies.identity, false);
+    return page;
+  }
 
-  admin("GET", "/reconciliation/settlements/manual/orders", context => {
+  admin("GET", "/reconciliation/settlements/manual/orders", async context => {
     const {query, encode} = readManualCandidateQuery(new URL(context.req.url).searchParams, "orders");
-    const page = reconciliationStore().manualOrderPage(query, dependencies.clock?.() ?? Date.now());
+    const page = await reviewPage(context, {
+      kind: "manualOrderPage", args: [query, dependencies.clock?.() ?? Date.now()],
+    });
     if (!page) throw new HttpApiError(404, "ledger_entry_not_found", "流水不存在");
     return context.json({
       data: page.items.map(item => ({
@@ -1875,17 +1883,20 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       page: { next_cursor: encode(page.nextPosition) },
     });
   });
-  admin("GET", "/reconciliation/settlements/manual/ledger-entries", context => {
+  admin("GET", "/reconciliation/settlements/manual/ledger-entries", async context => {
     const {query, encode} = readManualCandidateQuery(new URL(context.req.url).searchParams, "ledger-entries", context.get("adminSiteId"));
-    const page = reconciliationStore().manualLedgerPage(query);
+    const page = await reviewPage(context, { kind: "manualLedgerPage", args: [query] });
+    const { siteClientId, contextId } = query;
+    if (siteClientId && contextId) dependencies.database.read(db => assertSiteOrder(db, siteClientId, contextId));
     if (!page) throw new HttpApiError(404, "order_not_found", "订单不存在");
     return context.json({data: page.items.map(item => ({ledger_entry: serializeReconciliationLedger(item.record), recommendation: serializeManualRecommendation(item.recommendation)})), page: {next_cursor: encode(page.nextPosition)}});
   });
 
-  admin("GET", "/reconciliation/matches", (context) => {
+  admin("GET", "/reconciliation/matches", async context => {
     const { input: query, encode } = readPaymentMatchHistoryPageQuery(new URL(context.req.url).searchParams);
-    const page = reconciliationStore()
-      .paymentMatchHistoryPage(query.status, query.cursor, query.limit, query.query);
+    const page = await reviewPage(context, {
+      kind: "paymentMatchHistoryPage", args: [query.status, query.cursor, query.limit, query.query],
+    });
     return context.json({
       data: page.matches.map(serializePaymentMatchDetail),
       page: { next_cursor: encode(page.nextCursor) },

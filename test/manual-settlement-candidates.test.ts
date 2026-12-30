@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
+import { Worker } from "node:worker_threads";
 import { OrderService } from "../src/orders/service.ts";
 import { createOrderRequestSchema } from "../src/orders/model.ts";
 import {
@@ -43,6 +44,31 @@ function financialSnapshot(f: ReconciliationHttpFixture) {
   );
 }
 describe("read-only manual settlement candidate discovery", () => {
+  it("rechecks the session before returning a candidate or its match history", async t => {
+    await withHttpFixture(async f => {
+      const order = f.createOrder("session", 1500);
+      const stop = f.database.retainReader();
+      try {
+        const post = Worker.prototype.postMessage;
+        let revoke: () => void;
+        t.mock.method(Worker.prototype, "postMessage", function (this: Worker, job: unknown) {
+          post.call(this, job);
+          if (job) revoke();
+        });
+        for (const path of ["settlements/manual/orders", "settlements/manual/ledger-entries?order_id=" + order.orderId, "matches"]) {
+          const { cookie } = await login(f.app);
+          const session = f.services.identity.authenticate(cookie.match(/perpay_session=([^;]+)/)![1]!)!;
+          revoke = () => f.services.identity.logout(session);
+          const response = await f.app.request("/api/admin/v1/reconciliation/" + path, { headers: { cookie } });
+          assert.equal(response.status, 401, path);
+          assert.equal(((await response.json()) as { error: { code: string } }).error.code, "session_invalid");
+        }
+      } finally {
+        await stop();
+      }
+    });
+  });
+
   it("returns current website identity for cross-site duplicate merchant numbers and every match view", async () => {
     await withHttpFixture(async (f) => {
       const sites = f.services.sites;

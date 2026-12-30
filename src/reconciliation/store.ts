@@ -1,5 +1,5 @@
 import { encodeEvidence } from "../infrastructure/evidence.ts";
-import { assertSiteOrder, assertSiteLedger } from "../sites/admin-scope.ts";
+import { assertSiteOrder, assertSiteLedger, siteOwnsOrder } from "../sites/admin-scope.ts";
 import { readManualCandidates, type ManualCandidateQuery, type ManualCandidatePage } from "./manual-candidates.ts";
 import {
   hasOpenLedgerConflictIdentity,
@@ -438,12 +438,120 @@ const readOrderPage = pendingReader("entry", `${ordersWithSlots}
  WHERE orders.order_id = ? AND entry.state IN ('UNALLOCATED', 'CANDIDATE')
 `);
 
+/** Discovery and history can run against a single read-only snapshot. */
+export class ReconciliationPages {
+  readonly #reader: Pick<AppDatabase, "read">;
+
+  constructor(reader: Pick<AppDatabase, "read">) {
+    this.#reader = reader;
+  }
+
+  manualOrderPage(query: ManualCandidateQuery, now = Date.now()): ManualCandidatePage<ReconciliationOrderProjection> | null {
+    return this.#reader.read(connection => {
+      const page = readManualCandidates(connection, "orders", query);
+      if (!page) return null;
+      const orders = readReviewOrders(connection, page.selections.map(item => item.id));
+      const items = page.selections.map(({ id, recommendation }) => {
+        const order = orders.get(id) ?? invalidState("manual order is missing");
+        const record = order.checkout_status === "OPEN" && order.expires_at <= now
+          ? { ...order, checkout_status: "EXPIRED" as const } : order;
+        return { record, recommendation };
+      });
+      return { items, nextPosition: page.nextPosition };
+    });
+  }
+
+  manualLedgerPage(query: ManualCandidateQuery): ManualCandidatePage<ReconciliationLedgerProjection> | null {
+    return this.#reader.read(connection => {
+      if (query.siteClientId && query.contextId && !siteOwnsOrder(connection, query.siteClientId, query.contextId)) {
+        return null;
+      }
+      const page = readManualCandidates(connection, "ledger-entries", query);
+      if (!page) return null;
+      const records = readAccountLedgerEntries(connection, page.selections.map(item => item.id));
+      const items = page.selections.map(({ id, recommendation }) => ({
+        record: records.get(id) ?? invalidState("manual ledger entry is missing"),
+        recommendation,
+      }));
+      return { items, nextPosition: page.nextPosition };
+    });
+  }
+
+  paymentMatchHistoryPage(
+    status: PaymentMatchStatus = "SETTLED",
+    cursor: PaymentMatchHistoryCursor | null = null,
+    limit = 100,
+    requestedQuery?: ListQuery<MatchSort>,
+  ): PaymentMatchHistoryPage {
+    if (!PAYMENT_MATCH_STATUSES.includes(status)) {
+      throw new RangeError("payment match history status is invalid");
+    }
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) {
+      throw new RangeError("payment match history limit is invalid");
+    }
+    if (cursor !== null) {
+      if (!Number.isSafeInteger(cursor.eventSequence) || cursor.eventSequence < 1) {
+        throw new RangeError("payment match history cursor sequence is invalid");
+      }
+    }
+    const query = normalizeListQuery(requestedQuery, MATCH_SORT_FIELDS, "event_sequence", "asc");
+    return this.#reader.read((connection) => {
+      const columns = {event_sequence: "match_event.event_sequence", created_at: "payment_match.created_at", amount_cents: "entry.amount_cents"};
+      const expression = columns[query.sortBy];
+      const position = cursor?.position ?? (cursor ? {value: cursor.eventSequence, keys: ["\uffff"]} : null);
+      const seek = listKeyset(expression, ["payment_match.payment_match_id"], query.sortOrder, position);
+      const search = listSearch(["payment_match.payment_match_id", "payment_match.order_id", "orders.merchant_order_no", "orders.product_name", "payment_match.ledger_entry_id", "entry.external_event_id"], query.q);
+      const rows = connection
+        .prepare(
+          `SELECT payment_match.payment_match_id, payment_match.ledger_entry_id,
+                  payment_match.order_id, payment_match.candidate_id,
+                  payment_match.evidence_type, payment_match.evidence_json,
+                  payment_match.status, payment_match.created_by_operation_id,
+                  payment_match.resolved_by_operation_id, payment_match.created_at,
+                  payment_match.updated_at, payment_match.resolved_at,
+                  match_event.event_sequence, ${expression} AS list_sort_value
+             FROM payment_match_events AS match_event
+             JOIN payment_matches AS payment_match
+               ON payment_match.payment_match_id = match_event.payment_match_id
+              AND payment_match.status = match_event.status
+             JOIN payment_orders AS orders ON orders.order_id = payment_match.order_id
+             JOIN ledger_entries AS entry ON entry.ledger_entry_id = payment_match.ledger_entry_id
+            WHERE match_event.status = ?
+              ${search.where ? "AND " + search.where : ""}
+              ${seek.where ? "AND " + seek.where : ""}
+            ORDER BY ${seek.orderBy}
+            LIMIT ?`,
+        )
+        .all(
+          status,
+          ...search.parameters, ...seek.parameters,
+          limit + 1,
+        ) as unknown as PaymentMatchHistoryPageRow[];
+      const selected = rows.slice(0, limit);
+      const last = selected.at(-1);
+      return Object.freeze({
+        matches: readPaymentMatchDetails(connection, selected.map(mapPaymentMatch)),
+        nextCursor: rows.length > limit && last
+          ? Object.freeze({
+              position: {value: toSafeInteger(last.list_sort_value, "match sort value"), keys: [last.payment_match_id]},
+              eventSequence: toSafeInteger(
+                last.event_sequence,
+                "payment match history cursor sequence",
+              ),
+            })
+          : null,
+      });
+    });
+  }
+}
+
 /** Each decision owns a short BEGIN IMMEDIATE transaction through AppDatabase.write(). */
-export class ReconciliationStore {
+export class ReconciliationStore extends ReconciliationPages {
   readonly #database: DatabaseOwner;
   readonly #clock: OrderTimeSource;
 
   constructor(database: DatabaseOwner, simulatedTime?: () => number) {
+    super(database);
     this.#database = database;
     this.#clock = orderClockForDatabase(database, simulatedTime);
   }
@@ -567,34 +675,6 @@ export class ReconciliationStore {
         occurredAt: toSafeInteger(last.occurred_at, "order reconciliation cursor occurrence"),
         ledgerEntryId: last.ledger_entry_id,
       } : null,
-    });
-  }
-
-  manualOrderPage(query: ManualCandidateQuery, now = Date.now()): ManualCandidatePage<ReconciliationOrderProjection> | null {
-    return this.#database.read(connection => {
-      const page = readManualCandidates(connection, "orders", query);
-      if (!page) return null;
-      const orders = readReviewOrders(connection, page.selections.map(item => item.id));
-      const items = page.selections.map(({ id, recommendation }) => {
-        const order = orders.get(id) ?? invalidState("manual order is missing");
-        const record = order.checkout_status === "OPEN" && order.expires_at <= now
-          ? { ...order, checkout_status: "EXPIRED" as const } : order;
-        return { record, recommendation };
-      });
-      return { items, nextPosition: page.nextPosition };
-    });
-  }
-
-  manualLedgerPage(query: ManualCandidateQuery): ManualCandidatePage<ReconciliationLedgerProjection> | null {
-    return this.#database.read(connection => {
-      const page = readManualCandidates(connection, "ledger-entries", query);
-      if (!page) return null;
-      const records = readAccountLedgerEntries(connection, page.selections.map(item => item.id));
-      const items = page.selections.map(({ id, recommendation }) => ({
-        record: records.get(id) ?? invalidState("manual ledger entry is missing"),
-        recommendation,
-      }));
-      return { items, nextPosition: page.nextPosition };
     });
   }
 
@@ -741,73 +821,6 @@ export class ReconciliationStore {
     return this.#database.read((connection) => {
       const rows = matchesForOrder(connection).all(orderId) as unknown as PaymentMatchRow[];
       return readPaymentMatchDetails(connection, rows.map(mapPaymentMatch));
-    });
-  }
-
-  paymentMatchHistoryPage(
-    status: PaymentMatchStatus = "SETTLED",
-    cursor: PaymentMatchHistoryCursor | null = null,
-    limit = 100,
-    requestedQuery?: ListQuery<MatchSort>,
-  ): PaymentMatchHistoryPage {
-    if (!PAYMENT_MATCH_STATUSES.includes(status)) {
-      throw new RangeError("payment match history status is invalid");
-    }
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) {
-      throw new RangeError("payment match history limit is invalid");
-    }
-    if (cursor !== null) {
-      if (!Number.isSafeInteger(cursor.eventSequence) || cursor.eventSequence < 1) {
-        throw new RangeError("payment match history cursor sequence is invalid");
-      }
-    }
-    const query = normalizeListQuery(requestedQuery, MATCH_SORT_FIELDS, "event_sequence", "asc");
-    return this.#database.read((connection) => {
-      const columns = {event_sequence: "match_event.event_sequence", created_at: "payment_match.created_at", amount_cents: "entry.amount_cents"};
-      const expression = columns[query.sortBy];
-      const position = cursor?.position ?? (cursor ? {value: cursor.eventSequence, keys: ["\uffff"]} : null);
-      const seek = listKeyset(expression, ["payment_match.payment_match_id"], query.sortOrder, position);
-      const search = listSearch(["payment_match.payment_match_id", "payment_match.order_id", "orders.merchant_order_no", "orders.product_name", "payment_match.ledger_entry_id", "entry.external_event_id"], query.q);
-      const rows = connection
-        .prepare(
-          `SELECT payment_match.payment_match_id, payment_match.ledger_entry_id,
-                  payment_match.order_id, payment_match.candidate_id,
-                  payment_match.evidence_type, payment_match.evidence_json,
-                  payment_match.status, payment_match.created_by_operation_id,
-                  payment_match.resolved_by_operation_id, payment_match.created_at,
-                  payment_match.updated_at, payment_match.resolved_at,
-                  match_event.event_sequence, ${expression} AS list_sort_value
-             FROM payment_match_events AS match_event
-             JOIN payment_matches AS payment_match
-               ON payment_match.payment_match_id = match_event.payment_match_id
-              AND payment_match.status = match_event.status
-             JOIN payment_orders AS orders ON orders.order_id = payment_match.order_id
-             JOIN ledger_entries AS entry ON entry.ledger_entry_id = payment_match.ledger_entry_id
-            WHERE match_event.status = ?
-              ${search.where ? "AND " + search.where : ""}
-              ${seek.where ? "AND " + seek.where : ""}
-            ORDER BY ${seek.orderBy}
-            LIMIT ?`,
-        )
-        .all(
-          status,
-          ...search.parameters, ...seek.parameters,
-          limit + 1,
-        ) as unknown as PaymentMatchHistoryPageRow[];
-      const selected = rows.slice(0, limit);
-      const last = selected.at(-1);
-      return Object.freeze({
-        matches: readPaymentMatchDetails(connection, selected.map(mapPaymentMatch)),
-        nextCursor: rows.length > limit && last
-          ? Object.freeze({
-              position: {value: toSafeInteger(last.list_sort_value, "match sort value"), keys: [last.payment_match_id]},
-              eventSequence: toSafeInteger(
-                last.event_sequence,
-                "payment match history cursor sequence",
-              ),
-            })
-          : null,
-      });
     });
   }
 

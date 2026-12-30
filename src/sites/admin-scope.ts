@@ -9,9 +9,13 @@ function orderOutsideSite() {
   return new AdminOperationError(404, "order_not_found", "当前网站下不存在该订单");
 }
 
+export function siteOwnsOrder(db: DatabaseSync, clientId: string, orderId: string): boolean {
+  return Boolean(db.prepare(siteOrders + " AND o.order_id = ?").get(clientId, orderId));
+}
+
 /** An administrator scope is an explicit operation boundary, not another identity. */
 export function assertSiteOrder(db: DatabaseSync, clientId: string | undefined, orderId: string): void {
-  if (clientId && !db.prepare(siteOrders + " AND o.order_id = ?").get(clientId, orderId)) throw orderOutsideSite();
+  if (clientId && !siteOwnsOrder(db, clientId, orderId)) throw orderOutsideSite();
 }
 
 export type SiteResource = "order" | "delivery" | "match" | "candidate" | "exception";

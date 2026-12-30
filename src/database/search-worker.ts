@@ -53,6 +53,13 @@ async function run(job: ReadJob, transfer: ArrayBuffer[]) {
     const { readAdminLedgerPage } = await import("../ledger/admin-query.ts");
     return readAdminLedgerPage({ read }, job.query);
   }
+  if (job.kind === "manualOrderPage" || job.kind === "manualLedgerPage" || job.kind === "paymentMatchHistoryPage") {
+    const { ReconciliationPages } = await import("../reconciliation/store.ts");
+    const review = new ReconciliationPages({ read });
+    if (job.kind === "manualOrderPage") return review.manualOrderPage(...job.args);
+    if (job.kind === "manualLedgerPage") return review.manualLedgerPage(...job.args);
+    return review.paymentMatchHistoryPage(...job.args);
+  }
   audit ??= await import("../audit/query.ts");
   if (job.kind === "audit-page") return audit.queryAuditEvents({ read }, job.query, job.now);
 

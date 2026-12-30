@@ -5,6 +5,7 @@ import type { AuditExportSummary, AuditPageQuery } from "../audit/query.ts";
 import type { AuditEventPage } from "../shared/audit.ts";
 import type { OrderCsvOptions } from "../http/order-csv.ts";
 import type { AdminLedgerPage, AdminLedgerQuery } from "../ledger/admin-query.ts";
+import type { ReconciliationPages } from "../reconciliation/store.ts";
 import { ListQueryError } from "../shared/list-query.ts";
 
 export class SearchBusyError extends Error {}
@@ -15,7 +16,13 @@ interface SearchPrefix {
   limit: number;
 }
 
+// Only the read-only projection methods cross the worker boundary.
+export type ReviewJob = {
+  [K in keyof ReconciliationPages]: { kind: K; args: Parameters<ReconciliationPages[K]> }
+}[keyof ReconciliationPages];
+
 export type ReadJob =
+  | ReviewJob
   | { kind: "sql"; sql: string; parameters: (string | number)[]; csv?: OrderCsvOptions; prefix?: SearchPrefix | undefined }
   | { kind: "ledger"; query: AdminLedgerQuery }
   | { kind: "audit-page"; query: AuditPageQuery; now: number }
@@ -67,6 +74,14 @@ export function retainReader(connection: DatabaseSync, validate: () => void) {
     await queue.idle?.promise;
     await stopReader(queue);
   })();
+}
+
+export function readReviewPage<Job extends ReviewJob>(
+  connection: DatabaseSync,
+  job: Job,
+  signal: AbortSignal,
+): Promise<ReturnType<ReconciliationPages[Job["kind"]]>> {
+  return readInWorker(connection, job, signal);
 }
 
 export function readLedgerPage(
