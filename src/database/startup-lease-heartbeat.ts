@@ -99,19 +99,20 @@ export class StartupLeaseHeartbeat {
   }
 
   async #shutdown(renew: boolean): Promise<void> {
+    const alreadyLost = this.#failure !== null;
     try {
-      if (renew) this.assertHealthy();
-      if (!this.#failure) await this.#wait("stopped", renew);
+      if (!alreadyLost) await this.#wait("stopped", renew);
       if (renew) this.assertHealthy();
     } catch (error) {
       if (renew) throw error;
     } finally {
+      // A lost lease has no handoff to acknowledge. Keep rejecting renewals until explicit cleanup.
+      if (!alreadyLost) this.#stopped = true;
       await this.#terminate();
     }
   }
 
   async #terminate(): Promise<void> {
-    this.#stopped = true;
     await this.#worker.terminate().catch(() => undefined);
   }
 }

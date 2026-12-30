@@ -44,16 +44,16 @@ describe("database startup lease heartbeat", () => {
     }
   });
 
-  it("marks cleanup immediately and keeps a concurrent handoff failure with its caller", async () => {
+  it("marks cleanup immediately and keeps handoff failures with their callers", async t => {
     const directory = mkdtempSync(join(tmpdir(), "perpay-startup-cleanup-"));
     const databasePath = join(directory, "lease.sqlite3");
     const connection = new DatabaseSync(databasePath);
-    const start = () => StartupLeaseHeartbeat.start({
+    const start = (intervalMilliseconds = 10_000) => StartupLeaseHeartbeat.start({
       databasePath,
       leaseKey: 1,
       leaseToken: "startup",
       leaseTtlMilliseconds: 30_000,
-      intervalMilliseconds: 10_000,
+      intervalMilliseconds,
       sqliteTimeoutMilliseconds: 50,
     });
     try {
@@ -77,6 +77,22 @@ describe("database startup lease heartbeat", () => {
         second.stop(false),
       ]);
       assert.equal(connection.prepare("SELECT expires_at FROM app_lease").get()?.expires_at, 0);
+
+      connection.exec("UPDATE app_lease SET owner_token = 'startup'");
+      const lost = await start(25);
+      try {
+        connection.exec("UPDATE app_lease SET owner_token = 'replacement', expires_at = 0");
+        const failure = /database lease was lost during startup/;
+        await t.waitFor(() => assert.throws(() => lost.assertHealthy(), failure));
+        await Promise.all([
+          assert.rejects(lost.stop(true), failure),
+          assert.rejects(lost.stop(true), failure),
+        ]);
+        await assert.rejects(lost.stop(true), failure);
+        assert.equal(connection.prepare("SELECT expires_at FROM app_lease").get()?.expires_at, 0);
+      } finally {
+        await lost.stop(false);
+      }
     } finally {
       connection.close();
       rmSync(directory, { recursive: true, force: true });
