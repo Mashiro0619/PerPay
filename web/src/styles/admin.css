@@ -295,19 +295,16 @@ html:has(#root) {
     text-decoration-color: transparent;
     text-underline-offset: 0.22em;
     text-decoration-thickness: 1px;
-    transition:
-      color var(--motion-fast) ease,
-      background-color var(--motion-fast) ease,
-      box-shadow var(--motion-fast) ease,
-      text-decoration-color var(--motion-fast) ease;
+    transition-property: color, background-color, box-shadow, text-decoration-color;
+    transition-duration: var(--motion-fast);
+    transition-timing-function: ease;
   }
 
   /* Tactile architectural surface refinement (solid opaque backgrounds stay intact for WCAG AA) */
   .admin-card-interactive {
-    transition:
-      border-color var(--motion-fast) var(--motion-ease-move),
-      box-shadow var(--motion-fast) var(--motion-ease-move),
-      background-color var(--motion-fast) var(--motion-ease-move);
+    transition-property: border-color, box-shadow, background-color;
+    transition-duration: var(--motion-fast);
+    transition-timing-function: var(--motion-ease-move);
   }
 
   @media (hover: hover) {
@@ -334,18 +331,17 @@ html:has(#root) {
   /* Floating bar smooth entry & exit using @starting-style when motion is allowed */
   @media (prefers-reduced-motion: no-preference) {
     .admin-float-enter {
-      transition:
-        opacity var(--motion-base) var(--motion-ease-enter),
-        translate var(--motion-base) var(--motion-ease-enter);
+      transition-property: opacity, translate;
+      transition-duration: var(--motion-base);
+      transition-timing-function: var(--motion-ease-enter);
       @starting-style {
         opacity: 0;
         translate: 0 10px;
       }
     }
     .admin-float-enter[data-state="closed"] {
-      transition:
-        opacity var(--motion-fast) var(--motion-ease-exit),
-        translate var(--motion-fast) var(--motion-ease-exit);
+      transition-duration: var(--motion-fast);
+      transition-timing-function: var(--motion-ease-exit);
     }
   }
 }
@@ -376,10 +372,15 @@ html:has(#root) {
   }
 }
 
+.admin-scroll-fade,
+.admin-vscroll-fade {
+  --fade-stops: transparent, black var(--fade-start), black calc(100% - var(--fade-end)), transparent;
+}
+
 .admin-scroll-fade {
   scrollbar-width: none;
   -ms-overflow-style: none;
-  scroll-padding-inline: 1.5rem;
+  scroll-padding-inline: var(--fade-size);
   --fade-size: 1.5rem;
   transition: --fade-start 160ms ease, --fade-end 160ms ease;
 }
@@ -394,13 +395,7 @@ html:has(#root) {
 }
 @supports (mask-image: linear-gradient(to right, transparent, black)) {
   .admin-scroll-fade {
-    mask-image: linear-gradient(
-      to right,
-      transparent,
-      black var(--fade-start),
-      black calc(100% - var(--fade-end)),
-      transparent
-    );
+    mask-image: linear-gradient(to right, var(--fade-stops));
   }
 }
 @supports (animation-timeline: scroll(self inline)) {
@@ -417,13 +412,7 @@ html:has(#root) {
 @supports (animation-timeline: scroll(self block)) and (mask-image: linear-gradient(to bottom, transparent, black)) {
   .admin-vscroll-fade {
     --fade-size: 1.25rem;
-    mask-image: linear-gradient(
-      to bottom,
-      transparent,
-      black var(--fade-start),
-      black calc(100% - var(--fade-end)),
-      transparent
-    );
+    mask-image: linear-gradient(to bottom, var(--fade-stops));
     animation:
       admin-reveal-fade-start 1ms linear both,
       admin-hide-fade-end 1ms linear both;
@@ -539,41 +528,35 @@ html:has(#root) {
     var(--background) 180deg 360deg
   );
 }
+[data-accent-swatch]:where(:not([data-accent-swatch="default"])) {
+  background-color: var(--accent-swatch-light);
+}
+.dark [data-accent-swatch]:where(:not([data-accent-swatch="default"])) {
+  background-color: var(--accent-swatch-dark);
+}
 [data-accent-swatch="alipay"] {
-  background-color: oklch(0.52 0.18 247);
+  --accent-swatch-light: oklch(0.52 0.18 247);
+  --accent-swatch-dark: oklch(0.72 0.15 247);
 }
 [data-accent-swatch="emerald"] {
-  background-color: oklch(0.49 0.14 160);
+  --accent-swatch-light: oklch(0.49 0.14 160);
+  --accent-swatch-dark: oklch(0.75 0.14 160);
 }
 [data-accent-swatch="indigo"] {
-  background-color: oklch(0.50 0.18 265);
+  --accent-swatch-light: oklch(0.50 0.18 265);
+  --accent-swatch-dark: oklch(0.74 0.145 265);
 }
 [data-accent-swatch="violet"] {
-  background-color: oklch(0.52 0.19 292);
+  --accent-swatch-light: oklch(0.52 0.19 292);
+  --accent-swatch-dark: oklch(0.74 0.15 292);
 }
 [data-accent-swatch="rose"] {
-  background-color: oklch(0.53 0.19 14);
+  --accent-swatch-light: oklch(0.53 0.19 14);
+  --accent-swatch-dark: oklch(0.74 0.155 14);
 }
 [data-accent-swatch="amber"] {
-  background-color: oklch(0.58 0.15 68);
-}
-.dark [data-accent-swatch="alipay"] {
-  background-color: oklch(0.72 0.15 247);
-}
-.dark [data-accent-swatch="emerald"] {
-  background-color: oklch(0.75 0.14 160);
-}
-.dark [data-accent-swatch="indigo"] {
-  background-color: oklch(0.74 0.145 265);
-}
-.dark [data-accent-swatch="violet"] {
-  background-color: oklch(0.74 0.15 292);
-}
-.dark [data-accent-swatch="rose"] {
-  background-color: oklch(0.74 0.155 14);
-}
-.dark [data-accent-swatch="amber"] {
-  background-color: oklch(0.79 0.14 75);
+  --accent-swatch-light: oklch(0.58 0.15 68);
+  --accent-swatch-dark: oklch(0.79 0.14 75);
 }
 
 /* ── Studio v2: CSP-safe Auto-Fit Canvas Scaling (0 inline styles) ───────── */
