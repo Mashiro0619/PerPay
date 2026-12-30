@@ -338,14 +338,7 @@ export class AppDatabase {
 
   /** Keep the HTTP reader until the host drains all requests, including on restore. */
   retainReader() {
-    this.#closeReader ??= retainReader(this.#connection, () => {
-      this.assertAvailable();
-      const file = statSync(this.#databasePath, { bigint: true });
-      if (file.dev !== this.#file.dev || file.ino !== this.#file.ino) {
-        this.#loseLease("database_replaced");
-        throw new DatabaseLeaseUnavailable("database file changed during a background read");
-      }
-    });
+    this.#closeReader ??= retainReader(this.#connection, () => this.assertAvailable("reader"));
     return this.#closeReader;
   }
 
@@ -442,7 +435,7 @@ export class AppDatabase {
   #heartbeat(): void {
     if (this.#closed || this.#leaseLost || this.#leaseRetry) return;
     try {
-      this.assertAvailable(true);
+      this.assertAvailable("heartbeat");
     } catch {
       // Admission already recorded failures. A maintenance lock just pauses renewal.
     }
@@ -510,10 +503,7 @@ export class AppDatabase {
         finally { db.exec(`PRAGMA busy_timeout = ${SQLITE_TIMEOUT_MS}`); }
       }
       if (hasDatabaseMaintenanceLock(this.#databasePath)) return null;
-      const file = statSync(this.#databasePath, { bigint: true });
-      if (file.dev !== this.#file.dev || file.ino !== this.#file.ino) {
-        throw new LeaseOwnershipChanged("database_replaced");
-      }
+      this.#verifyFile();
       const expiresAt = renewLease(db, this.#leaseToken);
       if (ownTransaction) db.exec("COMMIT");
       return expiresAt;
@@ -522,7 +512,14 @@ export class AppDatabase {
     }
   }
 
-  private assertAvailable(heartbeat = false): void {
+  #verifyFile() {
+    const file = statSync(this.#databasePath, { bigint: true });
+    if (file.dev !== this.#file.dev || file.ino !== this.#file.ino) {
+      throw new LeaseOwnershipChanged("database_replaced");
+    }
+  }
+
+  private assertAvailable(check: "operation" | "reader" | "heartbeat" = "operation"): void {
     if (this.#leaseLost) throw new DatabaseLeaseUnavailable("database lease lost");
     if (this.#closed) throw new Error("database is closed");
     if (this.#leaseRetry) throw new DatabaseLeaseUnavailable("database lease renewal pending");
@@ -533,7 +530,10 @@ export class AppDatabase {
       }
       const expiresAt = this.#ownedExpiry();
       if (!this.#connection.isTransaction) this.#leaseConfirmedUntil = expiresAt;
-      if (!heartbeat && expiresAt > Date.now()) return;
+      if (check !== "heartbeat" && expiresAt > Date.now()) {
+        if (check === "reader") this.#verifyFile();
+        return;
+      }
       renewed = this.#extendOwnedLease();
     } catch (error) {
       if (error instanceof DatabaseLeaseUnavailable) throw error;

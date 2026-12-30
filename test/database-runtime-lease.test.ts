@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import fs, { mkdtempSync, rmSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
-import { AppDatabase } from "../src/database/database.ts";
+import { searchRows } from "../src/database/search.ts";
+import { AppDatabase, DatabaseLeaseUnavailable } from "../src/database/database.ts";
 import { acquireDatabaseMaintenanceLock } from "../src/database/maintenance-lock.ts";
 
 async function fixture(t: TestContext) {
@@ -79,6 +81,29 @@ describe("runtime database lease", () => {
     db.close();
     assert.equal(lease()!.owner_token, "replacement");
     assert.ok(Number(lease()!.expires_at) <= Date.now());
+  });
+
+  it("withholds a completed background read if the database path can no longer be verified", async t => {
+    const { db, path, lost } = await fixture(t);
+    const stop = db.retainReader();
+    const stat = fs.statSync;
+    let checks = 0;
+    const hook = t.mock.method(fs, "statSync", (...args: Parameters<typeof stat>) => {
+      if (args[0] === path && ++checks === 2) throw Object.assign(new Error("path is gone"), { code: "ENOENT" });
+      return stat(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(db.read(c => searchRows(c, "SELECT 1", [], new AbortController().signal)),
+        DatabaseLeaseUnavailable);
+      assert.equal(checks, 2);
+      assert.equal(lost.mock.callCount(), 1);
+      assert.throws(() => db.write(() => assert.fail()), /database lease lost/);
+    } finally {
+      hook.mock.restore();
+      syncBuiltinESMExports();
+      await stop();
+    }
   });
 
   it("never recreates a missing lease at runtime", async t => {
