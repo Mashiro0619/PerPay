@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { toast } from "@/components/ui/toast";
+import { usePendingAction } from "@/hooks/use-pending-action";
 import { dateTime } from "@/lib/format";
 
 const labels = { read: "读取", operate: "网站与通知", secrets: "站点密钥" } as const;
@@ -33,7 +34,7 @@ export function AdminTokensSection() {
   const [permissions, setPermissions] = useState<AdminTokenScope[]>(["read"]);
   const { value: created, begin, hide } = useSecretDisplay<string>();
   const [target, setTarget] = useState<AdminToken | null>(null);
-  const [pending, setPending] = useState(false);
+  const [pending, submit] = usePendingAction();
   const query = useQuery({
     queryKey: ["admin-tokens"],
     queryFn: ({ signal }) => result(api.listAdminTokens({ signal })),
@@ -50,9 +51,8 @@ export function AdminTokensSection() {
   const canCreate = !pending && Boolean(name.trim()) && permissions.length > 0;
   async function create() {
     if (!canCreate) return;
-    const display = begin();
-    setPending(true);
-    try {
+    await submit(async () => {
+      const display = begin();
       // Never put the one-time token in a request cache or persisted form state.
       const { data } = await result(api.createAdminToken({ body: {
         name: name.trim(), scopes: permissions, expires_at: new Date(Date.now() + days * 86_400_000).toISOString(),
@@ -64,22 +64,21 @@ export function AdminTokensSection() {
       setDays(30);
       setPermissions(["read"]);
       void query.refetch();
-    } catch (err) {
+    }, (err) => {
       toast.add({ type: "error", title: "创建令牌失败", description: err instanceof Error ? err.message : undefined });
       void query.refetch();
-    } finally { setPending(false); }
+    });
   }
   async function revoke() {
     if (!target || pending) return;
-    setPending(true);
-    try {
+    await submit(async () => {
       await result(api.revokeAdminToken({ path: { tokenId: target.token_id }, body: {} }));
       setTarget(null);
       toast.add({ type: "success", title: "令牌已吊销" });
       await query.refetch();
-    } catch (err) {
+    }, (err) => {
       toast.add({ type: "error", title: "吊销失败", description: err instanceof Error ? err.message : undefined });
-    } finally { setPending(false); }
+    });
   }
   const template = mcpTemplate();
   return (

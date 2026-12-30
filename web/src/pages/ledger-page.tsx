@@ -56,6 +56,7 @@ import { useWorkspace } from "@/context/workspace";
 import { LedgerDetailView } from "@/features/ledger/ledger-detail-view";
 import { MatchDetailView } from "@/features/reconciliation/reconciliation-views";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
+import { usePendingAction } from "@/hooks/use-pending-action";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { compactDateTime, ledgerAmount, money, preciseDateTime, shortId } from "@/lib/format";
 import {
@@ -320,7 +321,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const paging = useCursorPagination(JSON.stringify([tab, entryFilters, matchFilters]));
   const tabScrollRef = useScrollFade<HTMLDivElement>(tab);
 
-  const [scanning, setScanning] = useState(false);
+  const [scanning, runScan] = usePendingAction();
 
   const controls = route.controls(paging);
   const patchParams = controls.patch;
@@ -395,14 +396,10 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     ? (HEALTH_STATE_META[ledgerHealth.state] ?? { label: ledgerHealth.state, tone: "muted" as const })
     : null;
 
-  const handleScan = async () => {
-    if (scanRunning || !scan.target) return;
-    setScanning(true);
-    try {
-      await submitManualScan(scan.target, "ledger");
-    } finally {
-      setScanning(false);
-    }
+  const handleScan = () => {
+    const { target } = scan;
+    if (scanRunning || !target) return;
+    void runScan(() => submitManualScan(target, "ledger"));
   };
 
   const accountOptions = useMemo(() => buildAccountOptions(accounts), [accounts]);
@@ -555,7 +552,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               className={TOOLBAR_CONTROL_CLS}
               disabled={scanRunning || !scan.target}
               title={scanUnavailableTip}
-              onClick={() => void handleScan()}
+              onClick={handleScan}
             >
               <ButtonBusyContent pending={scanRunning} pendingLabel="查账中…">
                 <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />

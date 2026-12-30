@@ -25,6 +25,7 @@ import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useDraftNavigation, useRegisterDraft } from "@/context/drafts";
 import { accountsKey, sitesKey, statusKey } from "@/context/workspace";
+import { usePendingAction } from "@/hooks/use-pending-action";
 import { boundAccounts, canCollect } from "@/lib/site-collection";
 import { normalizeSiteDisplay } from "@/features/checkout-studio/normalize-display";
 import { CollectionRoutingCard, SitePolicyFields } from "@/features/sites/site-policy-fields";
@@ -71,7 +72,7 @@ export function SiteCreatePage() {
   const [fields, setFields] = useState(INITIAL_TEXT);
   const [touched, setTouched] = useState<Partial<Record<TextField, boolean>> | "all">({});
   const [accepting, setAccepting] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
+  const [submitting, createSite] = usePendingAction();
   const [error, setError] = useState<string | null>(null);
   const [basePolicy, setBasePolicy] = useState<SitePolicy>();
   const [baseCollection, setBaseCollection] = useState<SiteCollection>({ mode: "FIXED", accounts: [] });
@@ -195,8 +196,7 @@ export function SiteCreatePage() {
       },
     };
 
-    setSubmitting(true);
-    try {
+    await createSite(async () => {
       const opId = getOpKey(payload);
       const res = await result(api.createSite({ body: { operation_id: opId, ...payload } }));
       await Promise.all(
@@ -208,11 +208,7 @@ export function SiteCreatePage() {
       toast.add({ title: `已创建网站「${res.data.configuration.name}」`, type: "success" });
       allowNextNavigation();
       void navigate(`${siteBasePath(res.data.client_id)}/settings/integration`, { replace: true });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "创建网站失败。");
-    } finally {
-      setSubmitting(false);
-    }
+    }, (err) => setError(err instanceof Error ? err.message : "创建网站失败。"));
   };
 
   if (defaultsQuery.isPending || accountsQuery.isPending) {

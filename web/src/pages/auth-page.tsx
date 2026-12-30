@@ -25,6 +25,7 @@ import { SecretInput } from "@/components/secret-input";
 import { Label } from "@/components/ui/label";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
+import { usePendingAction } from "@/hooks/use-pending-action";
 import { validatePassword } from "@/lib/format";
 import { hasMinimumPasswordLength, MIN_ADMIN_PASSWORD_CHARACTERS } from "../../../src/shared/admin-password.ts";
 import { safeNextPath } from "@/lib/scope";
@@ -129,7 +130,7 @@ export function AuthPage() {
   const { token, password, confirm } = values;
   const [rememberMe, setRememberMe] = useState(false);
   const [capsLock, setCapsLock] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [submitting, authenticate] = usePendingAction();
   const [errors, setErrors] = useState<AuthErrors>({});
   const [justInitialized, setJustInitialized] = useState(false);
 
@@ -187,8 +188,7 @@ export function AuthPage() {
     setErrors(issues);
     if (issues.token || issues.password || issues.confirm) return;
 
-    setSubmitting(true);
-    try {
+    await authenticate(async () => {
       if (!isSetup) {
         const next = new URLSearchParams(location.search).get("next");
         const nextTarget = safeNextPath(next ?? location.pathname + location.search);
@@ -210,11 +210,7 @@ export function AuthPage() {
       markInitialized();
       toast.add({ title: "管理员已创建并自动登录", type: "success" });
       void navigate("/", { replace: true });
-    } catch (err) {
-      setErrors(authError(err, isSetup));
-    } finally {
-      setSubmitting(false);
-    }
+    }, (err) => setErrors(authError(err, isSetup)));
   };
 
   const fields = {

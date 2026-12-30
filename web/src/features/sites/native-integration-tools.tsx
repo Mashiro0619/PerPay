@@ -9,6 +9,7 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { usePendingAction } from "@/hooks/use-pending-action";
 import { dateTime } from "@/lib/format";
 import { webhookErrorLabel } from "@/lib/labels";
 
@@ -45,7 +46,7 @@ export function PreviousKey({ site, purpose, disabled, onUpdated }: {
   const expiresAt = apiKey ? site.api_previous_expires_at : site.webhook_previous_expires_at;
   const [now, setNow] = useState(Date.now);
   const [revision, setRevision] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, submit] = usePendingAction();
   const end = expiresAt ? Date.parse(expiresAt) : 0;
   useEffect(() => {
     if (end <= now) return;
@@ -55,18 +56,15 @@ export function PreviousKey({ site, purpose, disabled, onUpdated }: {
   if (!end || end <= now) return null;
   const revoke = async () => {
     if (revision === null || busy) return;
-    setBusy(true);
-    try {
+    await submit(async () => {
       const request = { path: { clientId: site.client_id }, body: { revision } };
       const response = await result(apiKey ? api.revokePreviousSiteApiSecret(request) : api.revokePreviousSiteWebhookSecret(request));
       onUpdated(response.data, revision);
       toast.add({ title: "旧密钥已停用", type: "success" });
       setRevision(null);
-    } catch (err) {
+    }, (err) => {
       toast.add({ title: "停用失败", description: err instanceof Error ? err.message : undefined, type: "error" });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
