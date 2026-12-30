@@ -42,7 +42,7 @@ export function adminRefundMarkHistory(database: AppDatabase, orderId: string): 
     .all(orderId) as unknown as MarkRow[]).map((row) => ({ ...mapMark(row), operation_id: row.operation_id })));
 }
 export function setAdminRefundMark(
-  database: AppDatabase,
+  database: Pick<AppDatabase, "write">,
   orderId: string,
   input: z.infer<typeof refundMarkRequestSchema>,
   context: AdminOperationContext,

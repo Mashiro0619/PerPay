@@ -21,7 +21,7 @@ import { previewDescription, previewLedgerNumber, previewOrderNumber, previewPay
 const MINUTE = 60_000;
 
 export interface FinancialScenarioContext {
-  readonly database: AppDatabase;
+  readonly database: Pick<AppDatabase, "read" | "write">;
   readonly orders: OrderService;
   readonly ledger: LedgerStore;
   readonly reconciliation: ReconciliationStore;

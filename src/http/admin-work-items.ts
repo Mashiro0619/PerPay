@@ -332,10 +332,10 @@ function workItemSearch(q: string) {
   };
 }
 
-export function adminWorkItemPage(database: AppDatabase, input: AdminWorkItemPageInput): AdminWorkItemPage;
-export function adminWorkItemPage(database: AppDatabase, input: AdminWorkItemPageInput, signal: AbortSignal): Promise<AdminWorkItemPage>;
+export function adminWorkItemPage(database: Pick<AppDatabase, "read">, input: AdminWorkItemPageInput): AdminWorkItemPage;
+export function adminWorkItemPage(database: Pick<AppDatabase, "read">, input: AdminWorkItemPageInput, signal: AbortSignal): Promise<AdminWorkItemPage>;
 export function adminWorkItemPage(
-  database: AppDatabase,
+  database: Pick<AppDatabase, "read">,
   input: AdminWorkItemPageInput,
   signal?: AbortSignal,
 ): AdminWorkItemPage | Promise<AdminWorkItemPage> {
@@ -637,7 +637,7 @@ export interface IgnoreAllResult {
   readonly resource_id?: string;
 }
 export function ignoreAllAdminWorkItems(
-  database: AppDatabase,
+  database: Pick<AppDatabase, "write">,
   input: z.infer<typeof ignoreAllWorkItemsSchema>,
   context: AdminOperationContext,
 ): IgnoreAllResult {
@@ -783,7 +783,7 @@ export interface RestoreWorkItemResult {
   readonly restored: boolean;
 }
 export function restoreAdminWorkItem(
-  database: AppDatabase,
+  database: Pick<AppDatabase, "write">,
   input: { operation_id: string; type: AdminWorkItemKind; resource_id: string },
   context: AdminOperationContext,
 ): RestoreWorkItemResult {

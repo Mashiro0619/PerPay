@@ -11,7 +11,9 @@ import { serve, type HttpBindings } from "@hono/node-server";
 import { Hono } from "hono";
 
 import { loadConfig } from "../src/config.ts";
-import { AppDatabase } from "../src/database/database.ts";
+import type { DatabaseSync } from "node:sqlite";
+import { AppDatabase, type DatabaseWriteOperation } from "../src/database/database.ts";
+import { SiteStore } from "../src/sites/store.ts";
 import { IdentityService } from "../src/identity/service.ts";
 import { RuntimeSettingsService, RuntimeSettingsStore } from "../src/settings/index.ts";
 import { OrderService } from "../src/orders/service.ts";
@@ -19,6 +21,7 @@ import { createOrderRequestSchema } from "../src/orders/model.ts";
 import { LedgerStore } from "../src/ledger/store.ts";
 import { ReconciliationStore } from "../src/reconciliation/store.ts";
 import { WebhookStore, type CompleteWebhookAttemptInput } from "../src/notifications/store.ts";
+import { prepareDispatchIndex } from "../src/notifications/dispatch-index.ts";
 import { SiteWebhookProcessor } from "../src/notifications/site-processor.ts";
 import { assessWebhookAck } from "../src/notifications/model.ts";
 import { createApp, type AppDependencies } from "../src/http/app.ts";
@@ -58,6 +61,37 @@ const PRODUCT_MIX = [0, 1, 1, 2, 3, 3, 4, 4, 5, 6, 7, 7];
 const WEEKDAY_VOLUME = [0.84, 1.03, 1.08, 1.01, 1.13, 1.18, 0.92];
 const sample = (day: number, key: string) => createHash("sha256").update("perpay-preview-history:" + day + ":" + key)
   .digest().readUInt32BE(0) / 0x1_0000_0000;
+
+// Only the disposable seed uses this adapter. Each scenario owns one real
+// transaction. A caught inner write failure still prevents a partial commit.
+function previewStorage(db: AppDatabase) {
+  let active: DatabaseSync | undefined;
+  let writing = false;
+  return {
+    read: db.read.bind(db),
+    instanceId: () => db.instanceId(),
+    write<T>(operation: DatabaseWriteOperation<T>): T {
+      assert.ok(active?.isTransaction && !writing);
+      writing = true;
+      const result = operation(active);
+      assert.ok(!result || typeof result !== "object" || !("then" in result));
+      writing = false;
+      return result;
+    },
+    batch<T>(generate: () => T): T {
+      return db.write(connection => {
+        active = connection;
+        try {
+          const result = generate();
+          assert.ok(!writing);
+          return result;
+        } finally {
+          active = undefined;
+        }
+      });
+    },
+  };
+}
 
 export async function createPreviewDemo(options: { port?: number; now?: number; clock?: () => number; interactive?: boolean; updateChecker?: Pick<OfficialUpdateChecker, "check"> } = {}) {
   const port = options.port ?? 6192;
@@ -133,7 +167,9 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
       }
       return { identity, settings, sites, accounts, payments };
     }
-    const { sites, accounts, payments } = await configure(db, "seed");
+    const { accounts, payments } = await configure(db, "seed");
+    const seed = previewStorage(db);
+    const sites = new SiteStore(seed, config.masterKey);
     const historicalLedger = seedHistoricalLedgerSource(new LedgerStore(db), capturedAt);
     const audit = { actorId: "admin", requestId: "DEMO_SETUP_REQUEST", remoteAddressHash: "0".repeat(64) };
     const application = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -183,13 +219,18 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
       return sites.update(site.clientId, { revision: webhook.site.revision,
         configuration: { ...webhook.site.configuration, notifications_enabled: true } }, audit, now);
     }
-    const demoSites = [createSite("示例网站 A"), createSite("示例网站 B")];
-    const financialSite = createSite("示例网站·财务场景", { origin: "https://finance.example.com" });
-    const notificationSite = createSite("示例网站·通知场景", { origin: "https://callbacks.example.com" });
-    const pausedSite = createSite("示例网站·已暂停", { origin: "https://archive.example.com" });
-    const unconfiguredSite = createSite("示例网站·待配置", { credentials: false, acceptingOrders: false, origin: null });
-    const noNotificationSite = createSite("示例网站·无通知", { notifications: false, origin: null });
-    const limitedSite = createSite("示例网站·容量限制", { pendingOrderLimit: 2 });
+    const {
+      demoSites, financialSite, notificationSite, pausedSite,
+      unconfiguredSite, noNotificationSite, limitedSite,
+    } = seed.batch(() => ({
+      demoSites: [createSite("示例网站 A"), createSite("示例网站 B")],
+      financialSite: createSite("示例网站·财务场景", { origin: "https://finance.example.com" }),
+      notificationSite: createSite("示例网站·通知场景", { origin: "https://callbacks.example.com" }),
+      pausedSite: createSite("示例网站·已暂停", { origin: "https://archive.example.com" }),
+      unconfiguredSite: createSite("示例网站·待配置", { credentials: false, acceptingOrders: false, origin: null }),
+      noNotificationSite: createSite("示例网站·无通知", { notifications: false, origin: null }),
+      limitedSite: createSite("示例网站·容量限制", { pendingOrderLimit: 2 }),
+    }));
     assert.ok(account.provider_account_key);
     const providerAccountKey = account.provider_account_key;
     let sequence = 0;
@@ -249,8 +290,8 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
       }
       return { orders, ledger, reconciliation, webhooks, create, deliver };
     }
-    const { orders, ledger, reconciliation, webhooks, create, deliver } = orderScenarios(db);
-    orders.initialize();
+    const { orders, ledger, reconciliation, webhooks, create, deliver } = orderScenarios(seed);
+    seed.batch(() => orders.initialize());
     const setNow = (time: number) => {
       assert.ok(Number.isSafeInteger(time) && time >= now && time <= capturedAt, "Demo scenarios must advance within the captured timeline");
       now = time;
@@ -260,6 +301,8 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
       assert.ok(integrity.ok, "Demo integrity after " + stage + ": " + JSON.stringify(integrity));
     };
     assertIntegrity("website setup");
+    // The first delivery can now be inside a history transaction.
+    db.read(prepareDispatchIndex);
 
     // Generate synthetic order/payment events through the domain services. The daily basket
     // varies deterministically by date, weekday, product mix and a gentle trend.
@@ -274,34 +317,16 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
       const count = Math.max(6, Math.round(growth * WEEKDAY_VOLUME[weekday]! + (sample(day, "volume") - 0.5) * 7));
       const start = day + 7 * HOUR + Math.floor(sample(day, "opening") * 30 * MINUTE);
       const span = 4 * HOUR;
-      db.write(connection => {
-        // Only the generated morning orders share a commit. A failed store call
-        // invalidates the whole batch, even if an intermediate caller catches it.
-        let writing = false;
-        const history = orderScenarios({
-          read: db.read.bind(db),
-          instanceId: () => db.instanceId(),
-          write(operation) {
-            assert.ok(!writing && db.read(active => active === connection && active.isTransaction));
-            writing = true;
-            const result = operation(connection);
-            assert.ok(!result || typeof result !== "object" || !("then" in result));
-            writing = false;
-            return result;
-          },
-        });
-        for (let i = 0; i < count; i++) {
-          const at = Math.floor(start + span * (i + 0.15 + sample(day, "time:" + i) * 0.7) / count);
-          if (at > historyCutoff) break;
-          const outcome = sample(day, "status:" + i);
-          const product = PRODUCT_MIX[Math.floor(sample(day, "product:" + i) * PRODUCT_MIX.length)]!;
-          setNow(at);
-          const status = outcome < 0.06 ? "closed" : outcome < 0.13 ? "expired" : "paid";
-          history.create(product, status, { notify: sample(day, "notify:" + i) >= 0.08 });
-          assert.ok(now <= until, "Historical order processing must finish before the next scenario");
-        }
-        assert.ok(!writing);
-      });
+      for (let i = 0; i < count; i++) {
+        const at = Math.floor(start + span * (i + 0.15 + sample(day, "time:" + i) * 0.7) / count);
+        if (at > historyCutoff) break;
+        const outcome = sample(day, "status:" + i);
+        const product = PRODUCT_MIX[Math.floor(sample(day, "product:" + i) * PRODUCT_MIX.length)]!;
+        setNow(at);
+        const status = outcome < 0.06 ? "closed" : outcome < 0.13 ? "expired" : "paid";
+        create(product, status, { notify: sample(day, "notify:" + i) >= 0.08 });
+        assert.ok(now <= until, "Historical order processing must finish before the next scenario");
+      }
     }
     const advanceTo = (time: number) => {
       while (nextDay <= midnight && nextDay + 7 * HOUR < time) {
@@ -318,112 +343,132 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
         advanceTo(day + hour * HOUR);
       };
     };
-    const scheduleFinancial = scheduleCases(midnight - 28 * DAY);
-    const financial = seedFinancialScenarios({ database: db, orders, ledger, reconciliation, site: financialSite, audit,
+    // Seed the uninterrupted opening history in bounded groups. Once the
+    // named cases start, their own timelines interleave the remaining days.
+    const firstCase = midnight - 28 * DAY;
+    while (nextDay < firstCase) {
+      seed.batch(() => advanceTo(Math.min(nextDay + 7 * DAY, firstCase)));
+    }
+    const scheduleFinancial = scheduleCases(firstCase);
+    const financial = seed.batch(() => seedFinancialScenarios({
+      database: seed, orders, ledger, reconciliation, site: financialSite, audit,
       providerAccountKey, getNow: () => now, setNow, beforeScenario: key => {
         // Keep callback evidence on the same dates as the financial events.
         while (deliver(financialSite.clientId)) now += 250;
         scheduleFinancial(key);
-      } });
+      },
+    }));
     assertIntegrity("financial scenarios");
     assert.ok(now < midnight - 20 * DAY, "Financial scenarios exceeded their reserved dates");
-    // Settle simulated callbacks for every financial event, including reversals and disputes.
-    while (deliver(financialSite.clientId)) now += 250;
-
-    const lifecycle: Record<string, string> = {};
-    const notifications = seedNotificationScenarios({ orders, ledger, reconciliation, webhooks, sites, site: notificationSite,
-      providerAccountKey, audit, getNow: () => now, setNow, capturedAt, beforeScenario: scheduleCases(midnight - 19 * DAY) });
+    const notifications = seed.batch(() => {
+      // Settle every financial event, including reversals and disputes.
+      while (deliver(financialSite.clientId)) now += 250;
+      return seedNotificationScenarios({
+        orders, ledger, reconciliation, webhooks, sites, site: notificationSite,
+        providerAccountKey, audit, getNow: () => now, setNow, capturedAt, beforeScenario: scheduleCases(midnight - 19 * DAY),
+      });
+    });
     assertIntegrity("notification histories");
     assert.ok(now < midnight - 10 * DAY, "Notification scenarios exceeded their reserved dates");
 
-    advanceTo(midnight - 9 * DAY + 14 * HOUR);
-    lifecycle.pausedSiteHistory = create(4, "paid", {
-      site: pausedSite, productName: "字体素材月度授权",
-    }).orderId;
-    const demoAdminUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
-    const pausedSiteScope = createAuditContext({ actorType: "ADMIN", actorId: audit.actorId, sourceAddress: "203.0.113.16", userAgent: demoAdminUa });
-    const pausedSiteUpdatedAt = now;
-    runWithAuditContext(pausedSiteScope, () => {
-      sites.update(pausedSite.clientId, { revision: pausedSite.revision,
-        configuration: { ...pausedSite.configuration, accepting_orders: false } }, audit, now);
+    const lifecycle: Record<string, string> = {};
+    const {
+      demoAdminUa, pausedSiteScope, pausedSiteUpdatedAt, reverseScope, reverseAt,
+      disputed, disputedMatch, failed, retry, checkout, featured, ledgerQueries,
+    } = seed.batch(() => {
+      advanceTo(midnight - 9 * DAY + 14 * HOUR);
+      lifecycle.pausedSiteHistory = create(4, "paid", {
+        site: pausedSite, productName: "字体素材月度授权",
+      }).orderId;
+      const demoAdminUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+      const pausedSiteScope = createAuditContext({ actorType: "ADMIN", actorId: audit.actorId, sourceAddress: "203.0.113.16", userAgent: demoAdminUa });
+      const pausedSiteUpdatedAt = now;
+      runWithAuditContext(pausedSiteScope, () => {
+        sites.update(pausedSite.clientId, { revision: pausedSite.revision,
+          configuration: { ...pausedSite.configuration, accepting_orders: false } }, audit, now);
+      });
+      advanceTo(midnight - 8 * DAY + 14 * HOUR);
+      lifecycle.notificationsDisabled = create(5, "paid", {
+        notify: false,
+        site: noNotificationSite, productName: "知识管理手册 · 电子书合辑",
+      }).orderId;
+      advanceTo(midnight - 7 * DAY + 14 * HOUR);
+      lifecycle.noNotificationRequested = create(2, "paid", { notify: false }).orderId;
+      advanceTo(midnight - 5 * DAY + 14 * HOUR);
+      lifecycle.largeAmount = create(6, "paid", {
+        productName: "团队协作年度订阅（10 人）", amountCents: 99_900,
+      }).orderId;
+      advanceTo(midnight - 4 * DAY + 14 * HOUR);
+      lifecycle.smallAmount = create(0, "paid", {
+        productName: "笔记软件试用", amountCents: 1,
+      }).orderId;
+      advanceTo(midnight - 3 * DAY + 14 * HOUR);
+      const failed = create(4, "paid", { outcome: "PERMANENT_FAILURE" });
+      lifecycle.notificationFailed = failed.orderId;
+      // Keep a small set of recent terminal checkouts inside the normal public
+      // observation window; older cases remain available in administrator history.
+      advanceTo(capturedAt - 98 * MINUTE);
+      lifecycle.expired = create(2, "expired", { returnUrl: true }).orderId;
+      setNow(capturedAt - 28 * MINUTE);
+      lifecycle.expiringSoon = create(3, "open").orderId;
+      setNow(capturedAt - 20 * MINUTE);
+      lifecycle.closed = create(1, "closed").orderId;
+      setNow(capturedAt - 16 * MINUTE);
+      const disputed = create(1, "paid", { returnUrl: true });
+      const disputedMatch = reconciliation.paymentMatchDetailsForOrder(disputed.orderId)
+        .find(item => item.paymentMatch.status === "SETTLED")?.paymentMatch;
+      assert.ok(disputedMatch);
+      now += 1000;
+      const reverseScope = createAuditContext({ actorType: "ADMIN", actorId: audit.actorId, sourceAddress: "203.0.113.16", userAgent: demoAdminUa });
+      const reverseAt = now;
+      runWithAuditContext(reverseScope, () => {
+        reconciliation.reverseSettlement({ financialOperationId: randomUUID(), expectedClientId: disputed.apiClientId,
+          paymentMatchId: disputedMatch.paymentMatchId, actorId: audit.actorId,
+          reason: previewDescription("付款凭证与订单归属不一致，先撤销原收款关联，待核对付款人后重新确认。"), now });
+      });
+      while (deliver(disputed.apiClientId)) now += 250;
+      lifecycle.disputed = disputed.orderId;
+      setNow(capturedAt - 10 * MINUTE);
+      const retry = create(7, "paid", { outcome: "RETRYABLE_FAILURE" });
+      lifecycle.notificationRetry = retry.orderId;
+      setNow(capturedAt - 8 * MINUTE);
+      const checkout = create(0, "open", { returnUrl: true });
+      lifecycle.open = checkout.orderId;
+      setNow(capturedAt - 7 * MINUTE);
+      lifecycle.limitedFirst = create(1, "open", {
+        site: limitedSite, productName: "便携数码收纳包", note: "深灰色；请在订单页确认收件信息。",
+      }).orderId;
+      setNow(capturedAt - 6 * MINUTE);
+      lifecycle.limitedSecond = create(2, "open", {
+        site: limitedSite, productName: "铝合金笔记本支架", note: "银色；与其他商品一同发出。",
+      }).orderId;
+      setNow(capturedAt - 5 * MINUTE);
+      lifecycle.longDescription = create(3, "open", {
+        productName: "团队协作扩展包（含日历同步、项目模板、跨时区协作与自动提醒） / Example Team Productivity Pack",
+        note: "交付范围：团队日历同步、项目模板与自动提醒扩展。授权适用于当前工作区的现有成员，新成员可由管理员分配访问权限。"
+          + "资料迁移按创建时间保留原文件夹结构，重复文件由管理员确认后再合并。若购买前已有有效订阅，新增权益从当前订阅结束后开始计算。"
+          + "工作区名称与账单联系人可以在设置页更新，变更不会影响已创建的项目或成员权限。导入前请保留原始资料副本，大型附件可分批上传。"
+          + "发票抬头与邮箱可在订单页补充，请保留订单号用于售后查询。Productivity Pack includes calendar sync, project templates and team reminders.",
+        returnUrl: true,
+      }).orderId;
+      setNow(capturedAt - 2 * MINUTE);
+      const featured = create(5, "paid", {
+        site: demoSites[0]!,
+        note: "授权可用于两台个人设备；付款后请在订单页下载 Windows 或 macOS 安装包。", returnUrl: true,
+      });
+      lifecycle.fullEvidence = featured.orderId;
+      setNow(capturedAt - 5000);
+      notifications.finalize();
+      const ledgerQueries = seedCurrentLedgerSourceCopies(ledger, providerAccountKey, historicalLedger, now);
+      setNow(capturedAt);
+      assert.ok(nextDay + 7 * HOUR > historyCutoff, "All scheduled history must be seeded");
+      // Exercise the real expiry path, including the lifecycle.expired order.
+      for (const orderId of Object.values(lifecycle)) orders.adminGet(orderId);
+      return {
+        demoAdminUa, pausedSiteScope, pausedSiteUpdatedAt, reverseScope, reverseAt,
+        disputed, disputedMatch, failed, retry, checkout, featured, ledgerQueries,
+      };
     });
-    advanceTo(midnight - 8 * DAY + 14 * HOUR);
-    lifecycle.notificationsDisabled = create(5, "paid", {
-      notify: false,
-      site: noNotificationSite, productName: "知识管理手册 · 电子书合辑",
-    }).orderId;
-    advanceTo(midnight - 7 * DAY + 14 * HOUR);
-    lifecycle.noNotificationRequested = create(2, "paid", { notify: false }).orderId;
-    advanceTo(midnight - 5 * DAY + 14 * HOUR);
-    lifecycle.largeAmount = create(6, "paid", {
-      productName: "团队协作年度订阅（10 人）", amountCents: 99_900,
-    }).orderId;
-    advanceTo(midnight - 4 * DAY + 14 * HOUR);
-    lifecycle.smallAmount = create(0, "paid", {
-      productName: "笔记软件试用", amountCents: 1,
-    }).orderId;
-    advanceTo(midnight - 3 * DAY + 14 * HOUR);
-    const failed = create(4, "paid", { outcome: "PERMANENT_FAILURE" });
-    lifecycle.notificationFailed = failed.orderId;
-    // Keep a small set of recent terminal checkouts inside the normal public
-    // observation window; older cases remain available in administrator history.
-    advanceTo(capturedAt - 98 * MINUTE);
-    lifecycle.expired = create(2, "expired", { returnUrl: true }).orderId;
-    setNow(capturedAt - 28 * MINUTE);
-    lifecycle.expiringSoon = create(3, "open").orderId;
-    setNow(capturedAt - 20 * MINUTE);
-    lifecycle.closed = create(1, "closed").orderId;
-    setNow(capturedAt - 16 * MINUTE);
-    const disputed = create(1, "paid", { returnUrl: true });
-    const disputedMatch = reconciliation.paymentMatchDetailsForOrder(disputed.orderId)
-      .find(item => item.paymentMatch.status === "SETTLED")?.paymentMatch;
-    assert.ok(disputedMatch);
-    now += 1000;
-    const reverseScope = createAuditContext({ actorType: "ADMIN", actorId: audit.actorId, sourceAddress: "203.0.113.16", userAgent: demoAdminUa });
-    const reverseAt = now;
-    runWithAuditContext(reverseScope, () => {
-      reconciliation.reverseSettlement({ financialOperationId: randomUUID(), expectedClientId: disputed.apiClientId,
-        paymentMatchId: disputedMatch.paymentMatchId, actorId: audit.actorId,
-        reason: previewDescription("付款凭证与订单归属不一致，先撤销原收款关联，待核对付款人后重新确认。"), now });
-    });
-    while (deliver(disputed.apiClientId)) now += 250;
-    lifecycle.disputed = disputed.orderId;
-    setNow(capturedAt - 10 * MINUTE);
-    const retry = create(7, "paid", { outcome: "RETRYABLE_FAILURE" });
-    lifecycle.notificationRetry = retry.orderId;
-    setNow(capturedAt - 8 * MINUTE);
-    const checkout = create(0, "open", { returnUrl: true });
-    lifecycle.open = checkout.orderId;
-    setNow(capturedAt - 7 * MINUTE);
-    lifecycle.limitedFirst = create(1, "open", {
-      site: limitedSite, productName: "便携数码收纳包", note: "深灰色；请在订单页确认收件信息。",
-    }).orderId;
-    setNow(capturedAt - 6 * MINUTE);
-    lifecycle.limitedSecond = create(2, "open", {
-      site: limitedSite, productName: "铝合金笔记本支架", note: "银色；与其他商品一同发出。",
-    }).orderId;
-    setNow(capturedAt - 5 * MINUTE);
-    lifecycle.longDescription = create(3, "open", {
-      productName: "团队协作扩展包（含日历同步、项目模板、跨时区协作与自动提醒） / Example Team Productivity Pack",
-      note: "交付范围：团队日历同步、项目模板与自动提醒扩展。授权适用于当前工作区的现有成员，新成员可由管理员分配访问权限。"
-        + "资料迁移按创建时间保留原文件夹结构，重复文件由管理员确认后再合并。若购买前已有有效订阅，新增权益从当前订阅结束后开始计算。"
-        + "工作区名称与账单联系人可以在设置页更新，变更不会影响已创建的项目或成员权限。导入前请保留原始资料副本，大型附件可分批上传。"
-        + "发票抬头与邮箱可在订单页补充，请保留订单号用于售后查询。Productivity Pack includes calendar sync, project templates and team reminders.",
-      returnUrl: true,
-    }).orderId;
-    setNow(capturedAt - 2 * MINUTE);
-    const featured = create(5, "paid", {
-      site: demoSites[0]!,
-      note: "授权可用于两台个人设备；付款后请在订单页下载 Windows 或 macOS 安装包。", returnUrl: true,
-    });
-    lifecycle.fullEvidence = featured.orderId;
-    setNow(capturedAt - 5000);
-    notifications.finalize();
-    const ledgerQueries = seedCurrentLedgerSourceCopies(ledger, providerAccountKey, historicalLedger, now);
-    setNow(capturedAt);
-    assert.ok(nextDay + 7 * HOUR > historyCutoff, "All scheduled history must be seeded");
-    // Exercise the real expiry path, including the lifecycle.expired order.
-    for (const orderId of Object.values(lifecycle)) orders.adminGet(orderId);
     const stats = systemAnalytics(db, 30, now);
     assert.ok(stats.orders.created > 400);
     assert.ok(stats.pending.orders >= 4);
