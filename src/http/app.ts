@@ -378,7 +378,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   }).createAdmissionQueue();
   const collectionCodeCache = new CollectionCodeSvgCache();
   const checkoutThemes = dependencies.checkoutThemes ?? new CheckoutThemeStore(dependencies.database);
-  const { adminSession, bearerAuth, adminTokens, adminAudit, afterAdminRead, requireSessionWrite, financialWrite } =
+  const { adminSession, bearerAuth, adminTokens, adminAudit, recheckAdmin, requireSessionWrite, financialWrite } =
     createAdminAccess(dependencies, remoteAddress);
   const probeOperations = new HealthProbeCache<OperationalSummaries>();
   const updateChecker = dependencies.updateChecker ?? new OfficialUpdateChecker();
@@ -554,6 +554,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const rpc = message
       ? await dispatchRpc(message, tools, context.req.raw.signal, context.req.raw.headers)
       : parseFailure(message === undefined);
+    if (message) recheckAdmin(context);
     if (!rpc.message) return context.body(null, 202);
     return context.json(rpc.message, rpc.status as 200 | 400 | 404);
   });
@@ -930,7 +931,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     beforeRead: () => {
       dependencies.activity?.flushPending();
     },
-    afterRead: afterAdminRead,
+    afterRead: recheckAdmin,
     exportGuard: async (context, next) => {
       requireSessionWrite(context);
       requireCurrentSession(context, dependencies.identity);
@@ -976,7 +977,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   admin("GET", { path: "/system/status", token: "read" }, async context => {
     const data = await adminSystemStatus(dependencies);
-    afterAdminRead(context);
+    recheckAdmin(context);
     return context.json({ data });
   });
 
@@ -984,7 +985,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const data = await backupCatalog().catch(() => {
       throw new HttpApiError(503, "backup_list_unavailable", "备份文件列表暂时无法读取，请检查备份目录及读取权限后重试。");
     });
-    afterAdminRead(context);
+    recheckAdmin(context);
     return context.json({ data });
   });
 
@@ -1005,14 +1006,14 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     if (!parsedQuery.success) {
       throw new HttpApiError(422, "validation_failed", "备份下载校验参数无效。");
     }
-    const session = requireCurrentSession(context, dependencies.identity);
+    const session = context.get("adminSession");
     const file = await openBackupDownload(
       dependencies.config.backupDir,
       context.req.param("name"),
       parsedQuery.data.expected_sha256,
     );
     try {
-      afterAdminRead(context);
+      recheckAdmin(context);
       dependencies.database.write((connection) =>
         appendAuditEvent(connection, {
           occurredAt: dependencies.clock?.() ?? Date.now(),
@@ -1092,7 +1093,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }
     try {
       const data = await updateChecker.check(channel, { refresh: refresh === "true" });
-      afterAdminRead(context);
+      recheckAdmin(context);
       return context.json({ data });
     } catch (error) {
       if (!(error instanceof UpdateCheckUnavailable)) throw error;
@@ -1108,7 +1109,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
     }
     await warmSystemAnalyticsIndexes(dependencies.database);
-    afterAdminRead(context);
+    recheckAdmin(context);
     return context.json({ data: systemAnalytics(dependencies.database, rawRange === null ? 30 : Number(rawRange), dependencies.clock?.() ?? Date.now(), clientId) });
   });
 
@@ -1117,7 +1118,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     if ([...values.keys()].some(key => key !== "api_client_id")) throw new ListQueryError("网站筛选无效");
     const clientIds = siteFilter(values);
     await warmWorkItemsIndex(dependencies.database);
-    afterAdminRead(context);
+    recheckAdmin(context);
     // Return only the visible total, not a misleading per-site zero for unallocated conflicts.
     return context.json({ data: { total: adminWorkItemSummary(dependencies.database, clientIds).total } });
   });
@@ -1128,7 +1129,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const page = query.query.q
       ? await adminWorkItemPage(dependencies.database, query, context.req.raw.signal)
       : adminWorkItemPage(dependencies.database, query);
-    afterAdminRead(context);
+    recheckAdmin(context);
     const identities = adminOrderIdentities(
       dependencies.database,
       page.items.flatMap(item => item.order_id ? [item.order_id] : []),
@@ -1344,7 +1345,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   if (dependencies.sites) {
     admin("GET", { path: "/sites/overview", token: "read" }, async context => {
       await warmSiteOverviewIndexes(dependencies.database);
-      afterAdminRead(context);
+      recheckAdmin(context);
       return context.json(siteOverview(dependencies.database, new URL(context.req.url).searchParams, dependencies.clock?.() ?? Date.now()));
     });
     const sites = dependencies.sites;
@@ -1396,6 +1397,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         siteId: clientId, revision: body.revision, notifyUrl: body.notify_url, signal: context.req.raw.signal,
       });
       sites.recordWebhookTest(clientId, result, audit, dependencies.clock?.() ?? Date.now());
+      recheckAdmin(context);
       return context.json({ data: result });
     });
     const secretRevisionSchema = z.object({ revision: z.int().nonnegative() }).strict();
@@ -1656,7 +1658,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       return context.body(null, 204);
     });
     write("POST", "/alipay-accounts/:accountId/check", emptyObjectSchema, async context => {
-      return context.json({ data: await alipayAccounts.check(accountId(context), { signal: context.req.raw.signal }) });
+      recheckAdmin(context);
+      const data = await alipayAccounts.check(accountId(context), { signal: context.req.raw.signal });
+      recheckAdmin(context);
+      return context.json({ data });
     });
     write("POST", "/alipay-accounts/:accountId/application-key", settingsRevisionSchema, async (context, body) => {
       return context.json({ data: accountView(await alipayAccounts.generateApplicationKey(accountId(context), body, adminAudit(context))) });
@@ -1694,7 +1699,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   admin("GET", "/ledger/entries", async context => {
     const query = readAdminLedgerPageQuery(new URL(context.req.url).searchParams, null);
     const page = await dependencies.database.read(db => readLedgerPage(db, query, context.req.raw.signal));
-    afterAdminRead(context);
+    recheckAdmin(context);
     return context.json({ data: page.items, page: { next_cursor: encodeAdminLedgerCursor(page.next_cursor, query) }, environment: query.environment });
   });
 
@@ -1782,7 +1787,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   async function reviewPage<Job extends ReviewJob>(context: AdminContext, job: Job) {
     reconciliationStore();
     const page = await dependencies.database.read(db => readReviewPage(db, job, context.req.raw.signal));
-    afterAdminRead(context);
+    recheckAdmin(context);
     return page;
   }
 
@@ -1899,7 +1904,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const page = query.query.q
       ? await store.searchDeliveries(input, context.req.raw.signal)
       : store.listDeliveries(input);
-    if (query.query.q) afterAdminRead(context);
+    if (query.query.q) recheckAdmin(context);
     const identities = adminOrderIdentities(dependencies.database, page.deliveries.map(item => item.orderId));
     const ignored = adminActiveIgnoredWorkItemIds(
       dependencies.database,

@@ -63,7 +63,7 @@ export function createAdminAccess(dependencies: AppDependencies, remoteAddress: 
     return token.actorId;
   }
 
-  function afterAdminRead(context: AdminContext) {
+  function recheckAdmin(context: AdminContext) {
     actor(context, false);
   }
 
@@ -80,7 +80,7 @@ export function createAdminAccess(dependencies: AppDependencies, remoteAddress: 
   }
 
   return {
-    adminSession, bearerAuth, adminTokens, adminAudit, afterAdminRead, requireSessionWrite,
+    adminSession, bearerAuth, adminTokens, adminAudit, recheckAdmin, requireSessionWrite,
     financialWrite: requireFinancialWrite(dependencies.identity, dependencies.config.publicOrigin, dependencies.config.secureCookies),
   };
 }

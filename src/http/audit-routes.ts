@@ -36,7 +36,11 @@ export function mountAuditRoutes<E extends Env>(app: Hono<E>, dependencies: Audi
   };
   const guarded = (operation: (context: Context<E>) => Response | Promise<Response>) => async (context: Context<E>): Promise<Response> => {
     context.header("Cache-Control", "no-store");
-    try { return await operation(context); } catch (error) {
+    try {
+      const response = await operation(context);
+      dependencies.afterRead?.(context);
+      return response;
+    } catch (error) {
       if (error instanceof AuditQueryError || error instanceof ListQueryError) {
         const code = error instanceof AuditQueryError ? error.code : "validation_failed";
         const scope = currentAuditContext();
@@ -54,7 +58,6 @@ export function mountAuditRoutes<E extends Env>(app: Hono<E>, dependencies: Audi
     const query = readAuditPageQuery(new URL(context.req.url).searchParams);
     if (query.cursor === null) await syncBeforeRead();
     const result = await database.read(db => readAuditPage(db, query, now(), context.req.raw.signal));
-    dependencies.afterRead?.(context);
     return context.json(result);
   }));
   app.get("/api/admin/v1/audit-events/meta", adminSession, guarded(async context => {
@@ -67,6 +70,7 @@ export function mountAuditRoutes<E extends Env>(app: Hono<E>, dependencies: Audi
     noQuery(context);
     const input = await dependencies.readExportBody(context);
     await syncBeforeRead();
+    dependencies.afterRead?.(context);
     const generated = await database.read(db => readAuditExport(db, input, now(), context.req.raw.signal));
     await dependencies.onExportGenerated(context, generated.summary);
     return context.body(generated.csv, 200, {

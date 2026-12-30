@@ -16,11 +16,30 @@ async function fixture() {
   const session = await f.identity.login(HTTP_TEST_ADMIN_PASSWORD);
   const headers = { cookie: `perpay_session=${session.sessionToken}; perpay_csrf=${session.csrfToken}`, "x-csrf-token": session.csrfToken, origin: f.config.publicOrigin, "content-type": "application/json" };
   const request = (path: string, method = "GET", body?: unknown, custom = headers) => app.request("/api/admin/v1/" + path, { method, headers: custom, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
-  return { ...f, app, headers, request, online: () => { fails = false; } };
+  return { ...f, app, headers, request, session, online: () => { fails = false; } };
 }
 const update = (account: AlipayAccountView, name = account.name) => ({ revision: account.revision, name, enabled: account.enabled, code_payload: account.code_payload, app_id: account.app_id, environment: "PRODUCTION" as const, platform_public_key: account.platform_public_key });
 
 describe("Alipay account management HTTP", () => {
+  it("does not run a provider check when the session ends during upload", async t => {
+    const f = await fixture();
+    try {
+      const check = t.mock.method(AlipayAccountService.prototype, "check");
+      const body = new ReadableStream({
+        pull(controller) {
+          f.identity.logout(f.identity.authenticate(f.session.sessionToken)!);
+          controller.enqueue(Buffer.from("{}"));
+          controller.close();
+        },
+      }, { highWaterMark: 0 });
+      const response = await f.app.request(new Request(f.config.publicOrigin + "/api/admin/v1/alipay-accounts/default/check", {
+        method: "POST", headers: f.headers, body, duplex: "half",
+      }));
+      assert.equal(response.status, 401);
+      assert.equal(check.mock.callCount(), 0);
+    } finally { f.close(); }
+  });
+
   it("replays account creation IDs and rejects changed payloads or deleted accounts", async () => {
     const f = await fixture();
     try {

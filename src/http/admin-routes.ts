@@ -119,7 +119,8 @@ export function createAdminRoutes(
     if (site === undefined) return;
 
     verify(method, sitePrefix + path, siteToken);
-    const owner = Object.entries(resourceKeys).find(([, param]) => path.split("/").includes(":" + param));
+    const segments = path.split("/");
+    const owner = Object.entries(resourceKeys).find(([, param]) => segments.includes(":" + param));
     if ((owner?.[0] ?? true) !== site) throw new Error("website ownership mismatch: " + path);
     scoped.set(method + " " + path, { owner: site, handlers });
   };

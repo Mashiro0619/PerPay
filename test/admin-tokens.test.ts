@@ -217,6 +217,18 @@ describe("scoped administrator credentials", () => {
     });
   });
 
+  it("mounts every delegated operation in the full application", async () => {
+    const f = await fixture();
+    try {
+      const registered = new Set(f.app.routes.filter(route => route.path.startsWith(base + "/")).map(route =>
+        route.method + " " + route.path.slice(base.length).replace(/:([A-Za-z0-9_]+)/g, "{$1}"),
+      ));
+      for (const scope of adminScopes) {
+        for (const grant of adminTokenRoutes[scope]) assert.ok(registered.has(grant), grant);
+      }
+    } finally { f.close(); }
+  });
+
   it("keeps the documented scope and the exact endpoint allowlist in sync", () => {
     const { paths } = parse(readFileSync(new URL("../openapi.yaml", import.meta.url), "utf8"));
     const documented: string[] = [];
