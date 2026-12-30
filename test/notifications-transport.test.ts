@@ -420,13 +420,16 @@ describe("webhook outbound transport", () => {
         return resolvedResolution([]);
       },
     });
-    const controller = new AbortController();
-    const cancelled = transport.post({ ...postInput(), signal: controller.signal });
-    controller.abort();
-    const expired = transport.post({ ...postInput(), timeoutMilliseconds: 100 });
-    now = 101;
-    await assert.rejects(cancelled, { code: "transport_cancelled", beforeSend: true });
-    await assert.rejects(expired, { code: "transport_timeout" });
+    // Fill all four slots even if only one of the two failure paths leaks.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const controller = new AbortController();
+      const cancelled = transport.post({ ...postInput(), signal: controller.signal });
+      controller.abort();
+      const expired = transport.post({ ...postInput(), timeoutMilliseconds: 100 });
+      now += 101;
+      await assert.rejects(cancelled, { code: "transport_cancelled", beforeSend: true });
+      await assert.rejects(expired, { code: "transport_timeout" });
+    }
     assert.equal(started, 0);
     await assert.rejects(transport.post(postInput()), { code: "dns_no_addresses" });
     assert.equal(started, 1);
