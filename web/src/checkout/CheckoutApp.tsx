@@ -1,13 +1,11 @@
 import { checkoutHelpUrl } from "../../../src/shared/checkout-help";
 import {
   formatCheckoutTemplate,
-  resolveCheckoutDisplay,
   DEFAULT_CHECKOUT_PAYMENT_BLOCKS,
   type CheckoutPaymentBlock,
   type CheckoutSummaryBlock,
 } from "../../../src/shared/checkout-display";
 import {
-  getCheckoutMessages,
   isResolvedCheckoutLocale,
   RESOLVED_CHECKOUT_LOCALE_LABELS,
   RESOLVED_CHECKOUT_LOCALES,
@@ -19,7 +17,6 @@ import { cn } from "cn";
 import {
   Fragment,
   useEffect,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -84,25 +81,22 @@ import { Spinner } from "../components/ui/spinner";
 import { ThemeControl } from "../theme";
 import {
   checkoutMoney,
-  checkoutState,
   type CheckoutInitial,
 } from "../../../src/shared/checkout-view";
 import {
   copyCheckoutAmount,
   isAlipaySchemeBlockedBrowser,
   navigateToAlipayScheme,
-  navigateToReturnUrl,
 } from "./alipay-launch";
-import { checkoutCountdown, createCheckoutController, initialSnapshot } from "./controller";
-import { checkoutLocale, paymentView } from "./payment-view";
+import { checkoutCountdown, type createCheckoutController } from "./controller";
+import { checkoutAmount, checkoutLayout, checkoutSummary } from "./checkout-presentation";
+import { useCheckoutSession } from "./use-checkout-session";
 import { useQrDownload } from "./use-qr-download";
 import { AlipayLogo } from "./AlipayLogo";
 import type { CheckoutStudioTarget } from "./studio-preview-protocol";
 import "./checkout-layout.css";
 
 import CheckoutQrDialog from "./CheckoutQrDialog";
-
-const CHECKOUT_LOCALE_STORAGE_KEY = "perpay:checkout-locale";
 
 function countdownText(seconds: number) {
   const hours = Math.floor(seconds / 3600);
@@ -321,15 +315,13 @@ export function CheckoutApp({
   onPreviewSelect?: (target: CheckoutStudioTarget) => void;
   onPreviewEdit?: (target: CheckoutStudioTarget) => void;
 }) {
-  const isPreview = Boolean(initial.previewMode);
-  const [controller] = useState(() => createCheckoutController(initial));
-  const liveState = useSyncExternalStore(
-    controller.subscribe,
-    controller.getViewSnapshot,
-    controller.getServerSnapshot,
-  );
-  const preview = isPreview ? initialSnapshot(initial, true) : null;
-  const state = preview ?? liveState;
+  const {
+    isPreview, preview, controller, state, display, locale, messages, status,
+    handleLocaleChange, returnLink, autoReturnSeconds, cancelAutoReturn, stayOnPage,
+  } = useCheckoutSession(initial, () => {
+    copyToken.current++;
+    launchToken.current++;
+  });
 
   const [expanded, setExpanded] = useState(false),
     [supportQrOpen, setSupportQrOpen] = useState(false),
@@ -345,37 +337,23 @@ export function CheckoutApp({
       field: "amount" | "orderNo";
       copied: boolean;
       value: string;
-    } | null>(null),
-    [autoReturnCancelled, setAutoReturnCancelled] = useState(false),
-    [manualLocale, setManualLocale] = useState<ResolvedCheckoutLocale | null>(null);
+    } | null>(null);
   const qrImage = useRef<HTMLImageElement>(null),
     brandLogoImage = useRef<HTMLImageElement>(null),
     lastZoomTrigger = useRef<HTMLButtonElement | null>(null),
     qrRetryButton = useRef<HTMLButtonElement>(null),
-    returnLink = useRef<HTMLAnchorElement>(null),
     heading = useRef<HTMLHeadingElement>(null),
     wasExpanded = useRef(false),
     launchToken = useRef(0),
     copyToken = useRef(0);
 
   const order = state.order;
-  const display = useMemo(
-    () => resolveCheckoutDisplay(order?.display, initial),
-    [order?.display, initial],
-  );
   const showLocaleToggle = display.show_locale_toggle;
-  const [localeToggleSeen, setLocaleToggleSeen] = useState(showLocaleToggle);
-
-  const allowOverride = !isPreview && state.initialized && (showLocaleToggle || (!order && localeToggleSeen));
-  const locale = allowOverride && manualLocale ? manualLocale : checkoutLocale(initial, state);
-  const messages = getCheckoutMessages(locale);
-  const status = paymentView(state, initial, display, messages);
   const { phase, openPayment, copy, returnUrl, Icon: StatusIcon } = status;
   const systemName = display.name;
   const {
     show_brand: showBrand,
     show_product_name: showProductName,
-    show_merchant_order_no: showMerchantOrderNo,
     show_countdown: showCountdown,
     show_theme_toggle: showThemeToggle,
   } = display;
@@ -385,43 +363,13 @@ export function CheckoutApp({
   const canPay = phase === "pay";
   const isTerminalOrder = Boolean(order && phase === "terminal");
 
-  // Keep the last verified order and amount when a 503 changes the heading.
-  const orderState = order && checkoutState(order);
-  const payable = orderState === "UNPAID" ? order?.payment_instructions : null;
-  const paidAmount = orderState === "CONFIRMED" ? order?.payment.received_amount_cents : null;
-  const cents = payable?.payable_amount_cents ?? paidAmount ?? order?.requested_amount_cents ?? 0;
-  const formattedAmount = checkoutMoney(cents);
-  const showHeroAmount = orderState === "UNPAID" || orderState === "CONFIRMED";
-  const amountIntegerDigits = Math.floor(cents / 100).toString().length;
-  const amountLabel = payable
-    ? messages.amountLabels.payable
-    : paidAmount != null
-      ? messages.amountLabels.paid
-      : messages.amountLabels.order;
-  const adjustmentCents = payable && order ? cents - order.requested_amount_cents : 0;
-  const formattedAdjustment = adjustmentCents === 0
-    ? ""
-    : (adjustmentCents < 0 ? "-" : "") + checkoutMoney(Math.abs(adjustmentCents));
-  const showAdjustmentDetails =
-    canPay && adjustmentCents !== 0 && display.show_amount_adjustment;
-
-  const hasOrderProduct = Boolean(order && showProductName && order.product_name);
-  const hasOrderNumber = Boolean(order && showMerchantOrderNo && order.merchant_order_no);
-  const orderNo = order?.merchant_order_no ?? "";
-  const suffix = orderNo.slice(-8);
-  const shortOrderNo = orderNo.length <= 14 ? orderNo : "…" + (suffix.replace(/^[._-]+/u, "") || suffix);
-  const hasOrderMeta = hasOrderProduct || hasOrderNumber;
-  const hasRefundAlert = Boolean(order && order.refund.status !== "NONE");
-  const visibleSummary: Record<CheckoutSummaryBlock, unknown> = {
-    notice: display.notice,
-    order_meta: hasOrderMeta,
-    breakdown: showAdjustmentDetails,
-    highlights: display.highlights.length,
-    trust_badges: display.trust_badges.length,
-    faq: display.faq.length,
-  };
-  const summaryBlocks = order ? display.summary_blocks.filter((block) => visibleSummary[block]) : [];
-  const hasSummaryBody = hasRefundAlert || summaryBlocks.length > 0;
+  const {
+    payable, cents, formattedAmount, showHeroAmount, amountIntegerDigits, amountLabel,
+    adjustmentCents, formattedAdjustment, showAdjustmentDetails,
+  } = checkoutAmount(order, canPay, display.show_amount_adjustment, messages.amountLabels);
+  const {
+    hasOrderProduct, hasOrderNumber, shortOrderNo, hasOrderMeta, hasRefundAlert, summaryBlocks, hasSummaryBody,
+  } = checkoutSummary(order, display, showAdjustmentDetails);
 
   const assetUrl = (kind: "logo" | "banner" | "background" | "support_qr") => {
     if (isPreview) return initial.previewAssetUrls?.[kind] ?? null;
@@ -471,50 +419,10 @@ export function CheckoutApp({
     },
   );
 
-  const layout = display.desktop_layout;
-  const twoColumns = hasSummaryBody &&
-    layout !== "compact" && layout !== "receipt" && layout !== "cashier";
-  const splitActive = layout === "split" && twoColumns;
-  const showcaseActive = layout === "showcase" && twoColumns;
-  const fullBleedSplit = splitActive || showcaseActive;
-  const showBanner = Boolean(order && (layout === "banner" || (bannerUrl && layout !== "showcase")));
-  const cardBanner = showBanner && !splitActive;
-  const hasChrome = Boolean(order && layout === "terminal");
-  const embedsBrandInCard = Boolean(
-    order && (
-      layout === "banner" ||
-      layout === "terminal" ||
-      layout === "cashier" ||
-      layout === "receipt" ||
-      (layout === "showcase" && hasSummaryBody)
-    ),
-  );
-  const showTopbarBrand = showBrand && !embedsBrandInCard;
-
-  function statusSlot() {
-    if (!order) return state.visual === "RATE_LIMITED" ? "rate_limited" : "topbar";
-    if (awaitingStartup || state.suspended) return "pay_header";
-    if (!canPay || !showCountdown) return null;
-    if (layout === "terminal" || (layout === "cashier" && showBrand)) return layout;
-    return "pay_header";
-  }
-
-  const statusLocation = statusSlot();
-  const hasHeader =
-    showTopbarBrand || statusLocation === "topbar" || showLocaleToggle || showThemeToggle;
-  const actionsInline = display.payment_blocks[display.payment_blocks.length - 1] !== "actions";
-
-  function desktopWidth() {
-    if (fullBleedSplit) return "md:max-w-none md:px-0 md:py-0";
-    if (!order) return;
-    if (layout === "cashier") return "md:max-w-[40rem]";
-    if (layout === "receipt") return "md:max-w-[28.5rem]";
-    if (!twoColumns) return;
-    return showProductName
-      ? "md:max-w-[49rem] lg:max-w-[54rem] xl:max-w-[56rem] md:px-6"
-      : "md:max-w-3xl lg:max-w-3xl md:px-6";
-  }
-
+  const {
+    layout, twoColumns, splitActive, showcaseActive, fullBleedSplit, showBanner, cardBanner, hasChrome,
+    showTopbarBrand, statusLocation, hasHeader, actionsInline, desktopWidth,
+  } = checkoutLayout(state, display, phase, hasSummaryBody, bannerUrl);
   const showMobileSave = canSaveQr && (!canLaunchAlipay || launch !== "idle");
   const countdown = preview
     ? countdownText(checkoutCountdown(preview).seconds)
@@ -530,11 +438,6 @@ export function CheckoutApp({
   const terminalNoteText = isTerminalOrder ? status.detail : "";
   const sideBySideTerminalActions = Boolean(!canPay && returnUrl && retryAllowed);
   const hasFooterRow = Boolean(helpUrl || supportQrUrl || display.footer_text);
-
-  const autoReturnSeconds = state.visual === "CONFIRMED" && returnUrl &&
-    state.initialized && !state.revalidatingAfterRestore && !state.message && !autoReturnCancelled
-    ? display.auto_return_seconds
-    : null;
 
   const copyValue = copyResult?.field === "orderNo"
     ? order?.merchant_order_no
@@ -563,17 +466,6 @@ export function CheckoutApp({
     if (isPreview && previewInteractive) return;
     lastZoomTrigger.current = trigger;
     setExpanded(true);
-  }
-
-  function handleLocaleChange(next: ResolvedCheckoutLocale) {
-    setManualLocale(next);
-    if (!isPreview) {
-      try {
-        window.sessionStorage.setItem(CHECKOUT_LOCALE_STORAGE_KEY, next);
-      } catch {
-        // Session persistence is optional.
-      }
-    }
   }
 
   const interactive = isPreview && previewInteractive;
@@ -683,25 +575,6 @@ export function CheckoutApp({
   }
 
   useEffect(() => {
-    if (isPreview) return;
-    return controller.start(() => {
-      copyToken.current++;
-      launchToken.current++;
-    });
-  }, [controller, isPreview]);
-  useEffect(() => {
-    if (isPreview) return;
-    try {
-      const saved = window.sessionStorage.getItem(CHECKOUT_LOCALE_STORAGE_KEY);
-      if (isResolvedCheckoutLocale(saved)) setManualLocale(saved);
-    } catch {
-      // Session storage may be unavailable in restricted contexts.
-    }
-  }, [isPreview]);
-  useEffect(() => {
-    if (showLocaleToggle) setLocaleToggleSeen(true);
-  }, [showLocaleToggle]);
-  useEffect(() => {
     if (!canPay) {
       launchToken.current += 1;
       if (!paymentPaused) setExpanded(false);
@@ -747,33 +620,6 @@ export function CheckoutApp({
       setCopyResult(null);
     }
   }, [download.message]);
-  useEffect(() => {
-    document.documentElement.lang = locale;
-  }, [locale]);
-  useEffect(() => {
-    if (isPreview) return;
-    if (state.visual === "CONFIRMED") {
-      document.title = messages.confirmedTabTitle(systemName);
-      return;
-    }
-    const subject =
-      state.visual !== "UNAVAILABLE" && order && showMerchantOrderNo && order.merchant_order_no
-        ? order.merchant_order_no
-        : copy.heading;
-    document.title = messages.pageTitle(subject, systemName);
-  }, [isPreview, state.visual, order, showMerchantOrderNo, copy.heading, systemName, messages]);
-  useEffect(() => {
-    if (!["CONFIRMED", "UNAVAILABLE", "RATE_LIMITED"].includes(state.visual)) {
-      setAutoReturnCancelled(false);
-    }
-  }, [state.visual]);
-  useEffect(() => {
-    if (isPreview || !returnUrl || autoReturnSeconds === null) return;
-    return controller.startAutoReturn(autoReturnSeconds, () => {
-      setAutoReturnCancelled(true);
-      navigateToReturnUrl(returnUrl);
-    });
-  }, [controller, isPreview, returnUrl, autoReturnSeconds]);
   useEffect(() => {
     if (!copyResult) return;
     if (!displayedCopy) {
@@ -1294,7 +1140,7 @@ export function CheckoutApp({
                     event.preventDefault();
                     return;
                   }
-                  setAutoReturnCancelled(true);
+                  cancelAutoReturn();
                 }}
               >
                 {actionIcon(ArrowLeft)}
@@ -1313,11 +1159,7 @@ export function CheckoutApp({
                   size="xs"
                   className="checkout-copy-trigger h-auto min-h-0 px-1 py-0 text-xs font-normal text-muted-foreground hover:bg-transparent! hover:text-foreground"
                   data-checkout-cancel-auto-return
-                  onClick={() => {
-                    if (isPreview) return;
-                    setAutoReturnCancelled(true);
-                    returnLink.current?.focus();
-                  }}
+                  onClick={stayOnPage}
                 >
                   {messages.actions.stayOnPage}
                 </Button>
@@ -1767,7 +1609,7 @@ export function CheckoutApp({
       <main
         className={cn(
           "mx-auto flex min-w-0 w-full flex-col gap-3 px-5 py-6 md:px-4 md:py-5 max-w-[27.5rem]",
-          desktopWidth(),
+          desktopWidth,
         )}
         id="checkout-main"
         data-checkout-root
