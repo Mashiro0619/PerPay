@@ -828,6 +828,25 @@ describe("checkout controller", () => {
     await vi.advanceTimersByTimeAsync(2500);
     expect(fetch).toHaveBeenCalledTimes(4);
   });
+  it("publishes the retry boundary without invalidating the page on every clock tick", async () => {
+    const pending = Promise.withResolvers<Response>();
+    const fetch = stubFetchSequence([statusResponse(429, "10"), pending.promise]);
+    const view = controller(initialWithExpiry(90_000));
+    await view.refresh();
+    const waiting = view.getViewSnapshot();
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(view.getSnapshot().now).toBeGreaterThan(waiting.now);
+    expect(view.getViewSnapshot()).toBe(waiting);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(waiting.retryPending).toBe(true);
+    expect(view.getViewSnapshot().retryPending).toBe(false);
+    pending.resolve(response());
+    await view.ensureLatest();
+    expect(view.getViewSnapshot().qrAvailable).toBe(true);
+  });
+
   it("retains a retry-after deadline across offline/online transitions", async () => {
     const fetch = stubFetch(() => statusResponse(429, "10"));
     const view = controller();

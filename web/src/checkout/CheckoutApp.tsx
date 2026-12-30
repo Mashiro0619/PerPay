@@ -521,7 +521,7 @@ export function CheckoutApp({
     : <PaymentCountdown controller={controller} />;
   const countdownUrgent = canPay && showCountdown && checkoutCountdown(state).urgent;
   const retryAllowed = status.query !== null;
-  const blocked = !isPreview && (state.busy || state.unavailable || state.retryAt > Date.now());
+  const blocked = !isPreview && (state.busy || state.unavailable || state.retryPending);
   const reloadPath = initial.apiUrl.startsWith("/api/public/v1/checkouts/")
     ? "/checkout/" + initial.apiUrl.slice("/api/public/v1/checkouts/".length)
     : "";

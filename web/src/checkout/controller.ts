@@ -25,6 +25,7 @@ export interface CheckoutSnapshot {
   message: Notice | "";
   feedback: Feedback | "";
   retryAt: number;
+  retryPending: boolean;
   qrAvailable: boolean;
 }
 
@@ -63,6 +64,7 @@ export function initialSnapshot(initial: CheckoutInitial, initialized: boolean):
     message: "",
     feedback: "",
     retryAt: 0,
+    retryPending: false,
     qrAvailable: initial.qrAvailable,
   };
 }
@@ -105,11 +107,12 @@ export function createCheckoutController(initial: CheckoutInitial) {
   // Publish time, availability and expiry together with the order they describe.
   function emit(patch?: Partial<CheckoutSnapshot>) {
     state = { ...state, ...patch, now: serverNow(), unavailable: unavailable() };
+    state.retryPending = state.retryAt > Date.now();
     state.suspended = state.visual === "UNPAID" &&
       (!state.order || Date.parse(state.order.checkout.expires_at) <= state.now);
     // Publish every read to payment checks. The page only needs content changes
     // and clock boundaries, even if a poll returned a fresh copy of the same order.
-    if ((patch && changed(patch)) || state.retryAt || state.suspended !== view.suspended ||
+    if ((patch && changed(patch)) || state.retryPending !== view.retryPending || state.suspended !== view.suspended ||
         state.unavailable !== view.unavailable || checkoutCountdown(state).urgent !== checkoutCountdown(view).urgent) {
       view = state;
     }
@@ -303,6 +306,9 @@ export function createCheckoutController(initial: CheckoutInitial) {
       schedule(state.retryAt - Date.now());
       return;
     }
+    // The retry timer can expire between two clock ticks. Publish the
+    // boundary even if the request now starting will take several seconds.
+    if (state.retryPending) emit();
     const reviewing = manual && canCheckNow();
     const checking = reviewing && !initial.demoMode;
     const target = new URL(initial.apiUrl + (checking ? "/check" : ""), location.origin);
@@ -464,7 +470,9 @@ export function createCheckoutController(initial: CheckoutInitial) {
         visibility();
       }, options);
       window.addEventListener("offline", () => {
-        if (state.initialized) pause("offline");
+        if (!state.initialized) return;
+        onLeave();
+        pause("offline");
       }, options);
       window.addEventListener("online", online, options);
       window.addEventListener("pagehide", hide, options);
