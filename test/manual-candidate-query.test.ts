@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { describe, it } from "node:test";
 import { readManualCandidates, type ManualCandidateKind, type ManualCandidateQuery } from "../src/reconciliation/manual-candidates.ts";
+import { ReconciliationStore } from "../src/reconciliation/store.ts";
 
 const id = (value: number) => `00000000-0000-4000-8000-${value.toString(16).padStart(12, "0")}`;
 
@@ -45,6 +46,26 @@ describe("manual candidate window query", () => {
       });
     });
   }
+
+  it("reads manual orders from an order projection without events, sites or accounts", () => {
+    withProjection((db) => {
+      order(db, 1);
+      db.exec(`
+        ALTER TABLE payment_orders ADD COLUMN note TEXT;
+        ALTER TABLE payment_orders ADD COLUMN requested_amount_cents INTEGER DEFAULT 10001;
+        ALTER TABLE payment_orders ADD COLUMN received_amount_cents INTEGER;
+        ALTER TABLE payment_orders ADD COLUMN checkout_status TEXT DEFAULT 'OPEN';
+        ALTER TABLE payment_orders ADD COLUMN closed_at INTEGER;
+        ALTER TABLE payment_orders ADD COLUMN updated_at INTEGER DEFAULT 900;
+      `);
+      const store = new ReconciliationStore({ read: run => run(db), write: () => assert.fail("unexpected write") });
+      const query = { contextId: null, q: "", view: "all", limit: 10, position: null } as const;
+      const page = store.manualOrderPage(query, 1500);
+      assert.deepEqual(page?.items.map(({ record }) => [record.order_id, record.api_client_id, record.site_name]), [
+        [id(1), "site_a", null],
+      ]);
+    });
+  });
 
   it("keeps equal sort values stable across both views and directions", () => {
     withProjection((db) => {

@@ -46,7 +46,7 @@ export function orderSelection(
 }
 
 const reportTables = statementFor(
-  "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('sites', 'alipay_accounts') LIMIT 2",
+  "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('sites', ?) LIMIT 2",
 );
 
 // Scope the page first. A site configuration can contain a large embedded logo,
@@ -56,11 +56,16 @@ export function orderReport(
   where: string,
   detail?: { columns: string; orderBy?: string },
 ) {
-  // Some read-only projections have only the orders and events tables.
-  const tables = reportTables(db).all().map(row => row.name);
+  // A review can run on the order projection alone. Summaries and exports
+  // require event history and can additionally include the account.
+  const review = detail !== undefined && detail.orderBy === undefined;
+  const tables = reportTables(db).all(review ? "order_events" : "alipay_accounts").map(row => row.name);
   const includeWebsite = tables.includes("sites");
-  // Review pages need the website, while summaries and exports also show the account.
-  const includeAccount = (!detail || detail.orderBy !== undefined) && tables.includes("alipay_accounts");
+  const includeAccount = tables.includes("alipay_accounts");
+  const confirmedAt = review && !tables.includes("order_events") ? "NULL" : `(
+    SELECT MAX(e.occurred_at) FROM order_events e
+     WHERE e.order_id = orders.order_id AND e.event_type = 'PAYMENT_CONFIRMED'
+  )`;
   const siteNames = includeWebsite ? `,
     names AS MATERIALIZED (
       SELECT client_id, json_extract(configuration, '$.name') AS name
@@ -83,8 +88,7 @@ export function orderReport(
   SELECT orders.*, ${csvOrder ? "page.total AS export_count," : ""}
          ${includeWebsite ? "s.name" : "NULL"} AS site_name,
          ${includeAccount ? "a.name" : "NULL"} AS alipay_account_name,
-         (SELECT MAX(e.occurred_at) FROM order_events e
-           WHERE e.order_id = orders.order_id AND e.event_type = 'PAYMENT_CONFIRMED') AS confirmed_at
+         ${confirmedAt} AS confirmed_at
     FROM ${source}
     ${includeWebsite ? "LEFT JOIN names s ON s.client_id = orders.api_client_id" : ""}
     ${includeAccount ? "LEFT JOIN alipay_accounts a ON a.account_id = orders.alipay_account_id" : ""}
