@@ -85,6 +85,36 @@ describe("checkout verification progress", () => {
       await setImmediate();
       assert.equal(verifier.get("a")?.state, "FAILED");
     });
+  it("uses click time for coverage and cooldown, but completion time for expiry", async () => {
+    let now = 1_000;
+    const next = deferred<LedgerScanResult>();
+    const scheduler = {
+      trigger: async () => ({ ...result(), normalWindowEnd: now === 1_000 ? 999 : now }),
+      waitForNextScan: () => next.promise,
+      health: () => ({ inFlight: false }),
+      nextRunAt: () => null,
+    } as unknown as LedgerIngestScheduler;
+    const verifier = new CheckoutVerifier(() => now);
+    const request = () => verifier.request("order", scheduler, async () => {}, () => true);
+    const first = request();
+    await setImmediate();
+    assert.equal(verifier.get("order")?.state, "WAITING");
+    now = 5_999;
+    next.resolve({ ...result(), normalWindowEnd: 1_000 });
+    await setImmediate();
+    assert.equal(request().id, first.id);
+    assert.equal(verifier.get("order")?.state, "COMPLETED");
+    now = 6_000;
+    const second = request();
+    assert.notEqual(second.id, first.id);
+    now = 7_000;
+    await setImmediate();
+    now += 300_000;
+    assert.equal(verifier.get("order")?.id, second.id);
+    now++;
+    assert.equal(verifier.get("order"), undefined);
+  });
+
   it("keeps progress ephemeral across coordinator replacement", () => {
     const verifier = new CheckoutVerifier();
     assert.equal(verifier.get("unknown"), undefined);

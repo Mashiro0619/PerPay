@@ -1,111 +1,120 @@
 import { randomUUID } from "node:crypto";
 import type { LedgerIngestScheduler } from "../ledger/scheduler.ts";
 import type { CheckoutVerification } from "../shared/checkout-verification.ts";
-interface Entry {
-  value: CheckoutVerification;
-  scheduler: Pick<LedgerIngestScheduler, "trigger" | "health" | "nextRunAt" | "waitForNextScan">;
-  finishedAt: number | null;
+
+const RETENTION_MS = 300_000;
+const COOLDOWN_MS = 5_000;
+const MAX_ENTRIES = 256;
+
+interface Progress {
+  readonly requestedAt: number;
+  readonly value: CheckoutVerification;
 }
+
+interface Active extends Progress {
+  readonly scheduler: Pick<LedgerIngestScheduler, "trigger" | "health" | "nextRunAt" | "waitForNextScan">;
+}
+
 /** Bounded, ephemeral, order-scoped progress. Never used as payment evidence. */
 export class CheckoutVerifier {
-  readonly #entries = new Map<string, Entry>();
-  private readonly clock: () => number;
+  readonly #entries = new Map<string, Active | (Progress & { finishedAt: number })>();
+  readonly #clock: () => number;
+
   constructor(clock: () => number = Date.now) {
-    this.clock = clock;
+    this.#clock = clock;
   }
+
   get(orderId: string): CheckoutVerification | undefined {
     const entry = this.#entries.get(orderId);
     if (!entry) return undefined;
-    if (entry.finishedAt !== null && this.clock() - entry.finishedAt > 300000) {
+    if ("finishedAt" in entry && this.#clock() - entry.finishedAt > RETENTION_MS) {
       this.#entries.delete(orderId);
       return undefined;
     }
     const value = { ...entry.value };
-    if (value.state === "WAITING") {
+    if ("scheduler" in entry && value.state === "WAITING") {
       if (entry.scheduler.health().inFlight) value.state = "SCANNING";
-      value.retry_after_seconds = Math.max(
-        1,
-        Math.ceil(
-          ((entry.scheduler.nextRunAt() ?? this.clock()) - this.clock()) / 1000,
-        ),
-      );
+      const next = entry.scheduler.nextRunAt();
+      if (next != null) value.retry_after_seconds = Math.max(1, Math.ceil((next - this.#clock()) / 1000));
     }
     return value;
   }
+
   request(
     orderId: string,
-    scheduler: Entry["scheduler"],
+    scheduler: Active["scheduler"],
     reconcile: () => Promise<void>,
     stillCurrent: () => boolean,
   ): CheckoutVerification {
     const existing = this.#entries.get(orderId);
-    if (
-      existing &&
-      (existing.finishedAt === null ||
-        this.clock() - Date.parse(existing.value.requested_at) < 5000)
-    )
+    if (existing && ("scheduler" in existing || this.#clock() - existing.requestedAt < COOLDOWN_MS)) {
       return this.get(orderId)!;
-    for (const [id, entry] of this.#entries)
-      if (entry.finishedAt !== null && this.clock() - entry.finishedAt > 300000)
-        this.#entries.delete(id);
-    if (!existing && this.#entries.size >= 256) {
-      // The cache limit must not reject new work while it only retains old results.
-      // Never evict an unfinished scan/reconciliation: its per-order coalescing matters.
-      let oldestOrderId: string | undefined;
-      let oldestFinishedAt = Number.POSITIVE_INFINITY;
-      for (const [id, entry] of this.#entries) {
-        if (entry.finishedAt !== null && entry.finishedAt < oldestFinishedAt) {
-          oldestOrderId = id;
-          oldestFinishedAt = entry.finishedAt;
-        }
-      }
-      if (oldestOrderId === undefined)
-        throw new Error("checkout verification capacity exceeded");
-      this.#entries.delete(oldestOrderId);
     }
-    const entry: Entry = {
+
+    // Only finished results can expire or make room for a new order.
+    const now = this.#clock();
+    let oldest: string | undefined;
+    let earliest = Infinity;
+    for (const [id, entry] of this.#entries) {
+      if (!("finishedAt" in entry)) continue;
+      if (now - entry.finishedAt > RETENTION_MS) {
+        this.#entries.delete(id);
+      } else if (entry.finishedAt < earliest) {
+        oldest = id;
+        earliest = entry.finishedAt;
+      }
+    }
+    if (!existing && this.#entries.size >= MAX_ENTRIES) {
+      if (oldest === undefined) throw new Error("checkout verification capacity exceeded");
+      this.#entries.delete(oldest);
+    }
+
+    // The scan must cover admission, even if the clock advanced while making room.
+    const requested = new Date(this.#clock());
+    const entry: Active = {
+      scheduler,
+      requestedAt: requested.getTime(),
       value: {
         id: randomUUID(),
         state: "WAITING",
-        requested_at: new Date(this.clock()).toISOString(),
+        requested_at: requested.toISOString(),
         retry_after_seconds: 1,
       },
-      scheduler,
-      finishedAt: null,
     };
     this.#entries.set(orderId, entry);
-    void this.#run(entry, reconcile, stillCurrent);
+    void this.#run(orderId, entry, reconcile, stillCurrent);
     return this.get(orderId)!;
   }
+
   async #run(
-    entry: Entry,
+    orderId: string,
+    { value, scheduler, requestedAt }: Active,
     reconcile: () => Promise<void>,
     stillCurrent: () => boolean,
   ): Promise<void> {
     try {
       if (!stillCurrent()) throw new Error("runtime changed");
-      const requestedAt = Date.parse(entry.value.requested_at);
-      let result = await entry.scheduler.trigger("checkout_check");
+      let result = await scheduler.trigger("checkout_check");
       for (;;) {
         if (!stillCurrent()) throw new Error("runtime changed");
         if (result.status === "FAILED") throw new Error("scan failed");
         if (result.normalWindowEnd !== undefined) {
-          entry.value.covered_until = new Date(result.normalWindowEnd).toISOString();
+          value.covered_until = new Date(result.normalWindowEnd).toISOString();
           if (result.normalWindowEnd >= requestedAt) break;
         }
         // A scan can succeed before the safety lag reaches the buyer's click.
         // Join the account's pending scan instead of creating a timer per order.
-        result = await entry.scheduler.waitForNextScan();
+        result = await scheduler.waitForNextScan();
       }
-      entry.value.state = "RECONCILING";
+      value.state = "RECONCILING";
       await reconcile();
       if (!stillCurrent()) throw new Error("runtime changed");
-      entry.value.state = "COMPLETED";
+      value.state = "COMPLETED";
     } catch {
-      entry.value.state = "FAILED";
+      value.state = "FAILED";
     } finally {
-      entry.finishedAt = this.clock();
-      entry.value.retry_after_seconds = 0;
+      value.retry_after_seconds = 0;
+      this.#entries.set(orderId, { value, requestedAt, finishedAt: this.#clock() });
     }
   }
 }
