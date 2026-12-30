@@ -293,6 +293,16 @@ describe("admin auth & first-run setup flows", () => {
       expect(window.location.pathname + window.location.search).toBe(target);
     });
     expect(queryClient.getQueryData(["stale-probe"])).toBeUndefined();
+
+    // The shell can navigate before the lazy page and its queries reach React.
+    await act(() => vi.dynamicImportSettled());
+    if (target === "/admin") {
+      expect(api.getAdministratorSystemAnalytics).toHaveBeenCalled();
+    } else {
+      expect(api.listAdministratorOrders).toHaveBeenCalledWith(
+        expect.objectContaining({ query: expect.objectContaining({ q: "local" }) }),
+      );
+    }
   });
 
   it("shows read-only demo alert on login screen when demo marker is set", async () => {
