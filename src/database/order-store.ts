@@ -7,7 +7,7 @@ import { insertEpayOrder, readEpayOrder } from "../epay/store.ts";
 import type { EpayOrderCreation } from "../epay/order.ts";
 import { assertSiteCanCreate, SiteError } from "../sites/store.ts";
 import { normalizeListQuery, ORDER_SORT_FIELDS, type ListQuery, type OrderSort } from "../shared/list-query.ts";
-import { assertChangedOnce, readByKey, statementFor } from "./statement.ts";
+import { assertChangedOnce, readByKey, statementFor, type StoredColumns } from "./statement.ts";
 import { orderSelection } from "./order-selection.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
@@ -39,10 +39,7 @@ import {
   type CheckoutSession,
   type CheckoutStatus,
   type CreateOrderRequest,
-  type PaymentBasis,
   type PaymentOrder,
-  type PaymentStatus,
-  type RefundStatus,
 } from "../orders/model.ts";
 import { deriveCheckoutToken, digestCheckoutToken } from "../orders/checkout-token.ts";
 import { fingerprintCollectionCodeProfile } from "../orders/collection-profile.ts";
@@ -1197,63 +1194,36 @@ function insertOrderEvent(
   });
 }
 
-type AdminOrderRow = {
-  order_id: string;
-  api_client_id: string;
-  alipay_account_id: string;
-  merchant_order_no: string;
-  idempotency_key_digest: string;
-  idempotency_key_digest_version: bigint | number;
-  request_fingerprint: string;
-  request_fingerprint_version: bigint | number;
-  requested_amount_cents: bigint | number;
-  payable_amount_cents: bigint | number;
-  allocation_offset_max_cents: bigint | number;
-  order_origin: PaymentOrder["origin"];
-  amount_reuse_cooldown_seconds: bigint | number;
-  received_amount_cents: bigint | number | null;
-  currency: "CNY";
-  product_name: string;
-  note: string | null;
-  note_fingerprint: string;
-  note_fingerprint_version: bigint | number;
-  return_url: string | null;
-  return_url_fingerprint: string;
-  return_url_fingerprint_version: bigint | number;
-  collection_profile_id: string;
-  checkout_status: CheckoutStatus;
-  payment_status: PaymentStatus;
-  refund_status: RefundStatus;
-  payment_basis: PaymentBasis;
-  eligible_from: bigint | number;
-  created_at: bigint | number;
-  expires_at: bigint | number;
-  closed_at: bigint | number | null;
-  updated_at: bigint | number;
-  order_version: bigint | number;
-  token_key_version: bigint | number;
-  terminal_observation_milliseconds: bigint | number;
-  profile_version: bigint | number;
-  provider_account_key: string;
-  profile_created_at: bigint | number;
-  webhook_target_request_fingerprint: string | null;
-  target_id: string | null;
-  target_format: WebhookTargetFormat | null;
-  target_url: string | null;
-  target_allowed_origin: string | null;
-  target_url_fingerprint: string | null;
-  target_request_fingerprint: string | null;
-  target_request_fingerprint_version: bigint | number | null;
-  target_created_at: bigint | number | null;
+// The order's own columns follow PaymentOrder. Keep the SQL aliases, version
+// checks and joined data explicit, including the optional notification target.
+type AdminOrderRow = StoredColumns<Omit<PaymentOrder, "origin" | "allocationOffsetMaximumCents" | "version">> & {
+  readonly order_origin: PaymentOrder["origin"];
+  readonly allocation_offset_max_cents: bigint | number;
+  readonly note_fingerprint_version: bigint | number;
+  readonly return_url_fingerprint_version: bigint | number;
+  readonly order_version: bigint | number;
+  readonly token_key_version: bigint | number;
+  readonly terminal_observation_milliseconds: bigint | number;
+  readonly profile_version: bigint | number;
+  readonly profile_created_at: bigint | number;
+  readonly webhook_target_request_fingerprint: string | null;
+  readonly target_id: string | null;
+  readonly target_format: WebhookTargetFormat | null;
+  readonly target_url: string | null;
+  readonly target_allowed_origin: string | null;
+  readonly target_url_fingerprint: string | null;
+  readonly target_request_fingerprint: string | null;
+  readonly target_request_fingerprint_version: bigint | number | null;
+  readonly target_created_at: bigint | number | null;
 };
 
 type AggregateRow = AdminOrderRow & {
-  checkout_id: string;
-  token_digest: string;
-  code_payload: string;
-  payload_fingerprint: string;
-  profile_fingerprint: string;
-  evidence_policy: "UNIQUE_AMOUNT_AUTO";
+  readonly checkout_id: string;
+  readonly token_digest: string;
+  readonly code_payload: string;
+  readonly payload_fingerprint: string;
+  readonly profile_fingerprint: string;
+  readonly evidence_policy: "UNIQUE_AMOUNT_AUTO";
 };
 
 // Keep the joins and integrity checks on every path. Only a full order needs
@@ -1484,13 +1454,7 @@ function mapStoredAdminOrderDetail(
   };
 }
 
-type AdminOrderEventRow = {
-  readonly event_id: string;
-  readonly sequence: bigint | number;
-  readonly event_type: AdminOrderEventProjection["eventType"];
-  readonly occurred_at: bigint | number;
-  readonly details_json: string;
-};
+type AdminOrderEventRow = StoredColumns<AdminOrderEventProjection>;
 
 function readAdminOrderEvents(
   connection: DatabaseSync,
@@ -1846,17 +1810,7 @@ function readActiveProfile(connection: DatabaseSync) {
   return row ? mapCollectionProfile(row as unknown as CollectionProfileRow) : null;
 }
 
-interface CollectionProfileRow {
-  readonly profile_id: string;
-  readonly alipay_account_id: string;
-  readonly version: bigint | number;
-  readonly provider_account_key: string;
-  readonly code_payload: string;
-  readonly payload_fingerprint: string;
-  readonly profile_fingerprint: string;
-  readonly evidence_policy: "UNIQUE_AMOUNT_AUTO";
-  readonly created_at: bigint | number;
-}
+type CollectionProfileRow = StoredColumns<CollectionProfile>;
 
 function mapCollectionProfile(row: CollectionProfileRow): CollectionProfile {
   const expected = fingerprintCollectionCodeProfile(row.code_payload, row.provider_account_key);
