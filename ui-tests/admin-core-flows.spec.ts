@@ -556,6 +556,37 @@ test.describe("admin core flows & visual verification", () => {
   });
 });
 
+test("the Client ID draft stays visible until the dialog closes and resets on reopen", async ({ page, manifest }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await login(page, manifest);
+  const path = manifest.extendedRoutes.find(path => path.endsWith("/settings/integration"))!;
+  const url = manifest.origin + "/admin" + path;
+  await showEditableControls(page, url);
+  await page.goto(url);
+  const edit = page.getByRole("button", { name: "修改 Client ID", exact: true });
+  await edit.click();
+  const field = page.getByLabel("新的公开 Client ID");
+  const initial = await field.inputValue();
+  await field.fill("different-client-id");
+  const duringExit = await page.getByRole("dialog").getByRole("button", { name: "取消" }).evaluate(async cancel => {
+    if (!(cancel instanceof HTMLButtonElement)) throw new Error("missing cancel button");
+    const dialog = cancel.closest('[role="dialog"]')!;
+    const exit = new Promise<string | undefined>(resolve => {
+      const observer = new MutationObserver(() => {
+        observer.disconnect();
+        resolve(dialog.querySelector<HTMLTextAreaElement>("#rename-cid")?.value);
+      });
+      observer.observe(dialog, { attributeFilter: ["data-ending-style"] });
+    });
+    cancel.click();
+    return exit;
+  });
+  expect(duringExit).toBe("different-client-id");
+  await expect(field).toHaveCount(0);
+  await edit.click();
+  await expect(field).toHaveValue(initial);
+});
+
 test("a new site keeps edits made only to its order policy until they are reverted", async ({ page, manifest }) => {
   await login(page, manifest);
   const url = manifest.origin + "/admin/sites/new";

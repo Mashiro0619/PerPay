@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
@@ -458,6 +458,11 @@ export function SiteIntegrationPanel({
     pending: boolean;
     error: string | null;
   } | null>(null);
+  // Initialize on entry, including a reopen during the exit animation.
+  const initialClientId = rename?.initial;
+  const initRename = useCallback((field: HTMLTextAreaElement | null) => {
+    if (field && initialClientId !== undefined) field.value = initialClientId;
+  }, [initialClientId]);
   const renaming = rename?.pending ?? false;
   const renameError = rename?.error;
 
@@ -936,9 +941,8 @@ export function SiteIntegrationPanel({
               <FieldLabel htmlFor="rename-cid">新的公开 Client ID</FieldLabel>
               <Textarea
                 id="rename-cid"
-                key={rename?.revision}
+                ref={initRename}
                 name="clientId"
-                defaultValue={rename?.initial}
                 rows={2}
                 spellCheck={false}
                 autoCapitalize="none"
