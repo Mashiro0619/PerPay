@@ -261,6 +261,30 @@ describe("ReconciliationScheduler", () => {
     } finally { await scheduler.stop(); }
   });
 
+  it("does not announce a continuation for a stopped sweep with a saved page cursor", async () => {
+    const ids = [randomUUID(), randomUUID(), randomUUID()];
+    const seen: string[] = [];
+    const store = createFakeStore(ids, seen);
+    const reported: boolean[] = [];
+    const scheduler = new ReconciliationScheduler({
+      batchSize: 1,
+      store: {
+        ...store,
+        reconcileEntry(id: string) {
+          if (id === ids[1]) void scheduler.stop();
+          return store.reconcileEntry(id);
+        },
+      } as ReconciliationStore,
+      onResult: (_, health) => reported.push(health.continuationPending),
+    });
+    try {
+      const result = await scheduler.triggerSweep();
+      assert.deepEqual(seen, ids.slice(0, 2));
+      assert.equal(result.continuationPending, false);
+      assert.deepEqual(reported, [false]);
+    } finally { await scheduler.stop(); }
+  });
+
   it("serves an order queued between sweep pages before reading the next page", async t => {
     t.mock.method(performance, "now", () => 0);
     const ids = [randomUUID(), randomUUID()];

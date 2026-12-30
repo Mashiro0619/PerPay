@@ -152,6 +152,7 @@ export class ReconciliationScheduler {
   }
 
   #hasContinuation(): boolean {
+    if (this.#runs.stopped) return false;
     return this.#sweepRequested || this.#cursor !== null ||
       this.#pendingOrders.size > 0 || this.#scheduledOrderRetries.size > 0;
   }
@@ -236,7 +237,7 @@ export class ReconciliationScheduler {
         );
         remaining -= Math.max(1, result.processed);
         settled(result.results.filter((item) => item.kind === "auto_settled").length);
-        if (result.hasMore) {
+        if (result.hasMore && !this.#runs.stopped) {
           work.cursor = result.nextCursor;
           this.#pendingOrders.set(orderId, work);
         }
