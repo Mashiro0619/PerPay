@@ -7,6 +7,7 @@ import {
   CHECKOUT_QR_FRAME_STYLE_LABELS,
   CHECKOUT_QR_SIZE_LABELS,
   type CheckoutButtonStyle,
+  type CheckoutConfirmedGuide,
   type SiteCheckoutDisplay,
 } from "../../../../src/shared/checkout-display";
 import type { CheckoutStudioTarget } from "../../checkout/studio-preview-protocol";
@@ -27,7 +28,7 @@ type FieldsOfKind<Kind> = keyof {
 export type StudioDraftField = FieldsOfKind<"color" | "css">;
 export type StudioTextField = FieldsOfKind<"text"> | "checkout_name" | "checkout_help_url";
 type ChoiceField = FieldsOfKind<"choice">;
-type FlagField = FieldsOfKind<"flag"> | "checkout_show_product_name";
+export type FlagField = FieldsOfKind<"flag"> | "checkout_show_product_name";
 
 export function studioControls(
   display: SiteCheckoutDisplay,
@@ -45,6 +46,19 @@ export function studioControls(
         onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
           const text = event.target.value;
           patch({ [field]: field === "checkout_name" ? text : text || null });
+        },
+      };
+    },
+    guide(key: keyof CheckoutConfirmedGuide, maxLength?: number) {
+      const guide = display.checkout_confirmed_guide;
+      return {
+        value: guide?.[key] ?? "",
+        disabled,
+        maxLength,
+        onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+          if (!guide) return;
+          const text = event.target.value;
+          patch({ checkout_confirmed_guide: { ...guide, [key]: key === "title" ? text : text || null } });
         },
       };
     },

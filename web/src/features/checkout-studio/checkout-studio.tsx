@@ -86,7 +86,6 @@ import {
   DEFAULT_CHECKOUT_SUMMARY_BLOCKS,
   DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS,
   normalizeCheckoutHexColor,
-  type CheckoutConfirmedGuide,
   type CheckoutCornerStyle,
   type CheckoutFaqItem,
   type CheckoutFontStyle,
@@ -121,12 +120,14 @@ import {
   qrChoices,
   studioControls,
   studioTargets,
+  type FlagField,
   type StudioRailTab,
   type StudioTextField,
 } from "./studio-targets";
 import { LayoutWireframe, PresetThumbnail } from "./studio-templates";
 
 const LOCALE_ITEMS = CHECKOUT_LOCALES.map((value) => ({ value, label: CHECKOUT_LOCALE_LABELS[value] }));
+const FOUR_COLUMNS = "grid grid-cols-2 @min-[16rem]/inspector:grid-cols-4 gap-1";
 
 const RAIL_TABS: ReadonlyArray<{
   readonly id: StudioRailTab;
@@ -306,7 +307,7 @@ function HexColorField(props: {
 
 type ChoiceLayout =
   | { inline: true; label: string; className?: string }
-  | { inline?: false; label?: string; gridClassName: string; buttonClassName?: string; highlightOnHover?: boolean };
+  | { inline?: false; label?: string; gridClassName?: string; buttonClassName?: string; highlightOnHover?: boolean };
 
 function ChoiceButtons(props: ChoiceLayout & {
   options: readonly string[];
@@ -352,107 +353,13 @@ function ChoiceButtons(props: ChoiceLayout & {
       </div>
     );
   }
-  const grid = <div className={props.gridClassName}>{buttons}</div>;
+  const grid = <div className={props.gridClassName ?? "grid grid-cols-3 gap-1"}>{buttons}</div>;
   if (!props.label) return grid;
   return (
     <div className="flex flex-col gap-1">
       <span className="text-[11px] text-muted-foreground">{props.label}</span>
       {grid}
     </div>
-  );
-}
-
-function SwitchRow(props: {
-  id: string;
-  label: string;
-  checked: boolean;
-  disabled: boolean;
-  className?: string;
-  labelClassName?: string;
-  onCheckedChange: (checked: boolean) => void;
-}) {
-  return (
-    <div className={cn("flex items-center justify-between gap-2", props.className)}>
-      <FieldLabel htmlFor={props.id} className={cn("text-xs font-normal", props.labelClassName)}>
-        {props.label}
-      </FieldLabel>
-      <Switch
-        id={props.id}
-        checked={props.checked}
-        disabled={props.disabled}
-        onCheckedChange={props.onCheckedChange}
-      />
-    </div>
-  );
-}
-
-function StringListSection(props: {
-  sectionName: string;
-  sectionClassName: string;
-  title: string;
-  itemLabel: string;
-  items: readonly string[];
-  maxCount: number;
-  maxLength: number;
-  defaultItem: string;
-  emptyHint?: string;
-  disabled: boolean;
-  onChange: (next: string[]) => void;
-}) {
-  return (
-    <section className={props.sectionClassName} data-inspector-section={props.sectionName}>
-      <div className="flex items-center justify-between">
-        <h3 className="text-xs font-semibold text-foreground">
-          {props.title} ({props.items.length}/{props.maxCount})
-        </h3>
-        {props.items.length < props.maxCount && !props.disabled && (
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={() => props.onChange([...props.items, props.defaultItem])}
-          >
-            <PlusIcon data-icon="inline-start" aria-hidden="true" />
-            添加
-          </Button>
-        )}
-      </div>
-      {props.items.length === 0 ? (
-        props.emptyHint ? (
-          <p className="text-[11px] text-muted-foreground">{props.emptyHint}</p>
-        ) : null
-      ) : (
-        <div className="flex flex-col gap-1.5">
-          {props.items.map((item, idx) => (
-            <div key={idx} className="flex items-center gap-1.5">
-              <Input
-                value={item}
-                disabled={props.disabled}
-                maxLength={props.maxLength}
-                aria-label={`${props.itemLabel} ${idx + 1}`}
-                className="h-8 text-xs"
-                onChange={(e) => {
-                  const next = [...props.items];
-                  next[idx] = e.target.value;
-                  props.onChange(next);
-                }}
-              />
-              {!props.disabled && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={`删除${props.itemLabel} ${idx + 1}`}
-                  onClick={() => props.onChange(props.items.filter((_, i) => i !== idx))}
-                >
-                  <XIcon className="size-3.5" aria-hidden="true" />
-                </Button>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </section>
   );
 }
 
@@ -712,6 +619,91 @@ export function CheckoutStudio({
 
   const controls = studioControls(display, disabled, patch);
 
+  function section(name: string, extra?: string) {
+    return {
+      className: cn(
+        extra,
+        "flex flex-col gap-3 rounded-lg border border-border/75 bg-background/60 p-3 transition-shadow",
+        highlightedSection === name && "ring-2 ring-primary/60",
+      ),
+      "data-inspector-section": name,
+    };
+  }
+
+  function flagRow(
+    field: FlagField,
+    label: string,
+    options: { suffix?: string; muted?: boolean; className?: string } = {},
+  ) {
+    const id = `${idPrefix}-${options.suffix ?? field}`;
+    return (
+      <div className={cn("flex items-center justify-between gap-2", options.className)}>
+        <FieldLabel htmlFor={id} className={cn("text-xs font-normal", options.muted && "text-muted-foreground")}>
+          {label}
+        </FieldLabel>
+        <Switch id={id} {...controls.flag(field)} />
+      </div>
+    );
+  }
+
+  function listHeading(title: string, count: number, limit: number, add: () => void) {
+    return (
+      <div className="flex items-center justify-between">
+        <h3 className="text-xs font-semibold text-foreground">{title} ({count}/{limit})</h3>
+        {count < limit && !disabled && (
+          <Button type="button" variant="outline" size="xs" onClick={add}>
+            <PlusIcon data-icon="inline-start" aria-hidden="true" />
+            添加
+          </Button>
+        )}
+      </div>
+    );
+  }
+
+  function textList(name: "trust_badges" | "highlights") {
+    const field = `checkout_${name}` as const;
+    const items = display[field];
+    const badges = name === "trust_badges";
+    const label = badges ? "信任标签" : "权益条目";
+    const limit = badges ? CHECKOUT_TRUST_BADGES_MAX_COUNT : CHECKOUT_HIGHLIGHTS_MAX_COUNT;
+    const initial = badges ? "支付宝收款" : "如需售后，请保留付款凭证。";
+    const update = (next: string[]) => patch({ [field]: next });
+    return (
+      <section {...section(name)}>
+        {listHeading(badges ? label : "权益 / 须知", items.length, limit, () => update([...items, initial]))}
+        {badges && !items.length && <p className="text-[11px] text-muted-foreground">例如「支付宝收款」。</p>}
+        {items.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            {items.map((item, idx) => (
+              <div key={idx} className="flex items-center gap-1.5">
+                <Input
+                  value={item}
+                  disabled={disabled}
+                  maxLength={badges ? CHECKOUT_TRUST_BADGE_MAX_LENGTH : CHECKOUT_HIGHLIGHT_MAX_LENGTH}
+                  aria-label={`${label} ${idx + 1}`}
+                  className="h-8 text-xs"
+                  onChange={(e) => update(items.map((old, i) => i === idx ? e.target.value : old))}
+                />
+                {!disabled && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={`删除${label} ${idx + 1}`}
+                    onClick={() => update(items.filter((_, i) => i !== idx))}
+                  >
+                    <XIcon className="size-3.5" aria-hidden="true" />
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    );
+  }
+
+
   function shortText(
     field: StudioTextField,
     idSuffix: string,
@@ -736,16 +728,6 @@ export function CheckoutStudio({
     }
   };
 
-  const patchConfirmedGuide = (updates: Partial<CheckoutConfirmedGuide>) => {
-    if (!display.checkout_confirmed_guide) return;
-    patch({
-      checkout_confirmed_guide: {
-        ...display.checkout_confirmed_guide,
-        ...updates,
-      },
-    });
-  };
-
   const updateFaqEntry = (index: number, updates: Partial<CheckoutFaqItem>) => {
     patch({
       checkout_faq: display.checkout_faq.map((row, i) =>
@@ -768,12 +750,6 @@ export function CheckoutStudio({
   const refreshAssets = () => {
     void queryClient.invalidateQueries({ queryKey: ["checkout-assets"] });
   };
-
-  const sectionCls = (name: string) =>
-    cn(
-      "flex flex-col gap-3 rounded-lg border border-border/75 bg-background/60 p-3 transition-shadow",
-      highlightedSection === name && "ring-2 ring-primary/60",
-    );
 
   const summaryBlockItems = useMemo(
     () =>
@@ -1139,7 +1115,7 @@ export function CheckoutStudio({
                     })}
                   </div>
 
-                  <section className={cn("@container/theme-mode", sectionCls("theme_mode"))} data-inspector-section="theme_mode">
+                  <section {...section("theme_mode", "@container/theme-mode")}>
                     <h3 className="text-xs font-semibold text-foreground">默认明暗模式</h3>
                     <ChoiceButtons
                       highlightOnHover
@@ -1147,13 +1123,9 @@ export function CheckoutStudio({
                       gridClassName="flex flex-wrap gap-1.5 @min-[15rem]/theme-mode:grid @min-[15rem]/theme-mode:grid-cols-[1.3fr_1fr_1fr]"
                       buttonClassName="min-w-0 max-w-full flex-auto px-2 py-1.5 text-xs whitespace-normal transition-colors"
                     />
-                    <SwitchRow
-                      id={`${idPrefix}-show-theme-toggle`}
-                      label="允许买家切换明暗模式"
-                      {...controls.flag("checkout_show_theme_toggle")}
-                      className="pt-1"
-                      labelClassName="text-muted-foreground"
-                    />
+                    {flagRow("checkout_show_theme_toggle", "允许买家切换明暗模式", {
+                      suffix: "show-theme-toggle", muted: true, className: "pt-1",
+                    })}
                   </section>
                 </>
               )}
@@ -1161,7 +1133,7 @@ export function CheckoutStudio({
               {/* ═══════════════════ RAIL 2: 版式与积木编排 ═══════════════════ */}
               {tab === "layout" && (
                 <>
-                  <section className={sectionCls("layout")} data-inspector-section="layout">
+                  <section {...section("layout")}>
                     <h3 className="text-xs font-semibold text-foreground">页面版式</h3>
                     <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2">
                       {CHECKOUT_DESKTOP_LAYOUTS.map((layout) => {
@@ -1198,33 +1170,27 @@ export function CheckoutStudio({
 
                     {(display.checkout_desktop_layout === "split" ||
                       display.checkout_desktop_layout === "showcase") && (
-                      <SwitchRow
-                        id={`${idPrefix}-split-reverse`}
-                        label="付款区在左，订单在右"
-                        {...controls.flag("checkout_split_reverse")}
-                        className="border-t border-border/60 pt-2.5"
-                        labelClassName="text-muted-foreground"
-                      />
+                      flagRow("checkout_split_reverse", "付款区在左，订单在右", {
+                        suffix: "split-reverse", muted: true, className: "border-t border-border/60 pt-2.5",
+                      })
                     )}
                   </section>
 
-                  <section className={sectionCls("spacing")} data-inspector-section="spacing">
+                  <section {...section("spacing")}>
                     <h3 className="text-xs font-semibold text-foreground">宽度与间距</h3>
                     <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2.5">
                       <ChoiceButtons
                         label="页面宽度"
                         {...controls.choice("checkout_card_width", CHECKOUT_CARD_WIDTH_LABELS)}
-                        gridClassName="grid grid-cols-3 gap-1"
                       />
                       <ChoiceButtons
                         label="内容密度"
                         {...controls.choice("checkout_density", CHECKOUT_DENSITY_LABELS)}
-                        gridClassName="grid grid-cols-3 gap-1"
                       />
                     </div>
                   </section>
 
-                  <section className={sectionCls("blocks")} data-inspector-section="blocks">
+                  <section {...section("blocks")}>
                     <div className="flex items-center justify-between">
                       <h3 className="text-xs font-semibold text-foreground">区块顺序</h3>
                       <Button
@@ -1263,7 +1229,7 @@ export function CheckoutStudio({
               {/* ═══════════════════ RAIL 3: 色彩、质感与二维码 ═══════════════════ */}
               {tab === "style" && (
                 <>
-                  <section className={sectionCls("colors")} data-inspector-section="colors">
+                  <section {...section("colors")}>
                     <div className="flex items-center justify-between">
                       <h3 className="text-xs font-semibold text-foreground">品牌主色与渐变副色</h3>
                       {(display.checkout_brand_color || display.checkout_brand_secondary_color) &&
@@ -1391,7 +1357,7 @@ export function CheckoutStudio({
                     </Disclosure>
                   </section>
 
-                  <section className={sectionCls("surface")} data-inspector-section="surface">
+                  <section {...section("surface")}>
                     <h3 className="text-xs font-semibold text-foreground">页面背景</h3>
                     <ChoiceButtons
                       highlightOnHover
@@ -1411,13 +1377,13 @@ export function CheckoutStudio({
                     )}
                   </section>
 
-                  <section className={sectionCls("style_tokens")} data-inspector-section="style_tokens">
+                  <section {...section("style_tokens")}>
                     <h3 className="text-xs font-semibold text-foreground">卡片、字体和按钮</h3>
                     <div className="flex flex-col gap-2.5">
                       <ChoiceButtons
                         label="卡片材质"
                         {...controls.choice("checkout_card_style", CHECKOUT_CARD_STYLE_LABELS)}
-                        gridClassName="grid grid-cols-2 @min-[16rem]/inspector:grid-cols-4 gap-1"
+                        gridClassName={FOUR_COLUMNS}
                         buttonClassName="w-full px-1.5 py-1 text-[11px]"
                       />
 
@@ -1425,12 +1391,10 @@ export function CheckoutStudio({
                         <ChoiceButtons
                           label="圆角大小"
                           {...controls.choice("checkout_corner_style", CORNER_STYLE_SHORT_LABELS)}
-                          gridClassName="grid grid-cols-3 gap-1"
                         />
                         <ChoiceButtons
                           label="字体风格"
                           {...controls.choice("checkout_font_style", FONT_STYLE_SHORT_LABELS)}
-                          gridClassName="grid grid-cols-3 gap-1"
                         />
                       </div>
 
@@ -1444,21 +1408,17 @@ export function CheckoutStudio({
                       <ChoiceButtons
                         label="主按钮风格"
                         {...controls.choice("checkout_button_style", BUTTON_STYLE_SHORT_LABELS)}
-                        gridClassName="grid grid-cols-2 @min-[16rem]/inspector:grid-cols-4 gap-1"
+                        gridClassName={FOUR_COLUMNS}
                         buttonClassName="w-full px-1.5 py-1 text-[11px]"
                       />
 
-                      <SwitchRow
-                        id={`${idPrefix}-pill`}
-                        label="胶囊按钮"
-                        {...controls.flag("checkout_button_pill")}
-                        className="pt-0.5"
-                        labelClassName="text-muted-foreground"
-                      />
+                      {flagRow("checkout_button_pill", "胶囊按钮", {
+                        suffix: "pill", muted: true, className: "pt-0.5",
+                      })}
                     </div>
                   </section>
 
-                  <section className={sectionCls("qr")} data-inspector-section="qr">
+                  <section {...section("qr")}>
                     <h3 className="text-xs font-semibold text-foreground">付款二维码</h3>
                     <div className="flex flex-col gap-2">
                       {qrChoices.map(({ field, inspectorLabel, labels }) => (
@@ -1484,7 +1444,7 @@ export function CheckoutStudio({
               {/* ═══════════════════ RAIL 4: 品牌素材与图片 ═══════════════════ */}
               {tab === "assets" && (
                 <>
-                  <section className={sectionCls("logo")} data-inspector-section="logo">
+                  <section {...section("logo")}>
                     <h3 className="text-xs font-semibold text-foreground">商户 Logo</h3>
                     <div className="flex flex-col @min-[16rem]/inspector:flex-row @min-[16rem]/inspector:items-center @min-[16rem]/inspector:justify-between gap-2.5">
                       <div className="flex min-w-0 items-center gap-2.5">
@@ -1559,7 +1519,7 @@ export function CheckoutStudio({
                     />
                   </section>
 
-                  <section className={sectionCls("assets")} data-inspector-section="assets">
+                  <section {...section("assets")}>
                     <h3 className="text-xs font-semibold text-foreground">横幅、背景和客服码</h3>
                     <ChoiceButtons
                       label="横幅标题对齐"
@@ -1603,7 +1563,7 @@ export function CheckoutStudio({
               {tab === "content" && (
                 <>
                   {/* Brand & Footer */}
-                  <section className={sectionCls("brand")} data-inspector-section="brand">
+                  <section {...section("brand")}>
                     <div className="flex items-center justify-between">
                       <h3 className="text-xs font-semibold text-foreground">品牌标识与页脚</h3>
                       <Switch
@@ -1623,11 +1583,11 @@ export function CheckoutStudio({
                   </section>
 
                   {/* Notice */}
-                  <section className={sectionCls("notice")} data-inspector-section="notice">
+                  <section {...section("notice")}>
                     <h3 className="text-xs font-semibold text-foreground">顶部公告提醒</h3>
                     <ChoiceButtons
                       {...controls.choice("checkout_notice_tone", CHECKOUT_NOTICE_TONE_LABELS)}
-                      gridClassName="grid grid-cols-2 @min-[16rem]/inspector:grid-cols-4 gap-1"
+                      gridClassName={FOUR_COLUMNS}
                       buttonClassName="w-full px-1 py-1 text-[10.5px]"
                     />
                     <Textarea
@@ -1640,26 +1600,15 @@ export function CheckoutStudio({
                   </section>
 
                   {/* Order & Amount toggles */}
-                  <section className={sectionCls("order_meta")} data-inspector-section="order_meta">
+                  <section {...section("order_meta")}>
                     <h3 className="text-xs font-semibold text-foreground">订单与金额展示</h3>
                     <FieldDescription>
                       隐藏后，持有付款链接的人仍可通过接口查看商品名称和商家订单号。
                     </FieldDescription>
                     <div className="flex flex-col gap-2">
-                      {(
-                        [
-                          ["checkout_show_product_name", "显示商品名称"],
-                          ["checkout_show_merchant_order_no", "显示商家订单号"],
-                          ["checkout_show_alipay_launch", "移动端显示「打开支付宝」按钮"],
-                        ] as const
-                      ).map(([key, label]) => (
-                        <SwitchRow
-                          key={key}
-                          id={`${idPrefix}-${key}`}
-                          label={label}
-                          {...controls.flag(key)}
-                        />
-                      ))}
+                      {flagRow("checkout_show_product_name", "显示商品名称")}
+                      {flagRow("checkout_show_merchant_order_no", "显示商家订单号")}
+                      {flagRow("checkout_show_alipay_launch", "移动端显示「打开支付宝」按钮")}
                       <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2">
                         <Field orientation="horizontal">
                           <FieldLabel htmlFor={`${idPrefix}-show-adj`}>显示自定义调价说明</FieldLabel>
@@ -1685,7 +1634,7 @@ export function CheckoutStudio({
                   </section>
 
                   {/* Payment Copy */}
-                  <section className={sectionCls("payment_copy")} data-inspector-section="payment_copy">
+                  <section {...section("payment_copy")}>
                     <h3 className="text-xs font-semibold text-foreground">付款区标题与指引</h3>
                     <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2">
                       {shortText("checkout_pay_heading", "pay-head", "付款主标题", "支付宝付款")}
@@ -1712,63 +1661,22 @@ export function CheckoutStudio({
                     </div>
                   </section>
 
-                  {/* Trust Badges */}
-                  <StringListSection
-                    sectionName="trust_badges"
-                    sectionClassName={sectionCls("trust_badges")}
-                    title="信任标签"
-                    itemLabel="信任标签"
-                    items={display.checkout_trust_badges}
-                    maxCount={CHECKOUT_TRUST_BADGES_MAX_COUNT}
-                    maxLength={CHECKOUT_TRUST_BADGE_MAX_LENGTH}
-                    defaultItem="支付宝收款"
-                    emptyHint="例如「支付宝收款」。"
-                    disabled={disabled}
-                    onChange={(checkout_trust_badges) => patch({ checkout_trust_badges })}
-                  />
-
-                  {/* Highlights */}
-                  <StringListSection
-                    sectionName="highlights"
-                    sectionClassName={sectionCls("highlights")}
-                    title="权益 / 须知"
-                    itemLabel="权益条目"
-                    items={display.checkout_highlights}
-                    maxCount={CHECKOUT_HIGHLIGHTS_MAX_COUNT}
-                    maxLength={CHECKOUT_HIGHLIGHT_MAX_LENGTH}
-                    defaultItem="如需售后，请保留付款凭证。"
-                    disabled={disabled}
-                    onChange={(checkout_highlights) => patch({ checkout_highlights })}
-                  />
+                  {textList("trust_badges")}
+                  {textList("highlights")}
 
                   {/* FAQ */}
-                  <section className={sectionCls("faq")} data-inspector-section="faq">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-xs font-semibold text-foreground">
-                        常见问题 ({display.checkout_faq.length}/{CHECKOUT_FAQ_MAX_COUNT})
-                      </h3>
-                      {display.checkout_faq.length < CHECKOUT_FAQ_MAX_COUNT && !disabled && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          onClick={() =>
-                            patch({
-                              checkout_faq: [
-                                ...display.checkout_faq,
-                                {
-                                  q: "为什么付款金额多了几分钱？",
-                                  a: "应付金额用于识别订单，请按页面显示的金额付款。",
-                                },
-                              ],
-                            })
-                          }
-                        >
-                          <PlusIcon data-icon="inline-start" aria-hidden="true" />
-                          添加
-                        </Button>
-                      )}
-                    </div>
+                  <section {...section("faq")}>
+                    {listHeading("常见问题", display.checkout_faq.length, CHECKOUT_FAQ_MAX_COUNT, () =>
+                      patch({
+                        checkout_faq: [
+                          ...display.checkout_faq,
+                          {
+                            q: "为什么付款金额多了几分钱？",
+                            a: "应付金额用于识别订单，请按页面显示的金额付款。",
+                          },
+                        ],
+                      })
+                    )}
                     {display.checkout_faq.length > 0 && (
                       <div className="flex flex-col gap-2">
                         {display.checkout_faq.map((entry, idx) => (
@@ -1819,7 +1727,7 @@ export function CheckoutStudio({
                   </section>
 
                   {/* Terminal States & Confirmed Guide */}
-                  <section className={sectionCls("terminal")} data-inspector-section="terminal">
+                  <section {...section("terminal")}>
                     <div className="flex items-center justify-between">
                       <h3 className="text-xs font-semibold text-foreground">付款成功引导卡</h3>
                       <Switch
@@ -1844,44 +1752,29 @@ export function CheckoutStudio({
                       <div className="flex flex-col gap-2">
                         <Input
                           aria-label="付款成功引导标题"
-                          value={display.checkout_confirmed_guide.title}
-                          disabled={disabled}
-                          maxLength={CHECKOUT_CONFIRMED_GUIDE_TITLE_MAX_LENGTH}
+                          {...controls.guide("title", CHECKOUT_CONFIRMED_GUIDE_TITLE_MAX_LENGTH)}
                           placeholder="引导标题（必填）"
                           className="h-8 text-xs"
-                          onChange={(e) => patchConfirmedGuide({ title: e.target.value })}
                         />
                         <Textarea
                           rows={2}
                           aria-label="付款成功引导补充说明"
-                          value={display.checkout_confirmed_guide.body ?? ""}
-                          disabled={disabled}
-                          maxLength={CHECKOUT_CONFIRMED_GUIDE_BODY_MAX_LENGTH}
+                          {...controls.guide("body", CHECKOUT_CONFIRMED_GUIDE_BODY_MAX_LENGTH)}
                           placeholder="补充说明（可选）"
                           className="text-xs"
-                          onChange={(e) => patchConfirmedGuide({ body: e.target.value || null })}
                         />
                         <div className="grid @min-[16rem]/inspector:grid-cols-2 gap-2">
                           <Input
                             aria-label="付款成功引导按钮文字"
-                            value={display.checkout_confirmed_guide.cta_label ?? ""}
-                            disabled={disabled}
-                            maxLength={CHECKOUT_CONFIRMED_GUIDE_CTA_MAX_LENGTH}
+                            {...controls.guide("cta_label", CHECKOUT_CONFIRMED_GUIDE_CTA_MAX_LENGTH)}
                             placeholder="按钮文字"
                             className="h-8 text-xs"
-                            onChange={(e) =>
-                              patchConfirmedGuide({ cta_label: e.target.value || null })
-                            }
                           />
                           <Input
                             aria-label="付款成功引导跳转链接"
-                            value={display.checkout_confirmed_guide.cta_url ?? ""}
-                            disabled={disabled}
+                            {...controls.guide("cta_url")}
                             placeholder="https://..."
                             className="h-8 text-xs"
-                            onChange={(e) =>
-                              patchConfirmedGuide({ cta_url: e.target.value || null })
-                            }
                           />
                         </div>
                       </div>
@@ -1898,12 +1791,7 @@ export function CheckoutStudio({
                           ] as const
                         ).map(([showKey, textKey, label]) => (
                           <div key={showKey} className="flex flex-col gap-1.5">
-                            <SwitchRow
-                              id={`${idPrefix}-${showKey}`}
-                              label={label}
-                              {...controls.flag(showKey)}
-                              labelClassName="text-muted-foreground"
-                            />
+                            {flagRow(showKey, label, { muted: true })}
                             {display[showKey] && (
                               <Input
                                 aria-label={`${label}文案`}
@@ -1919,7 +1807,7 @@ export function CheckoutStudio({
                   </section>
 
                   {/* Locale & Auto-Return */}
-                  <section className={sectionCls("locale_return")} data-inspector-section="locale_return">
+                  <section {...section("locale_return")}>
                     <h3 className="text-xs font-semibold text-foreground">语言与自动返回</h3>
                     <div className="flex flex-col gap-2">
                       <Field>
@@ -1935,12 +1823,9 @@ export function CheckoutStudio({
                           className="h-8 text-xs"
                         />
                       </Field>
-                      <SwitchRow
-                        id={`${idPrefix}-locale-toggle`}
-                        label="允许买家切换语言"
-                        {...controls.flag("checkout_show_locale_toggle")}
-                        className="rounded-md border border-border bg-card px-2.5 py-1.5"
-                      />
+                      {flagRow("checkout_show_locale_toggle", "允许买家切换语言", {
+                        suffix: "locale-toggle", className: "rounded-md border border-border bg-card px-2.5 py-1.5",
+                      })}
                     </div>
                     <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2">
                       <span className="text-xs text-muted-foreground">付款成功后自动返回商家</span>
@@ -1991,7 +1876,7 @@ export function CheckoutStudio({
               {/* ═══════════════════ RAIL 6: 高级自定义 CSS 与预览数据 ═══════════════════ */}
               {tab === "code" && (
                 <>
-                  <section className={sectionCls("custom_css")} data-inspector-section="custom_css">
+                  <section {...section("custom_css")}>
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-xs font-semibold text-foreground">自定义 CSS</h3>
                       {cssDraft.trim() && !disabled && (
@@ -2069,7 +1954,7 @@ export function CheckoutStudio({
                     </div>
                   </section>
 
-                  <section className={sectionCls("sample_order")} data-inspector-section="sample_order">
+                  <section {...section("sample_order")}>
                     <h3 className="text-xs font-semibold text-foreground">预览订单</h3>
                     <OptionSelect
                       aria-label="切换预览样例订单"

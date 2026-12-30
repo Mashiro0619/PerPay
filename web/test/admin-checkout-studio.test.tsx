@@ -34,7 +34,7 @@ function StudioHarness({
   siteId?: string;
   initial?: Partial<SiteCheckoutDisplay>;
   orderPolicy?: SitePolicy["orders"];
-  onSave?: () => void;
+  onSave?: (display: SiteCheckoutDisplay) => void;
 }) {
   const [display, setDisplay] = useState<SiteCheckoutDisplay>(() =>
     normalizeSiteDisplay({
@@ -52,7 +52,7 @@ function StudioHarness({
         orderPolicy={orderPolicy}
         onChange={setDisplay}
         dirty={true}
-        onSave={onSave}
+        onSave={onSave && (() => onSave(display))}
       />
     </QueryClientProvider>
   );
@@ -249,6 +249,28 @@ describe("CheckoutStudio 1:1 workbench", () => {
     expect(preview).not.toHaveTextContent("旧版尾数说明");
     await user.click(screen.getByRole("switch", { name: "显示自定义调价说明" }));
     expect(preview).toHaveTextContent("旧版尾数说明");
+  });
+
+  it("keeps content lists independent and clears optional guide fields to null", async () => {
+    const onSave = vi.fn();
+    const initial = {
+      checkout_trust_badges: ["即时到账", "售后保障"],
+      checkout_highlights: ["保留凭证"],
+      checkout_confirmed_guide: { title: "确认收款", body: "说明", cta_label: "返回", cta_url: "https://example.com" },
+    };
+    render(<StudioHarness initial={initial} onSave={onSave} />);
+    await userEvent.click(screen.getByRole("tab", { name: "内容" }));
+    fireEvent.click(screen.getByLabelText("删除信任标签 1"));
+    fireEvent.change(screen.getByLabelText("权益条目 1"), { target: { value: "查询订单" } });
+    for (const label of ["补充说明", "按钮文字", "跳转链接"]) {
+      fireEvent.change(screen.getByLabelText(`付款成功引导${label}`), { target: { value: "" } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      checkout_trust_badges: ["售后保障"],
+      checkout_highlights: ["查询订单"],
+      checkout_confirmed_guide: { title: "确认收款", body: null, cta_label: null, cta_url: null },
+    }));
   });
 
   it("resets preview choices only on relevant site, locale or appearance changes", () => {
