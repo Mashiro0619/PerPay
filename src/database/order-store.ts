@@ -927,8 +927,8 @@ const latestAmountSlot = statementFor(`
    ORDER BY slot.generation DESC LIMIT 1
 `);
 
-// Only skip a prefix of live checkouts. Missing, due or unsafe rows must go
-// through the normal lookup, including expiry events and the slot re-read.
+// Only skip proven blockers. A gap, overdue checkout or unsafe timestamp
+// needs an ordered read, including any expiry events and the slot re-read.
 const busyAmounts = statementFor(`
   SELECT MIN(CASE WHEN o.order_id IS NULL THEN a.key END) AS gap,
          MIN(o.expires_at + 1000 * o.amount_reuse_cooldown_seconds) AS available_at
@@ -938,6 +938,40 @@ const busyAmounts = statementFor(`
      AND o.checkout_status = 'OPEN' AND o.expires_at > ?
      AND o.amount_reuse_cooldown_seconds >= 0
      AND o.expires_at + 1000 * o.amount_reuse_cooldown_seconds <= ${Number.MAX_SAFE_INTEGER}
+`);
+
+// Once cooling starts blocking the search, include the latest generation
+// when there is no open order. Validate it inside SELECT, never filter it
+// out and accidentally use an older generation.
+const heldAmounts = statementFor(`
+  WITH input(amounts, account, stamp) AS (VALUES (?, ?, ?)),
+  holds AS MATERIALIZED (
+    SELECT a.key AS idx, input.stamp,
+           CASE WHEN o.order_id IS NULL THEN (
+             SELECT CASE WHEN s.generation BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER}
+                          AND s.released_at >= 0 AND p.checkout_status <> 'OPEN'
+                          AND p.closed_at BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}
+                          AND p.expires_at BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}
+                          AND p.amount_reuse_cooldown_seconds >= 0
+                         THEN MAX(s.released_at,
+                           CASE WHEN p.checkout_status = 'EXPIRED' THEN p.expires_at ELSE p.closed_at END
+                           + 1000 * p.amount_reuse_cooldown_seconds)
+                    END
+               FROM amount_slots AS s JOIN payment_orders AS p ON p.order_id = s.order_id
+              WHERE s.alipay_account_id = input.account AND s.payable_amount_cents = a.value
+              ORDER BY s.generation DESC LIMIT 1
+           ) WHEN o.expires_at > input.stamp AND o.amount_reuse_cooldown_seconds >= 0
+              AND o.version BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER}
+             THEN o.expires_at + 1000 * o.amount_reuse_cooldown_seconds END AS available_at
+      FROM input CROSS JOIN json_each(input.amounts) AS a
+      LEFT JOIN payment_orders AS o
+        ON o.alipay_account_id = input.account AND o.payable_amount_cents = a.value AND o.checkout_status = 'OPEN'
+  )
+  SELECT MIN(idx) FILTER (WHERE available_at IS NULL OR available_at <= stamp
+                             OR available_at > ${Number.MAX_SAFE_INTEGER}) AS gap,
+         MIN(available_at) FILTER (WHERE available_at > stamp
+                                    AND available_at <= ${Number.MAX_SAFE_INTEGER}) AS available_at
+    FROM holds
 `);
 
 function allocateAmountSlot(
@@ -952,13 +986,13 @@ function allocateAmountSlot(
   const findLatest = latestAmountSlot(connection);
   for (const profile of profiles) {
     const { alipayAccountId } = profile;
-    // Probe in growing blocks only while the leading amounts are all open.
+    let probe = busyAmounts;
     let batch = 8;
     for (let index = 0; index < amounts.length;) {
       if (index === batch && index + 8 <= amounts.length) {
         batch *= 2;
         const rest = amounts.slice(index, batch);
-        const { gap, available_at } = busyAmounts(connection).get(JSON.stringify(rest), alipayAccountId, now)!;
+        const { gap, available_at } = probe(connection).get(JSON.stringify(rest), alipayAccountId, now)!;
         // The minimum only matters if every amount is exhausted.
         if (available_at !== null) earliest = Math.min(earliest, Number(available_at));
         if (gap === null) {
@@ -981,13 +1015,13 @@ function allocateAmountSlot(
         finishCheckout(connection, open, now, "expiry");
       }
 
-      batch = Infinity;
       const latest = findLatest.get(alipayAccountId, payableAmountCents) as AmountSlot | undefined;
       if (!latest) {
         return { kind: "allocated", profile, payableAmountCents, generation: 1 };
       }
       const availableAt = releasedSlotAvailableAt(latest);
       if (availableAt > now) {
+        probe = heldAmounts;
         earliest = Math.min(earliest, availableAt);
         continue;
       }

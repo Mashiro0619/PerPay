@@ -811,6 +811,31 @@ describe("OrderStore", () => {
     });
   });
 
+  it("uses the latest cooling generation among open, closed and late-expired amounts", async () => {
+    await withStore(({ store, setNow }) => {
+      syncProfile(store, "https://qr.example.test/mixed-generations");
+      const input = (id: string, ttl = 300_000) => createInput(requestFor(id, id, 1_000), 32, ttl);
+      for (let i = 1; i <= 32; i++) {
+        const { order } = createdAggregate(store.createOrder({
+          ...input("mixed-" + i, i === 24 ? 60_000 : 300_000),
+          amountReuseCooldownSeconds: i === 24 ? 60 : 600,
+        }));
+        if (i % 2 === 1) store.closeOrder(API_CLIENT_ID, order.orderId);
+      }
+
+      const next = input("mixed-next");
+      setNow(TEST_START_MS + 119_999);
+      assert.deepEqual(store.createOrder(next), { kind: "amount_slots_exhausted", retryAfterSeconds: 1 });
+      setNow(TEST_START_MS + 120_000);
+      const { order } = createdAggregate(store.createOrder(next));
+      assert.equal(order.payableAmountCents, 1_024);
+      store.closeOrder(API_CLIENT_ID, order.orderId);
+      assert.deepEqual(store.createOrder(input("mixed-again")), {
+        kind: "amount_slots_exhausted", retryAfterSeconds: 480,
+      });
+    });
+  });
+
   it("validates cooldown bounds without writing partial orders", async () => {
     await withStore(async ({ database, store }) => {
       syncProfile(store, "https://qr.example.test/cooldown-validation");
