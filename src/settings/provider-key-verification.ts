@@ -7,7 +7,7 @@ import {
   type LedgerProvider,
 } from "../infrastructure/alipay/index.ts";
 import { isProductionProvider, PRODUCTION_PROVIDER_REQUIRED_MESSAGE, type ProviderSettings } from "./model.ts";
-import { SettingsError } from "./store.ts";
+import { SettingsError } from "./validation.ts";
 
 export interface ProviderKeyVerificationOptions {
   readonly signal?: AbortSignal | undefined;

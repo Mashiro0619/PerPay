@@ -14,8 +14,8 @@ import {
   isProductionProvider, PRODUCTION_PROVIDER_ENDPOINT,
   type ProviderApplicationKeyMaterial, type ProviderApplicationKeyChange, type ProviderSettings,
 } from "../settings/model.ts";
-import { SettingsError, type SettingsAuditContext } from "../settings/store.ts";
-import { SettingsFieldError } from "../settings/validation.ts";
+import type { SettingsAuditContext } from "../settings/store.ts";
+import { SettingsError, SettingsFieldError } from "../settings/validation.ts";
 import { ALIPAY_ACCOUNT_GENERATION_PREFIX, AlipayAccountError, alipayAccountIdSchema, assertProductionAlipayEnvironment, type AlipayAccountSnapshot, type AlipayAccountView } from "./model.ts";
 import { collectionCodeError, collectionCodeId } from "../shared/collection-code.ts";
 import { verifyAlipayAccountSecrets } from "./integrity.ts";

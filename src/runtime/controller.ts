@@ -46,7 +46,7 @@ import {
   type ReconciliationStore,
 } from "../reconciliation/index.ts";
 import { isProductionProvider, type InstanceRuntimeSettingsSnapshot } from "../settings/model.ts";
-import { SettingsError } from "../settings/store.ts";
+import { SettingsError } from "../settings/validation.ts";
 import type { ActivityRecorder } from "../audit/activity.ts";
 import { createAuditContext, currentAuditContext, runWithAuditContext } from "../audit/context.ts";
 import {

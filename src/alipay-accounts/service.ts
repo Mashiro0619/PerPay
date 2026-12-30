@@ -5,7 +5,8 @@ import {
   PRODUCTION_PROVIDER_REQUIRED_MESSAGE,
 } from "../settings/model.ts";
 import { verifyProviderApplicationKey, type ProviderKeyVerifier, type ProviderKeyVerificationOptions } from "../settings/provider-key-verification.ts";
-import { SettingsError, type SettingsAuditContext } from "../settings/store.ts";
+import type { SettingsAuditContext } from "../settings/store.ts";
+import { SettingsError } from "../settings/validation.ts";
 import { AlipayAccountStore } from "./store.ts";
 import {
   AlipayAccountError, createAlipayAccountInputSchema, updateAlipayAccountInputSchema, alipayAccountRevisionSchema,

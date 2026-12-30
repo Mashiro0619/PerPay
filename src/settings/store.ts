@@ -12,6 +12,7 @@ import { parseStoredAdminAccess, readAdminAccess, type AdminAccess, type AdminAc
 import {
   collectionColumns, collectionDurations, collectionPolicyInputSchema, type CollectionPolicyInput,
 } from "./collection-policy.ts";
+import { SettingsError } from "./validation.ts";
 import { RuntimeSecretCipher } from "./crypto.ts";
 import { ensureRuntimeMasterKeyGuard } from "./master-key-guard.ts";
 import {
@@ -95,23 +96,7 @@ export interface SettingsAuditContext {
   readonly remoteAddressHash?: string | undefined;
 }
 
-export class SettingsError extends Error {
-  readonly code:
-    | "settings_revision_conflict"
-    | "settings_not_configured"
-    | "provider_application_key_missing"
-    | "provider_switch_blocked"
-    | "provider_application_key_rotation_not_supported"
-    | "provider_application_key_change_pending"
-    | "provider_application_key_change_conflict"
-    | "provider_application_key_verification_failed";
-
-  constructor(code: SettingsError["code"], message: string) {
-    super(message);
-    this.name = "SettingsError";
-    this.code = code;
-  }
-}
+export { SettingsError } from "./validation.ts";
 
 export class RuntimeSettingsStore {
   readonly #database: AppDatabase;
