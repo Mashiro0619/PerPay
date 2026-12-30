@@ -12,7 +12,7 @@ import {
   MetaRow,
   SectionBlock,
 } from "@/components/detail-layout";
-import { RecordDot, RecordFallback, RecordLayout } from "@/components/record-layout";
+import { RecordButton, RecordDot, RecordFallback, RecordLayout } from "@/components/record-layout";
 import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { RawJsonAction } from "@/components/raw-json-menu";
@@ -135,14 +135,9 @@ export function NotificationDetailView({
         <Alert>
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
             <span>这条通知已安排过补发。</span>
-            <Button
-              variant="outline"
-              size="xs"
-              render={<DetailLink {...detailTarget("delivery", detail.latest_delivery_id, siteId)} />}
-              nativeButton={false}
-            >
+            <RecordButton variant="outline" target={detailTarget("delivery", detail.latest_delivery_id, siteId)}>
               查看最新投递
-            </Button>
+            </RecordButton>
           </AlertDescription>
         </Alert>
       )}

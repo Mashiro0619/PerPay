@@ -5,9 +5,8 @@ import { AlertTriangleIcon, ChevronRightIcon, Link2Icon } from "lucide-react";
 import { cn } from "cn";
 import { api, result, type AdminLedgerDetail } from "@/api/client";
 import { MAX_RECEIVED_AMOUNT_CENTS } from "../../../../src/shared/order-amount";
-import { CopyText } from "@/components/copy-text";
 import { MetaRow, SectionBlock } from "@/components/detail-layout";
-import { RecordDot, RecordFallback, RecordLayout, type RecordView } from "@/components/record-layout";
+import { CopyRow, RecordButton, RecordDot, RecordFallback, RecordLayout, type RecordView } from "@/components/record-layout";
 import { Disclosure } from "@/components/disclosure";
 import { JsonDialog } from "@/components/json-dialog";
 import { ManualSettlementDialog } from "@/components/manual-settlement-dialog";
@@ -112,12 +111,7 @@ function LedgerRecord({
 
   const amountDisplay = ledgerAmount(facts, "金额不一致");
 
-  const showProviderOrderNo =
-    Boolean(facts.provider_order_no) && facts.provider_order_no !== facts.external_event_id;
-  const showMerchantOrderNo =
-    Boolean(facts.merchant_order_no) &&
-    facts.merchant_order_no !== facts.external_event_id &&
-    facts.merchant_order_no !== facts.provider_order_no;
+  const { provider_order_no: provider, merchant_order_no: merchant, external_event_id: external } = facts;
 
   const amountDiffersAcrossSources = differs((record) => record.amount_cents ?? null);
   const timeDiffersAcrossSources = differs((record) => record.occurred_at ?? null);
@@ -179,31 +173,21 @@ function LedgerRecord({
       </div>
       <Separator className="bg-border/70" />
       <div className="flex flex-col">
-        <MetaRow
-          label="外部流水号"
-          value={<CopyText subtle value={entry.external_event_id} label="外部流水号" wrap />}
-        />
-        {showProviderOrderNo && (
-          <MetaRow
-            label="支付宝业务号"
-            value={<CopyText subtle value={facts.provider_order_no} label="支付宝业务号" wrap />}
-          />
+        <CopyRow label="外部流水号" value={entry.external_event_id} wrap />
+        {provider && provider !== external && (
+          <CopyRow label="支付宝业务号" value={provider} wrap />
         )}
-        {showMerchantOrderNo && (
-          <MetaRow
-            label="商户订单号"
-            value={<CopyText subtle value={facts.merchant_order_no} label="商户订单号" wrap />}
-          />
+        {merchant && merchant !== external && merchant !== provider && (
+          <CopyRow label="商户订单号" value={merchant} wrap />
         )}
       </div>
       <Disclosure label="技术信息">
-        <div className="flex flex-col">
-          <MetaRow label="入库时间" value={preciseDateTime(source?.created_at ?? entry.created_at)} tabular />
-          <MetaRow
-            label="记录 ID"
-            value={<CopyText subtle value={source?.ledger_entry_id ?? entry.ledger_entry_id} label="记录 ID" truncate />}
-          />
-        </div>
+        {() => (
+          <div className="flex flex-col">
+            <MetaRow label="入库时间" value={preciseDateTime(source?.created_at ?? entry.created_at)} tabular />
+            <CopyRow label="记录 ID" value={source?.ledger_entry_id ?? entry.ledger_entry_id} />
+          </div>
+        )}
       </Disclosure>
     </div>
   );
@@ -251,22 +235,12 @@ function LedgerRecord({
                 </div>
               </div>
               <div className="ml-auto flex shrink-0 items-center gap-1">
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  render={<DetailLink {...detailTarget("order", m.order_id)} />}
-                  nativeButton={false}
-                >
+                <RecordButton target={detailTarget("order", m.order_id)}>
                   订单
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  render={<DetailLink {...detailTarget("match", m.payment_match_id)} />}
-                  nativeButton={false}
-                >
+                </RecordButton>
+                <RecordButton target={detailTarget("match", m.payment_match_id)}>
                   匹配
-                </Button>
+                </RecordButton>
               </div>
             </div>
           ))}
@@ -291,14 +265,9 @@ function LedgerRecord({
                   {CONFLICT_TYPE_LABEL[c.conflict_type] ?? c.conflict_type}
                 </span>
               </div>
-              <Button
-                variant="outline"
-                size="xs"
-                render={<DetailLink {...detailTarget("conflict", c.conflict_id)} />}
-                nativeButton={false}
-              >
+              <RecordButton variant="outline" target={detailTarget("conflict", c.conflict_id)}>
                 {needsReview ? "去核对" : "查看详情"}
-              </Button>
+              </RecordButton>
             </div>
           );
         })}

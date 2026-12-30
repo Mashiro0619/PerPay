@@ -23,6 +23,7 @@ import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { ManualSettlementDialog } from "@/components/manual-settlement-dialog";
 import { RawJsonAction } from "@/components/raw-json-menu";
+import { CopyRow, RecordButton } from "@/components/record-layout";
 import { StatusDot, StatusPill } from "@/components/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -186,15 +187,6 @@ function CardSection({ children, ...section }: ComponentProps<typeof SectionBloc
     <SectionBlock {...section}>
       <div className="rounded-lg border bg-card px-4 py-3">{children}</div>
     </SectionBlock>
-  );
-}
-
-function CopyRow({ label, value, wrap = false }: { label: string; value: string; wrap?: boolean }) {
-  return (
-    <MetaRow
-      label={label}
-      value={<CopyText subtle value={value} label={label} wrap={wrap} truncate={!wrap} />}
-    />
   );
 }
 
@@ -1345,14 +1337,9 @@ export function ReconciliationLedgerView({
           </div>
           <div className="flex items-center gap-1.5">
             {!siteId && (
-              <Button
-                variant="outline"
-                size="xs"
-                render={<DetailLink {...detailTarget("ledger", e.ledger_entry_id)} />}
-                nativeButton={false}
-              >
+              <RecordButton variant="outline" target={detailTarget("ledger", e.ledger_entry_id)}>
                 完整流水页
-              </Button>
+              </RecordButton>
             )}
             <RawJsonAction
               key={e.ledger_entry_id}
@@ -1406,22 +1393,12 @@ export function ReconciliationLedgerView({
                     <CompactIdCopy value={c.order_id} label="订单 ID" />
                   </div>
                   <div className="ml-auto flex shrink-0 items-center gap-1">
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      render={<DetailLink {...detailTarget("order", c.order_id, siteId)} />}
-                      nativeButton={false}
-                    >
+                    <RecordButton target={detailTarget("order", c.order_id, siteId)}>
                       订单
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      render={<DetailLink {...detailTarget("candidate", c.candidate_id, siteId)} />}
-                      nativeButton={false}
-                    >
+                    </RecordButton>
+                    <RecordButton target={detailTarget("candidate", c.candidate_id, siteId)}>
                       证据
-                    </Button>
+                    </RecordButton>
                   </div>
                 </div>
               );

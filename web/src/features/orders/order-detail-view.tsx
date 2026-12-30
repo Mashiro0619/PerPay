@@ -29,7 +29,7 @@ import {
   SectionBlock,
   StepProgressBar,
 } from "@/components/detail-layout";
-import { RecordDot, RecordFallback, RecordLayout } from "@/components/record-layout";
+import { RecordButton, RecordDot, RecordFallback, RecordLayout } from "@/components/record-layout";
 import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { JsonDialog } from "@/components/json-dialog";
@@ -837,14 +837,9 @@ function OrderPane({
                     )}
                   </span>
                   <div className="flex items-center gap-1.5">
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      render={<DetailLink {...detailTarget("delivery", d.delivery_id, siteId)} />}
-                      nativeButton={false}
-                    >
+                    <RecordButton target={detailTarget("delivery", d.delivery_id, siteId)}>
                       详情
-                    </Button>
+                    </RecordButton>
                     {canActOnDeliveries && (
                       <DeliveryAction
                         siteId={siteId}

@@ -1,8 +1,12 @@
 import type { ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { MobileBackLink } from "@/components/detail-layout";
+import { CopyText } from "@/components/copy-text";
+import { MetaRow, MobileBackLink } from "@/components/detail-layout";
+import { DetailLink } from "@/components/detail-navigation";
 import { ErrorState } from "@/components/error-state";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import type { detailTarget } from "@/lib/scope";
 
 export type RecordView = {
   kind: "order" | "ledger" | "notification";
@@ -71,6 +75,27 @@ export function RecordFallback({ view, query }: {
         </div>
       )}
     </div>
+  );
+}
+
+export function CopyRow({ label, value, wrap = false }: { label: string; value: string; wrap?: boolean }) {
+  return (
+    <MetaRow
+      label={label}
+      value={<CopyText subtle value={value} label={label} wrap={wrap} truncate={!wrap} />}
+    />
+  );
+}
+
+export function RecordButton({ target, children, variant = "ghost" }: {
+  target: ReturnType<typeof detailTarget>;
+  children: string;
+  variant?: "ghost" | "outline";
+}) {
+  return (
+    <Button variant={variant} size="xs" render={<DetailLink {...target} />} nativeButton={false}>
+      {children}
+    </Button>
   );
 }
 
