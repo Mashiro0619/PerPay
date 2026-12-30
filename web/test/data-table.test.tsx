@@ -61,6 +61,23 @@ it("does not build desktop cells before the table is shown or discard an expande
   expect(summary.parentElement).toHaveAttribute("open");
 });
 
+it("switches from cards at the table breakpoint without matchMedia", () => {
+  const viewport = mobileMedia(1023);
+  vi.stubGlobal("matchMedia", undefined);
+  render(
+    <DataTable
+      tableLabel="网站"
+      rows={["商店"]}
+      getRowId={name => name}
+      columns={[{ id: "name", header: "名称", cell: name => name }]}
+      renderMobileCard={name => <span>{name}</span>}
+    />,
+  );
+  expect(screen.queryByRole("table")).toBeNull();
+  viewport.resize(1024);
+  expect(screen.getByRole("cell", { name: "商店" })).toBeInTheDocument();
+});
+
 it("uses Shift from the checkbox activation even after a cancelled pointer gesture", () => {
   const rows = ["a", "b", "c", "d"];
   const change = vi.fn();

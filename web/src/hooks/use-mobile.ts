@@ -2,14 +2,18 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExterna
 
 export const MOBILE_BREAKPOINT = 768;
 
-export function useMediaQuery(query: string, fallback = false) {
+export function useMediaQuery(query: string, fallback: boolean | (() => boolean) = false) {
   const media = useMemo(() => {
     if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
       return window.matchMedia(query);
     }
   }, [query]);
   const subscribe = useCallback((notify: () => void) => {
-    media?.addEventListener("change", notify);
+    if (!media) {
+      window.addEventListener("resize", notify);
+      return () => window.removeEventListener("resize", notify);
+    }
+    media.addEventListener("change", notify);
     // Chromium can update a rem query without firing "change" when only the
     // browser font size changes. Watch one rem independently of page content.
     const unit = query.includes("rem") && document.getElementById("admin-rem");
@@ -17,20 +21,25 @@ export function useMediaQuery(query: string, fallback = false) {
     if (unit) observer?.observe(unit);
     return () => {
       observer?.disconnect();
-      media?.removeEventListener("change", notify);
+      media.removeEventListener("change", notify);
     };
   }, [media, query]);
 
-  return useSyncExternalStore(subscribe, () => media?.matches ?? fallback, () => false);
+  const matches = () => media?.matches ?? (typeof fallback === "function" ? fallback() : fallback);
+  return useSyncExternalStore(subscribe, matches, () => false);
 }
 
-export function useIsMobile(): boolean {
-  const fallback =
-    typeof window !== "undefined" &&
-    typeof window.matchMedia !== "function" &&
-    window.innerWidth < MOBILE_BREAKPOINT;
-  // Match Tailwind's md breakpoint even with a non-default browser font size.
-  return useMediaQuery("(width < 48rem)", fallback);
+// Tailwind uses rem breakpoints. Pixel widths are only a fallback without matchMedia.
+function useBelow(width: number) {
+  return useMediaQuery(`(width < ${width / 16}rem)`, () => window.innerWidth < width);
+}
+
+export function useIsMobile() {
+  return useBelow(MOBILE_BREAKPOINT);
+}
+
+export function useTableCards() {
+  return useBelow(1024);
 }
 
 // Read the same container query as the layout, including rem and sidebar changes.

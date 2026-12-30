@@ -38,7 +38,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { useCursorPagination } from "@/hooks/use-cursor-pagination";
-import { useMediaQuery } from "@/hooks/use-mobile";
+import { useTableCards } from "@/hooks/use-mobile";
 import { ErrorState } from "./error-state";
 import { TOOLBAR_CONTROL_CLS } from "./page-toolbar";
 
@@ -315,7 +315,7 @@ function TableRows<T>({
 
   // Match lg. Mount a view on first use and keep it across resizes so scrolling,
   // expanded file details and focus targets survive a round trip.
-  const layout = useMediaQuery("(width < 64rem)") && renderMobileCard ? "cards" : "table";
+  const layout = useTableCards() && renderMobileCard ? "cards" : "table";
   const [mounted, setMounted] = useState<"table" | "cards" | "both">(layout);
   if (mounted !== "both" && mounted !== layout) setMounted("both");
   const withTable = mounted !== "cards";

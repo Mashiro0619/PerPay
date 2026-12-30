@@ -54,7 +54,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useMediaQuery, useWideLayout } from "@/hooks/use-mobile";
+import { useTableCards, useWideLayout } from "@/hooks/use-mobile";
 import { useWorkspace } from "@/context/workspace";
 import { canCollect } from "@/lib/site-collection";
 import { MobileOrderSummary } from "@/features/orders/mobile-order-summary";
@@ -931,7 +931,7 @@ function RecentOrders({
 
 const SiteRanking = memo(function SiteRanking({ overview, range }: { overview: ListSiteOverviewResponse; range: RangeDays }) {
   const navigate = useNavigate();
-  const wide = useMediaQuery("(width >= 64rem)");
+  const wide = !useTableCards();
   const total = overview.total_confirmed_amount_cents ?? 0;
   const siteRanking = overview.data.map(item => ({
     item,
