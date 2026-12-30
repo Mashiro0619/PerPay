@@ -143,11 +143,10 @@ function paymentSources(db: DatabaseSync, schema = identitySchema(db)) {
   return index;
 }
 
-export function paymentGroupSql(db: DatabaseSync): string {
-  const group = paymentSources(db)?.rebound
-    ? "perpay_source_group(scoped_ledger.provider_account_key)"
-    : "generation.account_id";
-  return `json_array(${group}, identity.provider_endpoint, scoped_ledger.external_event_id)`;
+export function paymentGrouping(db: DatabaseSync) {
+  const rebound = paymentSources(db)?.rebound ?? false;
+  const source = rebound ? "perpay_source_group(identity.provider_account_key)" : "generation.account_id";
+  return { rebound, source, id: `json_array(${source}, identity.provider_endpoint, scoped_ledger.external_event_id)` };
 }
 
 // During a page write only the current source gains live entries. Check it per

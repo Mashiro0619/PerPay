@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
 import { lastStatement } from "../database/statement.ts";
 import { ALIPAY_ACCOUNT_GENERATION_PREFIX } from "../alipay-accounts/model.ts";
-import { paymentGroupSql, siblingProviderAccountKeysSql } from "../reconciliation/payment-identity.ts";
+import { paymentGrouping, siblingProviderAccountKeysSql } from "../reconciliation/payment-identity.ts";
 import { listCreatedDates, listKeyset, listSearch } from "../database/list-query.ts";
 import { providerEndpoint, type ProviderEnvironment } from "../settings/model.ts";
 import { CreatedDateError } from "../shared/created-dates.ts";
@@ -248,7 +248,7 @@ export function readAdminLedgerDetail(
   return database.read(db => {
     const statement = groupedQuery(db, {
       endpoint, where: ["entry.ledger_entry_id = ?"], parameters: [ledgerEntryId], order: "desc",
-      sortBy: "occurred_at", cursor: null, includeDuplicateVariants: false, groupWhere: [], groupParameters: [],
+      sortBy: "occurred_at", cursor: null, timeline: false, includeDuplicateVariants: false, groupWhere: [], groupParameters: [],
       includeMatchMetrics: false,
     }, 1, accounts);
     const row = detailStatement(db, statement.sql).get(...statement.parameters) as unknown as GroupRow | undefined;
@@ -353,7 +353,12 @@ function normalizeQuery(query: AdminLedgerQuery) {
     query.occurredFrom !== undefined || query.minAmountCents !== undefined || query.maxAmountCents !== undefined;
   const includeMatchMetrics = query.associationStatus !== undefined || query.hasReversals !== undefined ||
     sortBy === "associated_at" || sortBy === "handled_at" || sortBy === "event_sequence";
-  return { endpoint, where, parameters, limit, order, sortBy, cursor, includeDuplicateVariants, groupWhere, groupParameters, includeMatchMetrics };
+  // Only the account restriction is constant over a whole source. Association
+  // filters and disputed facts must still be evaluated before paging.
+  const timeline = endpoint === null && sortBy === "occurred_at" && !includeDuplicateVariants &&
+    !groupWhere.length && where.length === (query.alipayAccountId === undefined ? 0 : 1);
+  return { endpoint, where, parameters, limit, order, sortBy, cursor, timeline,
+    includeDuplicateVariants, groupWhere, groupParameters, includeMatchMetrics };
 }
 
 /** Connection-local scalar functions do not change persisted data or the read snapshot. */
@@ -372,6 +377,78 @@ function registerDuplicateFacts(database: DatabaseSync) {
   duplicateFactConnections.add(database);
 }
 
+// Only unfiltered chronological pages (optionally one account) have a
+// per-source index order. Find the first N anchors on each source, then merge.
+// A group beyond that prefix already has N distinct predecessors and cannot
+// enter the page. A later copy must never compete with its original anchor.
+function timelineGroups(
+  source: string,
+  sourceOrder: string,
+  filtered: boolean,
+  order: "asc" | "desc",
+  hasCursor: boolean,
+  limit: number,
+) {
+  const direction = order === "asc" ? "ASC" : "DESC";
+  const key = "json_array(binding.family, binding.provider_endpoint, probe.external_event_id)";
+  const boundary = hasCursor
+    ? `AND (probe.occurred_at, ${key}) ${order === "asc" ? ">" : "<"} (SELECT * FROM page_cursor)`
+    : "";
+  // The first binding of a family has no earlier source to displace it.
+  // Its Nth remaining event bounds every possible page, including later
+  // generations with nothing but duplicate copies. Keep all ties.
+  const cutoff = order === "asc" ? "MIN" : "MAX";
+  const within = order === "asc" ? "<=" : ">=";
+  const edge = order === "asc" ? "9223372036854775807" : "0";
+  // The JSON encoding, including escaped characters, is part of the cursor.
+  // The prefix of the encoded key is constant within one provider binding.
+  return `
+    WITH bindings AS MATERIALIZED (
+      SELECT entry.*,
+             ROW_NUMBER() OVER (PARTITION BY entry.family, entry.provider_endpoint ORDER BY ${sourceOrder}) AS precedence
+        FROM (
+          SELECT identity.provider_account_key, identity.provider_endpoint, identity.bound_at,
+                 generation.created_at AS account_generation_created_at, generation.account_id,
+                 ${source} AS family
+            FROM provider_account_bindings AS identity
+            LEFT JOIN alipay_account_generations AS generation ON generation.provider_account_key = identity.provider_account_key
+           ${filtered ? "WHERE generation.account_id = ?" : ""}
+        ) AS entry
+        LEFT JOIN provider_account_activations AS activation ON activation.provider_account_key = entry.provider_account_key
+    ), ${hasCursor ? "page_cursor AS (VALUES (?, ?))," : ""}
+    horizon AS MATERIALIZED (
+      SELECT COALESCE(${cutoff}((
+        SELECT probe.occurred_at FROM ledger_entries AS probe
+         WHERE probe.provider_account_key = binding.provider_account_key
+           ${boundary}
+         ORDER BY probe.occurred_at ${direction}
+         LIMIT 1 OFFSET ${limit - 1}
+      )), ${edge}) AS stamp
+        FROM bindings AS binding WHERE binding.precedence = 1
+    )
+    SELECT candidate.external_event_id,
+           json_array(binding.family, binding.provider_endpoint, candidate.external_event_id) AS group_id
+      FROM bindings AS binding CROSS JOIN ledger_entries AS candidate
+     WHERE candidate.rowid IN (
+       SELECT probe.rowid
+         FROM ledger_entries AS probe
+        WHERE probe.provider_account_key = binding.provider_account_key
+          AND probe.occurred_at ${within} (SELECT stamp FROM horizon)
+          ${boundary}
+          AND (binding.precedence = 1 OR NOT EXISTS (
+            SELECT 1 FROM ledger_entries AS copy
+              JOIN bindings AS prior ON prior.provider_account_key = copy.provider_account_key
+             WHERE copy.external_event_id = probe.external_event_id
+               AND prior.family IS binding.family AND prior.provider_endpoint = binding.provider_endpoint
+               AND prior.precedence < binding.precedence
+          ))
+        ORDER BY probe.occurred_at ${direction}, json_quote(probe.external_event_id) ${direction}
+        LIMIT ${limit}
+     )
+     ORDER BY candidate.occurred_at ${direction}, group_id ${direction}
+     LIMIT ${limit}`;
+}
+
 function groupedQuery(
   connection: DatabaseSync,
   options: Omit<ReturnType<typeof normalizeQuery>, "limit">,
@@ -383,9 +460,10 @@ function groupedQuery(
   const environment = endpoint === null ? "1 = 1" : "entry.provider_endpoint = ?";
   const bindings = endpoint === null ? [] : [endpoint];
   const conflictSources = accounts ? siblingProviderAccountKeysSql(connection, "entry") : "SELECT entry.provider_account_key";
+  const grouping = accounts ? paymentGrouping(connection) : null;
   const scopedEntries = `account_entries AS NOT MATERIALIZED (
     SELECT scoped_ledger.*, identity.external_account_id AS app_id, identity.provider_endpoint, identity.bound_at,
-           ${accounts ? paymentGroupSql(connection) : "scoped_ledger.external_event_id"} AS group_id,
+           ${grouping?.id ?? "scoped_ledger.external_event_id"} AS group_id,
            ${accounts ? "generation.account_id" : "NULL"} AS alipay_account_id,
            ${accounts ? "account.name" : "NULL"} AS alipay_account_name,
            ${accounts ? "generation.created_at" : "NULL"} AS account_generation_created_at
@@ -458,18 +536,6 @@ function groupedQuery(
            json_extract(facts, '$.direction') AS direction
       FROM duplicate_inputs WHERE facts IS NOT NULL
   ), ` : "";
-  // Without source filters every group in the environment qualifies. Otherwise
-  // seek by the indexed provider ID first, then verify the full account group.
-  const filterSources = predicates.length === 0 ? [] :
-    includeDuplicateVariants ? ["account_entries", "duplicate_variants"] : ["account_entries"];
-  const eligibility = filterSources.map(source => `
-    SELECT DISTINCT entry.external_event_id, entry.group_id
-      FROM ${source} AS entry
-     WHERE ${environment} AND ${predicates.join(" AND ")}`).join(" UNION ");
-  const eligible = eligibility ? `eligible_ids AS MATERIALIZED (${eligibility}), ` : "";
-  const members = eligibility ? `eligible_ids AS eligible CROSS JOIN account_entries AS entry
-        ON entry.external_event_id = eligible.external_event_id
-       AND entry.group_id = eligible.group_id` : "account_entries AS entry";
   const newAccountSource = `entry.provider_account_key GLOB '${ALIPAY_ACCOUNT_GENERATION_PREFIX}*'`;
   // Preserve the complete legacy comparator, including unactivated bindings.
   // Native account generations follow that historical prefix and use their
@@ -481,6 +547,20 @@ function groupedQuery(
        CASE WHEN ${newAccountSource} THEN entry.account_generation_created_at END,
        entry.bound_at, entry.provider_account_key`
     : "activation.sequence IS NOT NULL, activation.sequence, entry.bound_at, entry.provider_account_key";
+  // Rebound groups can have an anchor outside the filtered account.
+  const timeline = options.timeline && grouping && (!grouping.rebound || !predicates.length);
+  const filterSources = predicates.length === 0 ? [] :
+    includeDuplicateVariants ? ["account_entries", "duplicate_variants"] : ["account_entries"];
+  const eligibility = timeline
+    ? timelineGroups(grouping.source, sourceOrder, predicates.length > 0, order, cursor !== null, limit)
+    : filterSources.map(source => `
+    SELECT DISTINCT entry.external_event_id, entry.group_id
+      FROM ${source} AS entry
+     WHERE ${environment} AND ${predicates.join(" AND ")}`).join(" UNION ");
+  const eligible = eligibility ? `eligible_ids AS MATERIALIZED (${eligibility}), ` : "";
+  const members = eligibility ? `eligible_ids AS eligible CROSS JOIN account_entries AS entry
+        ON entry.external_event_id = eligible.external_event_id
+       AND entry.group_id = eligible.group_id` : "account_entries AS entry";
   const sql = `WITH ${scopedEntries}${duplicateCandidates}${eligible}members AS MATERIALIZED (
     SELECT entry.ledger_entry_id, entry.group_id, entry.occurred_at, entry.amount_cents,
            ROW_NUMBER() OVER (
@@ -569,7 +649,7 @@ function groupedQuery(
    ORDER BY selected.sort_at ${order === "asc" ? "ASC" : "DESC"} NULLS LAST, selected.group_id ${order === "asc" ? "ASC" : "DESC"}`;
   return { sql, parameters: [
     ...(includeDuplicateVariants ? bindings : []),
-    ...filterSources.flatMap(() => [...bindings, ...filterParameters]),
+    ...(timeline ? [...filterParameters, ...seek.parameters] : filterSources.flatMap(() => [...bindings, ...filterParameters])),
     ...bindings, ...groupParameters, ...seek.parameters, limit,
   ] };
 }

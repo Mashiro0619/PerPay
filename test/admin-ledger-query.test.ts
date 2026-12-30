@@ -395,6 +395,36 @@ describe("administrator grouped ledger queries", () => {
     } finally { f.close(); }
   });
 
+  it("pages the original source before later copies and uses encoded identity order on timestamp ties", () => {
+    const f = fixture();
+    try {
+      const ids = ["t", "t x", 't"', "t#", "t\\", "t0", "流水", "z"];
+      f.activate();
+      for (const id of ids) f.entry({ id });
+      f.activate();
+      for (const id of ids) f.record({ id, at: BASE + 1000 });
+      f.entry({ id: "later-only", at: BASE + 500 });
+      migrateAccountQueries(f);
+
+      const byKey = ids.toSorted((a, b) =>
+        Buffer.compare(Buffer.from(JSON.stringify(a)), Buffer.from(JSON.stringify(b))));
+      for (const sortOrder of ["asc", "desc"] as const) {
+        const seen: string[] = [];
+        let cursor: AdminLedgerQuery["cursor"] = null;
+        do {
+          const page = readAdminLedgerPage(f.owner, { environment: null, sortOrder, limit: 1, cursor });
+          const item = page.items[0]!;
+          seen.push(item.external_event_id);
+          assert.equal(item.source_record_count, item.external_event_id === "later-only" ? 1 : 2);
+          assert.ok(seen.length <= ids.length + 1);
+          cursor = page.next_cursor;
+        } while (cursor);
+        const chronological = [...byKey, "later-only"];
+        assert.deepEqual(seen, sortOrder === "asc" ? chronological : chronological.reverse());
+      }
+    } finally { f.close(); }
+  });
+
   it("keeps descending pagination stable when a later source disputes an already seen event's time", () => {
     const f = fixture();
     try {
