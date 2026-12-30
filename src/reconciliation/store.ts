@@ -16,7 +16,7 @@ import { listKeyset, listSearch } from "../database/list-query.ts";
 import { randomUUID } from "node:crypto";
 import { enqueueFirstDelivery } from "../notifications/live-target.ts";
 import { orderPageReader } from "../database/order-selection.ts";
-import { assertChangedOnce, readByKey, statementFor } from "../database/statement.ts";
+import { assertChangedOnce, readByKey, statementFor, type StoredColumns } from "../database/statement.ts";
 import { auditOrderSnapshot } from "../audit/context.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -57,7 +57,6 @@ import {
   type FinancialExceptionType,
   type FinancialOperation,
   type FinancialOperationFingerprintInput,
-  type FinancialOperationType,
   type MatchCandidate,
   type PaymentMatch,
   PAYMENT_MATCH_STATUSES,
@@ -219,74 +218,27 @@ interface CandidateFactRow {
   readonly payment_status: "UNPAID" | "CONFIRMED" | "DISPUTED";
 }
 
-interface CandidateRow {
-  readonly candidate_id: string;
-  readonly ledger_entry_id: string;
-  readonly order_id: string;
-  readonly slot_id: string;
-  readonly evidence_type: "AMOUNT_INFERRED";
-  readonly rule_version: bigint | number;
+type CandidateRow = StoredColumns<Omit<MatchCandidate, "evidence">> & {
   readonly evidence_json: string;
-  readonly candidate_fingerprint: string;
-  readonly status: MatchCandidate["status"];
-  readonly decided_by_operation_id: string | null;
-  readonly created_at: bigint | number;
-  readonly updated_at: bigint | number;
-  readonly decided_at: bigint | number | null;
-}
+};
 
-interface PaymentMatchRow {
-  readonly payment_match_id: string;
-  readonly ledger_entry_id: string;
-  readonly order_id: string;
-  readonly candidate_id: string | null;
-  readonly evidence_type: "AMOUNT_INFERRED" | "MANUAL";
+type PaymentMatchRow = StoredColumns<Omit<PaymentMatch, "evidence">> & {
   readonly evidence_json: string;
-  readonly status: PaymentMatch["status"];
-  readonly created_by_operation_id: string;
-  readonly resolved_by_operation_id: string | null;
-  readonly created_at: bigint | number;
-  readonly updated_at: bigint | number;
-  readonly resolved_at: bigint | number | null;
-}
+};
 
 interface PaymentMatchHistoryPageRow extends PaymentMatchRow {
   readonly list_sort_value: number | bigint;
   readonly event_sequence: bigint | number;
 }
 
-interface FinancialOperationRow {
-  readonly financial_operation_id: string;
-  readonly operation_key: string;
-  readonly request_fingerprint: string;
-  readonly operation_type: FinancialOperationType;
-  readonly actor_type: "SYSTEM" | "ADMIN";
-  readonly actor_id: string | null;
-  readonly order_id: string | null;
-  readonly ledger_entry_id: string | null;
-  readonly reverses_operation_id: string | null;
-  readonly reason: string | null;
-  readonly created_at: bigint | number;
-}
+type FinancialOperationRow = StoredColumns<FinancialOperation>;
 
-interface ExceptionRow {
-  readonly exception_id: string;
-  readonly provider_account_key: string;
-  readonly exception_type: FinancialExceptionType;
-  readonly ledger_entry_id: string | null;
-  readonly order_id: string | null;
-  readonly candidate_id: string | null;
-  readonly context_key: string;
+type ExceptionRow = StoredColumns<Omit<FinancialException, "details" | "resolution">> & {
   readonly details_json: string;
   readonly details_fingerprint: string;
-  readonly exception_fingerprint: string;
-  readonly status: FinancialException["status"];
-  readonly resolution_operation_id: string | null;
   readonly resolution_json: string | null;
   readonly resolution_fingerprint: string | null;
-  readonly created_at: bigint | number;
-  readonly resolved_at: bigint | number | null;
-}
+};
 
 interface OrderDecisionRow {
   readonly order_id: string;
