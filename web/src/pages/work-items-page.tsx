@@ -176,8 +176,7 @@ export function WorkItemsPage() {
     queue, page, siteId, isDesktopSplit, isPlaceholder, pending: query.isPending, demoReadOnly,
     cancelPendingSearch, toggleOne, toggleReminder,
   });
-  const detailItem = mobile?.row ?? split?.row;
-  const detailPath = detailItem && !isPlaceholder ? workItemDetailPath(detailItem, siteId) : undefined;
+  const detailPath = active && !isPlaceholder ? workItemDetailPath(active.row, siteId) : undefined;
 
   function renderDetailContent({ type, resource_id: id }: AdminWorkItem) {
     const props = { mode: "sheet" as const, hideReminderAction: true };
@@ -508,7 +507,7 @@ export function WorkItemsPage() {
                     <Button type="button" variant="outline" size="sm" onClick={() => patchParams({ visibility: "IGNORED" })}>
                       查看已忽略
                     </Button>
-                    <Button variant="outline" size="sm" render={<Link to="/accounts" />}>查看收款账号</Button>
+                    <Button variant="outline" size="sm" render={<Link to="/accounts" />} nativeButton={false}>查看收款账号</Button>
                   </div>
                 </>
               )}
@@ -615,7 +614,7 @@ export function WorkItemsPage() {
                                   variant="ghost"
                                   size="icon-xs"
                                   aria-label={label}
-                                  disabled={isPlaceholder || !rows[index]}
+                                  disabled={activeIndex < 0 || isPlaceholder || !rows[index]}
                                   onClick={() => selectAt(index)}
                                 />
                               }
@@ -636,7 +635,7 @@ export function WorkItemsPage() {
                                   type="button"
                                   variant="ghost"
                                   size="xs"
-                                  disabled={locked}
+                                  disabled={locked || activeIndex < 0}
                                   onClick={() => void handleIgnore(split.row)}
                                   className="text-muted-foreground hover:text-foreground"
                                 />
@@ -767,16 +766,16 @@ export function WorkItemsPage() {
         title={mobile?.row.type === "LEDGER_CONFLICT" ? "账本冲突" : active?.summary.title ?? "待处理"}
         description={mobile && mobile.row.type !== "LEDGER_CONFLICT" ? mobile.refText : undefined}
         position={
-          mobile ? { current: activeIndex + 1, total: rows.length } : null
+          mobile && activeIndex >= 0 ? { current: activeIndex + 1, total: rows.length } : null
         }
         fullPageTo={detailPath}
         fullPageState={{ from: "work-items" }}
         hasPrev={!!mobile && !isPlaceholder && activeIndex > 0}
-        hasNext={!!mobile && !isPlaceholder && activeIndex < rows.length - 1}
+        hasNext={!!mobile && !isPlaceholder && activeIndex >= 0 && activeIndex < rows.length - 1}
         onPrev={() => selectAt(activeIndex - 1)}
         onNext={() => mobile && selectAt(activeIndex + 1)}
         footer={
-          !demoReadOnly && mobile && !mobile.row.ended ? (
+          !demoReadOnly && mobile && activeIndex >= 0 && !mobile.row.ended ? (
             <Button
               type="button"
               variant="outline"

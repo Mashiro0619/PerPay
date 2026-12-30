@@ -317,6 +317,16 @@ test("the inbox sends one request for simultaneous shortcuts and retries the sam
   });
   await page.goto(url);
   await expect(page.getByRole("button", { name: "关联订单", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "待处理批量操作" }).click();
+  const menu = page.getByRole("menuitem", { name: /忽略当前筛选/ });
+  await expect(menu).toBeVisible();
+  expect(await page.evaluate(() =>
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "i", cancelable: true })),
+  )).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  expect(operations).toHaveLength(0);
+
   await page.evaluate(() => {
     for (let i = 0; i < 2; i++) window.dispatchEvent(new KeyboardEvent("keydown", { key: "i", cancelable: true }));
   });
@@ -370,6 +380,15 @@ test("returning to a notification in the desktop inbox closes its linked order",
   await back.click();
   await expect(drawers).toHaveCount(0);
   await expect(notification).toHaveAttribute("href", href!);
+  await expect(page).toHaveURL(list);
+
+  await page.getByText("关联订单", { exact: true }).click();
+  await expect(back).toHaveAttribute("href", href!);
+  await page.setViewportSize({ width: 390, height: 840 });
+  await expect(notification).toHaveCount(0);
+  await expect(back).toHaveAttribute("href", href!);
+  await back.click();
+  await expect(drawers).toHaveCount(0);
   await expect(page).toHaveURL(list);
 });
 

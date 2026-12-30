@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import type { AdminWorkItem } from "@/api/client";
 import { useDetailSelection, useRelatedDetails } from "@/components/detail-navigation";
@@ -6,16 +6,12 @@ import { shortcutBlocked, useWindowShortcut } from "@/hooks/use-window-shortcut"
 import { workItemDetailPath } from "@/lib/scope";
 
 function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  if (
-    target.closest(
+  if (shortcutBlocked("all")) return true;
+  if (!(target instanceof Element)) return false;
+  return (target instanceof HTMLElement && target.isContentEditable) ||
+    Boolean(target.closest(
       "input, textarea, select, [contenteditable='true'], [role='dialog'], [role='alertdialog'], [role='combobox'], [role='listbox'], [role='menu'], [data-slot='select-trigger']",
-    )
-  ) {
-    return true;
-  }
-  return shortcutBlocked("all");
+    ));
 }
 
 type Position = {
@@ -54,7 +50,7 @@ function resolveFocus<Row extends { key: string }>(
       if (next.sheetIndex !== index) next = { ...next, sheetIndex: index };
     }
   }
-  return { active, index, resolvedKey, next, redirect };
+  return { active, index, next, redirect };
 }
 
 export function useWorkFocus<Entry extends Row>({
@@ -76,9 +72,25 @@ export function useWorkFocus<Entry extends Row>({
   const [mobileSheetKey, setMobileSheetKey] = useDetailSelection();
   const relatedOpen = useRelatedDetails().length > 0;
   const [position, setPosition] = useState<Position>({ page, splitKey: null, splitIndex: 0, sheetIndex: 0 });
-  const { active, index: activeIndex, resolvedKey, next, redirect } = resolveFocus(
+  const { active: current, index, next, redirect } = resolveFocus(
     queue, position, page, mobileSheetKey, isDesktopSplit, !isPlaceholder && !pending && !relatedOpen,
   );
+
+  // A linked drawer must return to the record that opened it. Keep that
+  // parent for this page only, then advance after the last child closes.
+  const last = useRef<{ page: string; entry: Entry } | null>(null);
+  useLayoutEffect(() => {
+    if (!relatedOpen && !isPlaceholder && !pending) {
+      last.current = current ? { page, entry: current } : null;
+    } else if (last.current?.page !== page) {
+      last.current = null;
+    }
+  }, [relatedOpen, isPlaceholder, pending, page, current]);
+  const parent = relatedOpen && last.current?.page === page ? last.current.entry : null;
+  const pinned = parent && parent.key === (mobileSheetKey ?? position.splitKey) && parent.key !== current?.key;
+  const active = pinned ? parent : current;
+  const activeIndex = pinned ? -1 : index;
+  const resolvedKey = active?.key ?? null;
   const mobile = mobileSheetKey ? active ?? null : null;
   const split = isDesktopSplit && !mobileSheetKey ? active : null;
 
