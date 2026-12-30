@@ -17,6 +17,7 @@ export async function settleBatch<T, R>(items: readonly T[], submit: (item: T) =
 type ScanAccount = Pick<AlipayAccount, "id" | "name">;
 
 export async function submitManualScan(target: ScanTarget, source: "ledger" | "command") {
+  const generation = getSessionRequestGeneration();
   try {
     if ("accounts" in target) {
       await scanAccounts(target.accounts);
@@ -24,9 +25,11 @@ export async function submitManualScan(target: ScanTarget, source: "ledger" | "c
     }
     const body = target.accountId === null ? {} : { alipay_account_id: target.accountId };
     await result(api.requestLedgerScan({ body }));
+    if (generation !== getSessionRequestGeneration()) return;
     toast.add({ title: source === "ledger" ? "已提交查账请求" : "已提交即时查账请求", type: "success" });
     await refreshOperationalData();
   } catch (err) {
+    if (generation !== getSessionRequestGeneration()) return;
     toast.add({
       title: source === "ledger" ? "查账提交失败" : "提交查账失败",
       description: err instanceof Error ? err.message : undefined,

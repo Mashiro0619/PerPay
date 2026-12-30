@@ -44,6 +44,10 @@ export function planManualScan(global: ScanStatus, accounts: readonly AlipayAcco
     : !status || status.available ? { accountId } : null;
   const running = scanInFlight(status) || batch.some((a) => scanInFlight(a.manual_scan));
   const reason = target ? null : status?.unavailable_reason;
+  const missingSelection = accountId !== null && !selected && reason === "not_configured";
+  if (missingSelection || (accountId === "" && target)) {
+    return { target: null, running, reason: "unavailable", message: "所选收款账号不可用，请重新选择" };
+  }
   if (reason === "not_configured" && accounts.filter(canCollect).length > 1) {
     return { target, running, reason: "unavailable", message: "所有收款账号当前暂不可手动查账" };
   }
