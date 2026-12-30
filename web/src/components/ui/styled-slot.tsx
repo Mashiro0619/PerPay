@@ -1,5 +1,5 @@
-import type { JSX } from "react"
-import { cn } from "cn"
+import type { JSX, JSXElementConstructor } from "react"
+import { cn, type ClassValue } from "cn"
 
 type HtmlTag = keyof HTMLElementTagNameMap & keyof JSX.IntrinsicElements
 
@@ -14,6 +14,22 @@ export function styledSlot<T extends HtmlTag>(
 export function styledSlot(Tag: HtmlTag, slot: string, classes: string) {
   function Slot({ className, ...props }: { className?: string }) {
     return <Tag data-slot={slot} className={cn(classes, className)} {...props} />
+  }
+  Slot.displayName = slot
+  return Slot
+}
+
+// Resolve the primitive inside the factory so unused slots don't pull other
+// Base UI components into a page's bundle.
+/* @__NO_SIDE_EFFECTS__ */
+export function primitiveSlot<P extends object>(
+  resolve: () => JSXElementConstructor<P>,
+  slot: string,
+  ...classes: [string, ...string[]]
+): (props: P) => JSX.Element {
+  const Component = resolve()
+  function Slot(props: P & { className?: ClassValue }) {
+    return <Component data-slot={slot} {...props} className={cn(classes, props.className)} />
   }
   Slot.displayName = slot
   return Slot

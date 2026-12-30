@@ -1,6 +1,7 @@
 import * as React from "react"
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
 import { cn } from "cn"
+import { primitiveSlot } from "./styled-slot"
 
 import { useDialogRoot } from "@/hooks/use-dialog-root"
 import { Button } from "@/components/ui/button"
@@ -120,34 +121,17 @@ function DialogFooter({
   )
 }
 
-function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
-  return (
-    <DialogPrimitive.Title
-      data-slot="dialog-title"
-      className={cn(
-        "text-base leading-none font-medium",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const DialogTitle = primitiveSlot<DialogPrimitive.Title.Props>(
+  () => DialogPrimitive.Title,
+  "dialog-title",
+  "text-base leading-none font-medium"
+)
 
-function DialogDescription({
-  className,
-  ...props
-}: DialogPrimitive.Description.Props) {
-  return (
-    <DialogPrimitive.Description
-      data-slot="dialog-description"
-      className={cn(
-        "text-sm text-muted-foreground *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const DialogDescription = primitiveSlot<DialogPrimitive.Description.Props>(
+  () => DialogPrimitive.Description,
+  "dialog-description",
+  "text-sm text-muted-foreground *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground"
+)
 
 export {
   Dialog,

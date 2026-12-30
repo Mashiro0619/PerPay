@@ -1,6 +1,7 @@
 import * as React from "react"
 import { Menu as MenuPrimitive } from "@base-ui/react/menu"
 import { cn } from "cn"
+import { primitiveSlot } from "./styled-slot"
 import { ChevronRightIcon, CheckIcon } from "lucide-react"
 
 function DropdownMenu({ modal = false, ...props }: MenuPrimitive.Root.Props) {
@@ -213,18 +214,11 @@ function DropdownMenuRadioItem({
   )
 }
 
-function DropdownMenuSeparator({
-  className,
-  ...props
-}: MenuPrimitive.Separator.Props) {
-  return (
-    <MenuPrimitive.Separator
-      data-slot="dropdown-menu-separator"
-      className={cn("-mx-1 my-1 h-px bg-border", className)}
-      {...props}
-    />
-  )
-}
+const DropdownMenuSeparator = primitiveSlot<MenuPrimitive.Separator.Props>(
+  () => MenuPrimitive.Separator,
+  "dropdown-menu-separator",
+  "-mx-1 my-1 h-px bg-border"
+)
 
 export {
   DropdownMenu,

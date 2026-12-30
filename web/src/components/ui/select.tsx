@@ -3,6 +3,7 @@
 import * as React from "react"
 import { Select as SelectPrimitive } from "@base-ui/react/select"
 import { cn } from "cn"
+import { primitiveSlot } from "./styled-slot"
 import { ChevronDownIcon, CheckIcon, ChevronUpIcon } from "lucide-react"
 
 function Select<Value, Multiple extends boolean | undefined = false>({
@@ -12,25 +13,17 @@ function Select<Value, Multiple extends boolean | undefined = false>({
   return <SelectPrimitive.Root modal={modal} {...props} />
 }
 
-function SelectGroup({ className, ...props }: SelectPrimitive.Group.Props) {
-  return (
-    <SelectPrimitive.Group
-      data-slot="select-group"
-      className={cn("scroll-my-1 p-1", className)}
-      {...props}
-    />
-  )
-}
+const SelectGroup = primitiveSlot<SelectPrimitive.Group.Props>(
+  () => SelectPrimitive.Group,
+  "select-group",
+  "scroll-my-1 p-1"
+)
 
-function SelectValue({ className, ...props }: SelectPrimitive.Value.Props) {
-  return (
-    <SelectPrimitive.Value
-      data-slot="select-value"
-      className={cn("flex flex-1 text-left", className)}
-      {...props}
-    />
-  )
-}
+const SelectValue = primitiveSlot<SelectPrimitive.Value.Props>(
+  () => SelectPrimitive.Value,
+  "select-value",
+  "flex flex-1 text-left"
+)
 
 function SelectTrigger({
   className,

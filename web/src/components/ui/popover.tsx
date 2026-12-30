@@ -1,7 +1,7 @@
 import * as React from "react"
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
 import { cn } from "cn"
-import { styledSlot } from "./styled-slot"
+import { primitiveSlot, styledSlot } from "./styled-slot"
 
 function Popover({ ...props }: PopoverPrimitive.Root.Props) {
   return <PopoverPrimitive.Root data-slot="popover" {...props} />
@@ -60,28 +60,17 @@ const PopoverHeader = styledSlot(
   "flex flex-col gap-0.5 text-sm"
 )
 
-function PopoverTitle({ className, ...props }: PopoverPrimitive.Title.Props) {
-  return (
-    <PopoverPrimitive.Title
-      data-slot="popover-title"
-      className={cn("font-medium", className)}
-      {...props}
-    />
-  )
-}
+const PopoverTitle = primitiveSlot<PopoverPrimitive.Title.Props>(
+  () => PopoverPrimitive.Title,
+  "popover-title",
+  "font-medium"
+)
 
-function PopoverDescription({
-  className,
-  ...props
-}: PopoverPrimitive.Description.Props) {
-  return (
-    <PopoverPrimitive.Description
-      data-slot="popover-description"
-      className={cn("text-muted-foreground", className)}
-      {...props}
-    />
-  )
-}
+const PopoverDescription = primitiveSlot<PopoverPrimitive.Description.Props>(
+  () => PopoverPrimitive.Description,
+  "popover-description",
+  "text-muted-foreground"
+)
 
 export {
   Popover,

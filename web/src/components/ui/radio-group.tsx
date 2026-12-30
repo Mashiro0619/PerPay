@@ -1,16 +1,13 @@
 import { Radio as RadioPrimitive } from "@base-ui/react/radio"
 import { RadioGroup as RadioGroupPrimitive } from "@base-ui/react/radio-group"
 import { cn } from "cn"
+import { primitiveSlot } from "./styled-slot"
 
-function RadioGroup({ className, ...props }: RadioGroupPrimitive.Props) {
-  return (
-    <RadioGroupPrimitive
-      data-slot="radio-group"
-      className={cn("grid w-full gap-2", className)}
-      {...props}
-    />
-  )
-}
+const RadioGroup = primitiveSlot<RadioGroupPrimitive.Props>(
+  () => RadioGroupPrimitive,
+  "radio-group",
+  "grid w-full gap-2"
+)
 
 function RadioGroupItem({ className, ...props }: RadioPrimitive.Root.Props) {
   return (
