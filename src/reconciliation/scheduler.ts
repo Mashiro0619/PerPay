@@ -45,7 +45,10 @@ export interface ReconciliationSchedulerOptions {
   readonly onAutoSettled?: ((count: number) => void) | undefined;
 }
 
-const WORK_SLICE_MILLISECONDS = 16;
+// An interrupted order page must repeat its lookup. A sweep can yield at
+// any transaction boundary and keep consuming the page already in memory.
+const ORDER_SLICE_MILLISECONDS = 16;
+const SWEEP_SLICE_MILLISECONDS = 1;
 const MAXIMUM_ORDER_RETRY_DELAY_MILLISECONDS = 60_000;
 const IDENTIFIER_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -231,7 +234,7 @@ export class ReconciliationScheduler {
 
     // Each queued order gets at most one page per turn. Leave unfinished
     // work at the back, including pages whose entries remain unmatched.
-    const deadline = performance.now() + WORK_SLICE_MILLISECONDS;
+    const deadline = performance.now() + ORDER_SLICE_MILLISECONDS;
     let remaining = this.#maximumEntriesPerRun;
     let turns = this.#pendingOrders.size;
     for (const [orderId, work] of this.#pendingOrders) {
@@ -257,14 +260,16 @@ export class ReconciliationScheduler {
       }
       if (--turns === 0 || remaining <= 0 || performance.now() >= deadline) break;
     }
-    if (this.#pendingOrders.size > 0) await yieldToEventLoop();
+    if (this.#pendingOrders.size > 0 || (remaining < this.#maximumEntriesPerRun && this.#canSweep())) {
+      await yieldToEventLoop();
+    }
 
     if (this.#canSweep()) {
       // A continuation must not consume a new scan request. New receipts may
       // sort before the cursor and need a pass from the head after we finish.
       if (this.#cursor === null) this.#sweepRequested = false;
       while (!this.#stopped && processedEntries < this.#maximumEntriesPerRun) {
-        let sliceDeadline = performance.now() + WORK_SLICE_MILLISECONDS;
+        let sliceDeadline = performance.now() + SWEEP_SLICE_MILLISECONDS;
         const limit = Math.min(
           this.#batchSize,
           this.#maximumEntriesPerRun - processedEntries,
@@ -273,7 +278,7 @@ export class ReconciliationScheduler {
         try {
           while (!this.#stopped && this.#store.indexPendingPage?.()) {
             await yieldToEventLoop();
-            sliceDeadline = performance.now() + WORK_SLICE_MILLISECONDS;
+            sliceDeadline = performance.now() + SWEEP_SLICE_MILLISECONDS;
           }
           if (this.#stopped) break;
           page = this.#store.pendingLedgerPage(this.#cursor, limit);
@@ -289,7 +294,7 @@ export class ReconciliationScheduler {
             // Never yield inside the payment transaction. Finish this page
             // before moving the cursor, even if another sweep was requested.
             await yieldToEventLoop();
-            sliceDeadline = performance.now() + WORK_SLICE_MILLISECONDS;
+            sliceDeadline = performance.now() + SWEEP_SLICE_MILLISECONDS;
           }
           if (this.#stopped) break;
           try {

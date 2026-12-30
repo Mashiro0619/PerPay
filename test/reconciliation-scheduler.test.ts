@@ -205,6 +205,34 @@ describe("ReconciliationScheduler", () => {
     await observerFailure.stop();
   });
 
+  it("serves queued I/O between a requested order and background transactions without skipping a row", async t => {
+    let elapsed = 0;
+    t.mock.method(performance, "now", () => elapsed);
+    const entries = [randomUUID(), randomUUID()];
+    const seen: string[] = [];
+    const store = {
+      ...createFakeStore(entries, []),
+      reconcileOrder() {
+        seen.push("order");
+        setImmediate(() => seen.push("after-order"));
+        return { processed: 0, results: [], hasMore: false };
+      },
+      reconcileEntry(id: typeof entries[number]) {
+        seen.push(id);
+        elapsed += 4;
+        if (id === entries[0]) setImmediate(() => seen.push("after-entry"));
+        return autoSettledResult(randomUUID(), id);
+      },
+    } as unknown as ReconciliationStore;
+    const scheduler = new ReconciliationScheduler({ store });
+    try {
+      const task = scheduler.triggerOrder(randomUUID());
+      await Promise.all([task, scheduler.triggerSweep()]);
+      assert.deepEqual(seen, ["order", "after-order", entries[0], "after-entry", entries[1]]);
+      assert.equal(scheduler.health().continuationPending, false);
+    } finally { await scheduler.stop(); }
+  });
+
   it("yields to timers when pending ledger pages keep failing", async () => {
     let pageAttempts = 0;
     let stoppedForSafety = false;
