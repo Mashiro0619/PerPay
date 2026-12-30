@@ -92,31 +92,27 @@ function LedgerRecord({
   const { mode } = view;
   const { demoReadOnly } = useAuth();
   const [jsonTarget, setJsonTarget] = useState<{ title: string; value: unknown } | null>(null);
-  const source = entry.sources.find((item) => item.ledger_entry_id === ledgerEntryId);
-  const canManualLink = !placeholder && entry.manual_settlement_allowed && !demoReadOnly;
-
-  function differs(read: (record: AdminLedgerDetail["sources"][number]) => unknown) {
-    const first = entry.sources[0];
-    if (!first) return false;
-    const value = read(first);
-    return entry.sources.some((record) => read(record) !== value);
+  const first = entry.sources[0];
+  let source: AdminLedgerDetail["sources"][number] | undefined;
+  const differences = { content: false, amount: false, time: false, state: false };
+  for (const row of entry.sources) {
+    if (!source && row.ledger_entry_id === ledgerEntryId) source = row;
+    if (!first || row === first) continue;
+    differences.content ||= row.semantic_fingerprint !== first.semantic_fingerprint;
+    differences.amount ||= (row.amount_cents ?? null) !== (first.amount_cents ?? null);
+    differences.time ||= (row.occurred_at ?? null) !== (first.occurred_at ?? null);
+    differences.state ||= row.state !== first.state;
   }
-
-  const sourcesDisagree = differs((record) => record.semantic_fingerprint);
   const pendingConflict = entry.conflicts.some((item) => item.status === "OPEN");
+  const disputed = differences.content || pendingConflict;
   // Resolved incoming variants remain in the group history. Show the retained ledger record.
-  const facts = source && !sourcesDisagree && !pendingConflict ? source : entry;
+  const facts = source && !disputed ? source : entry;
+  const canManualLink = !placeholder && entry.manual_settlement_allowed && !demoReadOnly;
   const overAmountLimit = facts.direction === "CREDIT" && facts.amount_cents !== null &&
     facts.amount_cents > MAX_RECEIVED_AMOUNT_CENTS;
 
-  const amountDisplay = ledgerAmount(facts, "金额不一致");
-
+  const occurredAt = facts.occurred_at ? preciseDateTime(facts.occurred_at) : null;
   const { provider_order_no: provider, merchant_order_no: merchant, external_event_id: external } = facts;
-
-  const amountDiffersAcrossSources = differs((record) => record.amount_cents ?? null);
-  const timeDiffersAcrossSources = differs((record) => record.occurred_at ?? null);
-  const stateDiffersAcrossSources = differs((record) => record.state);
-
   const firstSettledMatch = entry.matches.find((m) => m.status === "SETTLED") ?? entry.matches[0];
 
   const actionControls = (
@@ -139,7 +135,7 @@ function LedgerRecord({
     </div>
   );
 
-  const inconsistencyAlert = !entry.content_consistent && (sourcesDisagree || pendingConflict) && (
+  const inconsistencyAlert = !entry.content_consistent && disputed && (
     <Alert variant="destructive">
       <AlertTriangleIcon aria-hidden="true" />
       <AlertTitle>同一流水的记录不一致</AlertTitle>
@@ -167,8 +163,8 @@ function LedgerRecord({
         />
         {facts.other_account && <MetaRow label="对方账户" value={facts.other_account} wrap />}
         {facts.memo && <MetaRow label="账单备注" value={facts.memo} multiline />}
-        {facts.occurred_at && (
-          <MetaRow label="入账时间" value={preciseDateTime(facts.occurred_at)} tabular />
+        {occurredAt && (
+          <MetaRow label="入账时间" value={occurredAt} tabular />
         )}
       </div>
       <Separator className="bg-border/70" />
@@ -280,7 +276,7 @@ function LedgerRecord({
     <SectionBlock
       title={`流水来源 · ${entry.sources.length}`}
       description={
-        sourcesDisagree ? "内容有差异" : "内容一致"
+        differences.content ? "内容有差异" : "内容一致"
       }
     >
       <div className="@container/sources overflow-hidden rounded-lg border bg-card">
@@ -309,13 +305,13 @@ function LedgerRecord({
                       )}
                     </div>
                   </TableCell>
-                  <TableCell className={cn(stateDiffersAcrossSources && "bg-warning/35")}>
+                  <TableCell className={cn(differences.state && "bg-warning/35")}>
                     <StatusDot label={spec.label} tone={spec.tone} className="text-xs" />
                   </TableCell>
                   <TableCell
                     className={cn(
                       "text-right text-xs tabular-nums",
-                      amountDiffersAcrossSources && "bg-warning/45 font-medium text-foreground",
+                      differences.amount && "bg-warning/45 font-medium text-foreground",
                     )}
                   >
                     {money(src.amount_cents ?? null)}
@@ -323,7 +319,7 @@ function LedgerRecord({
                   <TableCell
                     className={cn(
                       "text-xs text-muted-foreground tabular-nums @max-[33rem]/sources:col-span-full",
-                      timeDiffersAcrossSources && "bg-warning/45 text-foreground",
+                      differences.time && "bg-warning/45 text-foreground",
                     )}
                   >
                     {preciseDateTime(src.occurred_at ?? null)}
@@ -353,7 +349,7 @@ function LedgerRecord({
   );
 
   const heading = {
-    title: amountDisplay,
+    title: ledgerAmount(facts, "金额不一致"),
     context: (
       <>
         <span>支付宝流水</span>
@@ -368,10 +364,10 @@ function LedgerRecord({
             <span>{LEDGER_DIRECTION_LABEL[facts.direction] ?? facts.direction}</span>
           </>
         )}
-        {facts.occurred_at && (
+        {occurredAt && (
           <>
             <RecordDot />
-            <span>{preciseDateTime(facts.occurred_at)}</span>
+            <span>{occurredAt}</span>
           </>
         )}
       </>
