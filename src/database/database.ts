@@ -971,57 +971,47 @@ function countRuntimeSettingsDomainViolations(connection: DatabaseSync): number 
 
 function countIdentityDomainViolations(connection: DatabaseSync): number {
   if (!tableExists(connection, "api_client_keys")) return 0;
+  // The first known version need not be one. A gap shifts every
+  // following position, while activation overlap applies only to adjacent versions.
   return readViolationCount(
     connection,
-    `SELECT COUNT(*) AS violations
-       FROM (
-         SELECT config.key_version
-           FROM api_client_config AS config
-           LEFT JOIN api_client_keys AS active
-             ON active.client_id = config.client_id
-            AND active.key_version = config.key_version
-            AND active.secret_fingerprint = config.secret_fingerprint
-            AND active.retired_at IS NULL
-          WHERE active.key_version IS NULL
-            AND NOT (
-              config.key_version IS NULL AND config.secret_fingerprint IS NULL
-              AND config.enabled = 0
-              AND NOT EXISTS (SELECT 1 FROM api_client_keys WHERE client_id = config.client_id)
-            )
-
-         UNION ALL
-
-         SELECT key_version
-           FROM (
-             SELECT key_version,
-                    MIN(key_version) OVER (PARTITION BY client_id) +
-                      ROW_NUMBER() OVER (PARTITION BY client_id ORDER BY key_version) - 1
-                      AS expected_version
-               FROM api_client_keys
+    `WITH versions AS (
+       SELECT key_version,
+              MIN(key_version) OVER history + ROW_NUMBER() OVER history - 1 AS expected_version
+         FROM api_client_keys
+       WINDOW history AS (PARTITION BY client_id ORDER BY key_version ROWS UNBOUNDED PRECEDING)
+     )
+     SELECT
+       (SELECT COUNT(*)
+          FROM api_client_config AS config
+         WHERE NOT EXISTS (
+           SELECT 1 FROM api_client_keys AS active
+            WHERE active.client_id = config.client_id
+              AND active.key_version = config.key_version
+              AND active.secret_fingerprint = config.secret_fingerprint
+              AND active.retired_at IS NULL
+         )
+           AND NOT (
+             config.key_version IS NULL AND config.secret_fingerprint IS NULL
+             AND config.enabled = 0
+             AND NOT EXISTS (SELECT 1 FROM api_client_keys WHERE client_id = config.client_id)
            )
-          WHERE key_version != expected_version
-
-         UNION ALL
-
-         SELECT active.key_version
-           FROM api_client_keys AS active
-          WHERE active.retired_at IS NULL
-            AND active.key_version != (
-              SELECT MAX(latest.key_version)
-                FROM api_client_keys AS latest
-               WHERE latest.client_id = active.client_id
-            )
-
-         UNION ALL
-
-         SELECT current.key_version
-           FROM api_client_keys AS current
-           JOIN api_client_keys AS next
-             ON next.client_id = current.client_id
-            AND next.key_version = current.key_version + 1
-          WHERE current.retired_at IS NULL
-             OR current.retired_at > next.activated_at
-       )`,
+       ) +
+       (SELECT COUNT(*) FROM versions WHERE key_version != expected_version) +
+       (SELECT COUNT(*)
+          FROM api_client_keys AS active
+         WHERE active.retired_at IS NULL AND EXISTS (
+           SELECT 1 FROM api_client_keys AS newer
+            WHERE newer.client_id = active.client_id AND newer.key_version > active.key_version
+         )
+       ) +
+       (SELECT COUNT(*)
+          FROM api_client_keys AS current
+          JOIN api_client_keys AS next
+            ON next.client_id = current.client_id
+           AND next.key_version = current.key_version + 1
+         WHERE current.retired_at IS NULL OR current.retired_at > next.activated_at
+       ) AS violations`,
     "API client key",
   );
 }
