@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { ORDER_ORIGIN_LABEL, type OrderOrigin } from "../shared/order-origin.ts";
+import { ORDER_ORIGIN_LABEL } from "../shared/order-origin.ts";
 
 export interface OrderCsvOptions {
   readonly includeWebsite: boolean;
@@ -17,6 +17,12 @@ export function csvCell(value: string): string {
 
 function cents(value: unknown): bigint | "" {
   return value === null ? "" : BigInt(value as bigint | number);
+}
+
+function label(labels: Readonly<Record<string, string>>, key: unknown): string {
+  const value = labels[String(key)];
+  if (typeof value !== "string") throw new TypeError("unknown order export label");
+  return value;
 }
 
 function orderCell(value: string | bigint): string {
@@ -44,12 +50,12 @@ export function renderOrderCsv(
   if (count > limit) return null;
   if (count !== rows.length) throw new Error("incomplete order export");
 
-  const payment: Record<string, string> = {
+  const payment = {
     UNPAID: "未付款",
     CONFIRMED: "收款已确认",
     DISPUTED: "收款有争议",
   };
-  const lifecycle: Record<string, string> = {
+  const lifecycle = {
     OPEN: "开放中",
     CLOSED: "已关闭",
     EXPIRED: "已过期",
@@ -62,8 +68,8 @@ export function renderOrderCsv(
     ["应付金额（元）", row => cents(row.payable_amount_cents)],
     ["实收金额（元）", row => cents(row.received_amount_cents)],
     ["币种", row => String(row.currency)],
-    ["付款状态", row => payment[String(row.payment_status)]!],
-    ["收银台状态", row => lifecycle[String(row.checkout_status)]!],
+    ["付款状态", row => label(payment, row.payment_status)],
+    ["收银台状态", row => label(lifecycle, row.checkout_status)],
     ["创建时间（北京时间）", row => timestamp(row.created_at)],
     ["PerPay 确认时间", row => timestamp(row.confirmed_at)],
   ];
@@ -76,7 +82,7 @@ export function renderOrderCsv(
     ["收款账号名称", row => String(row.alipay_account_name ?? "")],
   );
   columns.push(
-    ["订单来源", row => ORDER_ORIGIN_LABEL[row.order_origin as OrderOrigin]],
+    ["订单来源", row => label(ORDER_ORIGIN_LABEL, row.order_origin)],
     ["调价金额（元）", row => cents(row.adjustment_cents)],
     ["实收差额（元）", row => cents(row.difference_cents)],
   );

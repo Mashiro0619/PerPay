@@ -10,6 +10,7 @@ import {
   createdDatePreset,
   beijingDate,
 } from "../src/shared/created-dates.ts";
+import { renderOrderCsv } from "../src/http/order-csv.ts";
 import { csvCell, exportOrders } from "../src/http/order-export.ts";
 import type { AppDatabase } from "../src/database/database.ts";
 import { SearchBusyError, searchRows } from "../src/database/search.ts";
@@ -323,6 +324,21 @@ describe("creation dates and order CSV", () => {
       assert.equal((await response).status, 401);
     });
   });
+  it("rejects unknown order labels instead of exporting them as amounts", () => {
+    const row = {
+      payment_status: "UNPAID", checkout_status: "OPEN", order_origin: "NATIVE",
+      requested_amount_cents: 500, payable_amount_cents: 500, received_amount_cents: null,
+      adjustment_cents: 0, difference_cents: null, created_at: 0, confirmed_at: null,
+    };
+    const options = { includeWebsite: false, includeAccount: false, limit: 1 };
+    assert.match(renderOrderCsv([row], options)!, /原生 API/u);
+    for (const key of ["payment_status", "checkout_status", "order_origin"]) {
+      for (const value of ["UNKNOWN", "constructor", null]) {
+        assert.throws(() => renderOrderCsv([{ ...row, [key]: value }], options), TypeError);
+      }
+    }
+  });
+
   it("quotes formulas/newlines, retains historical confirmation on disputes, distinguishes null/zero, and refuses over 10000", async () => {
     for (const text of ["=1+1", " +1", "-1", "@SUM(A1)", "\t1", "\r1", "\n1"])
       assert.ok(csvCell(text).startsWith(String.fromCharCode(34, 39)));
