@@ -10,7 +10,7 @@ import { ensureRuntimeMasterKeyGuard } from "../settings/master-key-guard.ts";
 import type { SettingsAuditContext } from "../settings/store.ts";
 import { SiteSecretCipher } from "../sites/crypto.ts";
 import { siteClientIdSchema, type SiteSnapshot } from "../sites/model.ts";
-import { exportSiteSecret, readSite, requiredSite, SiteError } from "../sites/store.ts";
+import { exportSiteSecret, readSite, requiredSite, SiteError } from "../sites/records.ts";
 import {
   epayConfigurationInputSchema,
   type EpayCredentialPurpose,
@@ -128,8 +128,9 @@ export class EpayStore {
 
   constructor(database: DatabaseOwner, masterKey: Uint8Array) {
     this.#database = database;
-    this.#cipher = new RuntimeSecretCipher(masterKey, database.instanceId());
-    this.#siteCipher = new SiteSecretCipher(masterKey, database.instanceId());
+    const instanceId = database.instanceId();
+    this.#cipher = new RuntimeSecretCipher(masterKey, instanceId);
+    this.#siteCipher = new SiteSecretCipher(masterKey, instanceId);
   }
 
   initializeDefaults(connection: DatabaseSync, now = Date.now()): void {

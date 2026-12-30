@@ -7,8 +7,6 @@ import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent, IdentityTransaction } from "../database/identity-store.ts";
 import { assertChangedOnce, statementFor } from "../database/statement.ts";
 import { auditChanges, auditSiteContext, redactedAuditChange, type AuditChange } from "../audit/context.ts";
-import { fingerprintApiSecret } from "../identity/service.ts";
-import { fingerprintSecret, isCanonicalSecret } from "../settings/model.ts";
 import type { SiteSecretPurpose } from "../settings/crypto.ts";
 import type { SettingsAuditContext } from "../settings/store.ts";
 import { SiteSecretCipher, merchantSecret } from "./crypto.ts";
@@ -18,10 +16,16 @@ import { checkoutLogoVersion } from "../shared/checkout-logo.ts";
 import {
   changeSiteClientIdInputSchema, fingerprintSiteClientIdChange,
   fingerprintSiteCreationPayload,
-  createSiteInputSchema, generateSiteClientId, siteClientIdSchema, siteConfigurationSchema,
+  createSiteInputSchema, generateSiteClientId, siteClientIdSchema,
   sitePolicySchema, updateSiteDefaultsInputSchema, updateSiteInputSchema,
   type SiteConfiguration, type SitePolicy, type SiteSnapshot,
 } from "./model.ts";
+import {
+  decryptSiteSecret, readPrevious, readSecret, readSite, readSitePage, recordedSite,
+  requiredSite, secretFingerprint, siteByPublicId, SiteError, siteInteger, type SecretRow,
+} from "./records.ts";
+
+export { exportSiteSecret, readSite, requiredSite, SiteError, type SiteErrorCode } from "./records.ts";
 
 type DatabaseOwner = Pick<AppDatabase, "read" | "write" | "instanceId">;
 const SITE_POLICY_AUDIT_FIELDS = ["orders.order_ttl_seconds", "orders.amount_offset_mode", "orders.allow_zero_amount_offset", "orders.amount_offset_maximum_cents", "orders.amount_reuse_cooldown_seconds", "orders.pending_order_limit",
@@ -48,33 +52,6 @@ function summarizeConfigurationForAudit(configuration: SiteConfiguration): SiteC
     policy: summarizePolicyForAudit(configuration.policy),
   };
 }
-interface SiteRow {
-  client_id: string; api_client_id: string; revision: number | bigint; configuration: string;
-  has_api_secret: number | bigint; has_webhook_secret: number | bigint;
-  webhook_key_id?: string | null;
-  api_fingerprint?: string | null;
-  api_previous_expiry?: number | bigint | null;
-  webhook_previous_expiry?: number | bigint | null;
-  created_at: number | bigint; updated_at: number | bigint; deleted_at: number | bigint | null;
-}
-interface SecretRow {
-  secret_version: number | bigint; cipher_version: number | bigint; nonce: Uint8Array;
-  ciphertext: Uint8Array; authentication_tag: Uint8Array; secret_fingerprint: string;
-}
-interface PreviousSecret extends SecretRow {
-  key_id: string;
-  key_version: number | bigint;
-  expires_at: number | bigint;
-}
-export type SiteErrorCode = "site_not_found" | "site_revision_conflict" | "site_operation_conflict" | "site_client_id_conflict" | "site_has_history" | "site_paused" | "site_order_limit_exceeded" | "site_secret_missing" | "site_collection_required" | "site_collection_invalid";
-export class SiteError extends Error {
-  readonly code: SiteErrorCode;
-  readonly retryAfterSeconds: number | undefined;
-  constructor(code: SiteErrorCode, message: string, retryAfterSeconds?: number) {
-    super(message); this.name = "SiteError"; this.code = code; this.retryAfterSeconds = retryAfterSeconds;
-  }
-}
-
 const currentRevision = statementFor("SELECT 1 FROM sites WHERE client_id=? AND revision=? AND deleted_at IS NULL");
 const advanceRevision = statementFor(`
   UPDATE sites SET revision = revision + 1, updated_at = ?
@@ -129,12 +106,7 @@ export class SiteStore {
     if (typeof search !== "string" || search.length > 128) throw new RangeError("website search is invalid");
     if (afterClientId !== null) siteClientIdSchema.parse(afterClientId);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError("website page limit is invalid");
-    return this.#database.read(connection => {
-      const rows = sitePage(connection).all({
-        $after: afterClientId, $search: search, $limit: limit,
-      }) as unknown as SiteRow[];
-      return rows.map(row => mapSite(row, connection));
-    });
+    return this.#database.read(connection => readSitePage(connection, afterClientId, limit, search));
   }
 
   checkOrderAdmission(clientId: string, now = Date.now()): void {
@@ -214,7 +186,7 @@ export class SiteStore {
       checkRevision(current.revision, parsed.revision);
       const didChange = current.apiClientId !== parsed.client_id;
       const latest = connection.prepare("SELECT max(created_at) AS at FROM site_client_id_changes WHERE client_id=?").get(clientId)?.at;
-      const writtenAt = integer(Math.max(now, current.updatedAt + 1, latest == null ? 0 : Number(latest) + 1));
+      const writtenAt = siteInteger(Math.max(now, current.updatedAt + 1, latest == null ? 0 : Number(latest) + 1));
       if (didChange) {
         requireUnusedClientId(connection, parsed.client_id);
         changed(connection.prepare("UPDATE site_api_client_ids SET is_current = 0, retired_at = ? WHERE client_id = ? AND is_current = 1 AND retired_at IS NULL")
@@ -264,7 +236,7 @@ export class SiteStore {
       const current = requiredSite(connection, clientId);
       checkRevision(current.revision, revision);
       const latest = connection.prepare("SELECT max(created_at) AS at FROM site_client_id_changes WHERE client_id=?").get(clientId)?.at;
-      now = integer(Math.max(now, current.updatedAt, latest == null ? 0 : Number(latest)));
+      now = siteInteger(Math.max(now, current.updatedAt, latest == null ? 0 : Number(latest)));
       const history = connection.prepare(
         `SELECT 1 FROM payment_orders WHERE api_client_id = ?
          UNION ALL SELECT 1 FROM archived_order_keys WHERE api_client_id = ? LIMIT 1`,
@@ -296,7 +268,7 @@ export class SiteStore {
       this.#replaceSecret(connection, current, row.secret_name, now, 0);
       appendAuditEvent(connection, { actorType: "SYSTEM", action: "site.native_key_upgraded", outcome: "SUCCESS",
         subjectType: "website", subjectId: row.client_id, occurredAt: Math.max(current.updatedAt, now),
-        details: { purpose: row.secret_name, version: integer(row.secret_version) + 1 } });
+        details: { purpose: row.secret_name, version: siteInteger(row.secret_version) + 1 } });
     }
     const cleared = connection.prepare("DELETE FROM system_metadata WHERE key='native_key_upgrade_pending'").run();
     assertChangedOnce(cleared.changes, "native key upgrade completion");
@@ -319,7 +291,7 @@ export class SiteStore {
   #replaceSecret(connection: DatabaseSync, current: SiteSnapshot, purpose: SiteSecretPurpose, now: number, graceSeconds: number) {
     const { clientId, revision } = current;
     const previous = readSecret(connection, clientId, purpose);
-    const version = previous ? integer(previous.secret_version) + 1 : 1;
+    const version = previous ? siteInteger(previous.secret_version) + 1 : 1;
     const secret = randomBytes(32).toString("base64url");
     const fingerprint = secretFingerprint(purpose, secret);
     const encrypted = this.#cipher.encrypt(clientId, purpose, version, secret);
@@ -383,7 +355,7 @@ export class SiteStore {
       if (keyId && apiKeyId(active.secretFingerprint) !== keyId) {
         const previous = readPrevious(connection, clientId, "api_secret", now);
         if (!previous || previous.key_id !== keyId || apiKeyId(previous.secret_fingerprint) !== keyId) return null;
-        return { clientId, apiClientId, keyVersion: integer(previous.key_version), secretFingerprint: previous.secret_fingerprint,
+        return { clientId, apiClientId, keyVersion: siteInteger(previous.key_version), secretFingerprint: previous.secret_fingerprint,
           secret: decryptSiteSecret(this.#cipher, clientId, "api_secret", previous) };
       }
       const row = readSecret(connection, clientId, "api_secret");
@@ -434,56 +406,9 @@ export class SiteStore {
   previousNotificationSecret(clientId: string, now: number) {
     return this.#database.read(connection => {
       const row = readPrevious(connection, clientId, "webhook_secret", now);
-      return row ? { keyId: row.key_id, secret: decryptSiteSecret(this.#cipher, clientId, "webhook_secret", row), expiresAt: integer(row.expires_at) } : null;
+      return row ? { keyId: row.key_id, secret: decryptSiteSecret(this.#cipher, clientId, "webhook_secret", row), expiresAt: siteInteger(row.expires_at) } : null;
     });
   }
-}
-
-function decryptSiteSecret(
-  cipher: SiteSecretCipher, clientId: string, purpose: SiteSecretPurpose, row: SecretRow,
-): string {
-  const plaintext = cipher.decrypt(clientId, purpose, integer(row.secret_version), {
-    cipherVersion: integer(row.cipher_version) as 1,
-    nonce: Buffer.from(row.nonce),
-    ciphertext: Buffer.from(row.ciphertext),
-    authenticationTag: Buffer.from(row.authentication_tag),
-  });
-  try {
-    const value = plaintext.toString("utf8");
-    if (!isCanonicalSecret(value) || secretFingerprint(purpose, value) !== row.secret_fingerprint) {
-      throw new Error("website secret fingerprint is invalid");
-    }
-    return merchantSecret(purpose, value);
-  } finally {
-    plaintext.fill(0);
-  }
-}
-
-/** Export only a current key, in the transaction that checks site revision and audits the download. */
-export function exportSiteSecret(
-  connection: DatabaseSync, cipher: SiteSecretCipher, clientId: string, purpose: SiteSecretPurpose,
-): string {
-  const row = readSecret(connection, clientId, purpose);
-  if (!row) throw new SiteError("site_secret_missing", "请先生成网站 API 和通知密钥。");
-  const active = purpose === "api_secret"
-    ? connection.prepare(`
-        SELECT 1 FROM api_client_keys AS key JOIN api_client_config AS config
-          ON config.client_id = key.client_id AND config.key_version = key.key_version
-          AND config.secret_fingerprint = key.secret_fingerprint
-        WHERE key.client_id = ? AND key.secret_fingerprint = ? AND key.retired_at IS NULL AND config.enabled = 1
-      `)
-    : connection.prepare(`
-        SELECT 1 FROM webhook_signing_keys WHERE client_id = ? AND secret_fingerprint = ? AND retired_at IS NULL
-      `);
-  if (!active.get(clientId, row.secret_fingerprint)) throw new Error("website export secret does not match the active signing key");
-  return decryptSiteSecret(cipher, clientId, purpose, row);
-}
-
-// Replaying a successful command must also find a site deleted since the command.
-function recordedSite(connection: DatabaseSync, clientId: string, message: string): SiteSnapshot {
-  const site = siteIncludingDeleted(connection, clientId);
-  if (!site) throw new Error(message);
-  return site;
 }
 
 // Stop at the limit. Only a full site needs the first expiry for Retry-After.
@@ -519,114 +444,6 @@ export function assertSiteCanCreate(
   }
   return site.configuration;
 }
-export function requiredSite(connection: DatabaseSync, clientId: string): SiteSnapshot {
-  const site = readSite(connection, clientId);
-  if (!site) throw new SiteError("site_not_found", "业务网站不存在。");
-  return site;
-}
-const parsedSiteConfigurationCache = new WeakMap<
-  DatabaseSync,
-  Map<string, { readonly revision: number; readonly raw: string; readonly configuration: SiteConfiguration }>
->();
-
-// Validated site configurations are JSON trees. Copy mutable containers, keeping
-// primitive values such as embedded logos and custom CSS out of the clone buffer.
-function configurationDraft<T>(value: T): T {
-  if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map(configurationDraft) as T;
-  const copy = { ...value };
-  for (const key in copy) {
-    if (!Object.hasOwn(copy, key)) continue;
-    const child = copy[key];
-    if (child && typeof child === "object") copy[key] = configurationDraft(child);
-  }
-  return copy;
-}
-
-function mapSite(row: SiteRow, connection: DatabaseSync): SiteSnapshot {
-  let cache = parsedSiteConfigurationCache.get(connection);
-  if (!cache) {
-    cache = new Map();
-    parsedSiteConfigurationCache.set(connection, cache);
-  }
-  const revision = integer(row.revision);
-  const apiClientId = siteClientIdSchema.parse(row.api_client_id);
-  const raw = row.configuration;
-  let entry = cache.get(row.client_id);
-  if (!entry || entry.revision !== revision || entry.raw !== raw) {
-    const configuration = siteConfigurationSchema.parse(JSON.parse(raw));
-    if (!entry && cache.size >= 512) cache.delete(cache.keys().next().value!);
-    entry = { revision, raw, configuration };
-    cache.set(row.client_id, entry);
-  }
-  return {
-    clientId: row.client_id,
-    apiClientId,
-    revision,
-    // Callers can edit returned drafts. Only this private cache owns the parsed value.
-    configuration: configurationDraft(entry.configuration),
-    secrets: { api_secret: Boolean(row.has_api_secret), webhook_secret: Boolean(row.has_webhook_secret) },
-    webhookKeyId: typeof row.webhook_key_id === "string" ? row.webhook_key_id : null,
-    apiKeyId: row.api_fingerprint ? apiKeyId(row.api_fingerprint) : null,
-    apiPreviousExpiresAt: row.api_previous_expiry == null ? null : integer(row.api_previous_expiry),
-    webhookPreviousExpiresAt: row.webhook_previous_expiry == null ? null : integer(row.webhook_previous_expiry),
-    createdAt: integer(row.created_at),
-    updatedAt: integer(row.updated_at),
-    deletedAt: row.deleted_at === null ? null : integer(row.deleted_at),
-  };
-}
-
-function siteSelect(withGrace: boolean) {
-  const grace = withGrace
-    ? `(SELECT expires_at FROM site_secret_grace WHERE client_id=site.client_id AND secret_name='api_secret') AS api_previous_expiry,
-       (SELECT expires_at FROM site_secret_grace WHERE client_id=site.client_id AND secret_name='webhook_secret') AS webhook_previous_expiry,`
-    : "";
-  return `SELECT site.*, public.api_client_id,
-    api.secret_fingerprint AS api_fingerprint,
-    api.client_id IS NOT NULL AS has_api_secret,
-    EXISTS(SELECT 1 FROM site_secrets WHERE client_id = site.client_id AND secret_name = 'webhook_secret') AS has_webhook_secret,
-    ${grace}
-    (SELECT key_id FROM webhook_signing_keys WHERE client_id = site.client_id AND retired_at IS NULL LIMIT 1) AS webhook_key_id
-    FROM sites AS site
-    LEFT JOIN site_api_client_ids AS public ON public.client_id = site.client_id AND public.is_current = 1
-    LEFT JOIN site_secrets AS api ON api.client_id = site.client_id AND api.secret_name = 'api_secret'`;
-}
-
-// A rollback can reuse SQLite's schema version for unrelated DDL. Trust the
-// v55 table only after observing it outside a transaction.
-const committedGrace = new WeakSet<DatabaseSync>();
-const graceTable = statementFor("PRAGMA main.table_list(site_secret_grace)");
-function siteQuery(filter: string) {
-  const current = statementFor(`${siteSelect(true)} ${filter}`);
-  const legacy = statementFor(`${siteSelect(false)} ${filter}`);
-  return (db: DatabaseSync) => {
-    if (!committedGrace.has(db)) {
-      if (graceTable(db).get()?.type !== "table") return legacy(db);
-      if (!db.isTransaction) committedGrace.add(db);
-    }
-    return current(db);
-  };
-}
-
-function siteLookup(condition: string) {
-  const query = siteQuery(`WHERE ${condition}`);
-  return (db: DatabaseSync, id: string): SiteSnapshot | null => {
-    const row = query(db).get(id) as unknown as SiteRow | undefined;
-    return row ? mapSite(row, db) : null;
-  };
-}
-
-export const readSite = siteLookup("site.client_id = ? AND site.deleted_at IS NULL");
-const siteIncludingDeleted = siteLookup("site.client_id = ?");
-const siteByPublicId = siteLookup("public.api_client_id = ? AND public.retired_at IS NULL AND site.deleted_at IS NULL");
-const sitePage = siteQuery(`
-  WHERE site.deleted_at IS NULL AND ($after IS NULL OR site.client_id > $after)
-    AND ($search = '' OR instr(lower(site.client_id), lower($search)) > 0
-      OR instr(lower(public.api_client_id), lower($search)) > 0
-      OR instr(lower(json_extract(site.configuration, '$.name')), lower($search)) > 0)
-  ORDER BY site.client_id LIMIT $limit
-`);
-
 function requireUnusedClientId(connection: DatabaseSync, clientId: string): void {
   const occupied = connection.prepare(`SELECT 1 FROM sites WHERE client_id = ?
     UNION ALL SELECT 1 FROM api_client_config WHERE client_id = ?
@@ -653,31 +470,13 @@ function resolveSiteCollection(connection: DatabaseSync, configuration: SiteConf
 function readDefaults(connection: DatabaseSync): { revision: number; policy: SitePolicy } {
   const row = connection.prepare("SELECT revision, policy FROM site_defaults WHERE singleton_key = 1").get() as { revision: number | bigint; policy: string } | undefined;
   if (!row) throw new Error("website defaults are missing");
-  return { revision: integer(row.revision), policy: sitePolicySchema.parse(JSON.parse(row.policy)) };
-}
-const currentSecret = statementFor("SELECT * FROM site_secrets WHERE client_id = ? AND secret_name = ?");
-const previousSecret = statementFor(`
-  SELECT * FROM site_secret_grace WHERE client_id = ? AND secret_name = ? AND expires_at > ?
-`);
-function readSecret(connection: DatabaseSync, clientId: string, purpose: SiteSecretPurpose): SecretRow | undefined {
-  return currentSecret(connection).get(clientId, purpose) as unknown as SecretRow | undefined;
-}
-function readPrevious(connection: DatabaseSync, clientId: string, purpose: SiteSecretPurpose, now: number) {
-  return previousSecret(connection).get(clientId, purpose, now) as unknown as PreviousSecret | undefined;
-}
-function integer(value: number | bigint): number {
-  const result = Number(value);
-  if (!Number.isSafeInteger(result) || result < 0) throw new Error("invalid website integer");
-  return result;
+  return { revision: siteInteger(row.revision), policy: sitePolicySchema.parse(JSON.parse(row.policy)) };
 }
 function checkRevision(actual: number, expected: number): void {
   if (!Number.isSafeInteger(expected) || expected < 0 || actual !== expected) throw new SiteError("site_revision_conflict", "网站配置已变更，请刷新后重试。");
 }
 function changed(changes: number | bigint): void {
   if (Number(changes) !== 1) throw new SiteError("site_revision_conflict", "网站配置已变更，请刷新后重试。");
-}
-function secretFingerprint(purpose: SiteSecretPurpose, value: string): string {
-  return purpose === "api_secret" ? fingerprintApiSecret(value) : fingerprintSecret(value, "webhook-signing-key");
 }
 function auditSite(connection: DatabaseSync, audit: SettingsAuditContext, action: string, clientId: string, now: number, details: Record<string, unknown>, changes: readonly AuditChange[] = []): void {
   appendAuditEvent(connection, { occurredAt: now, actorType: "ADMIN", actorId: audit.actorId, action, outcome: "SUCCESS", subjectType: "website", subjectId: clientId, requestId: audit.requestId, remoteAddressHash: audit.remoteAddressHash, details,
@@ -687,7 +486,7 @@ function auditSite(connection: DatabaseSync, audit: SettingsAuditContext, action
 export function syncSiteSigningKey(connection: DatabaseSync, clientId: string, fingerprint: string, now: number): string {
   const active = connection.prepare("SELECT key_version, site_key_version, key_id, secret_fingerprint, activated_at FROM webhook_signing_keys WHERE client_id = ? AND retired_at IS NULL").get(clientId) as { key_version: number | bigint; site_key_version: number | bigint; key_id: string; secret_fingerprint: string; activated_at: number | bigint } | undefined;
   if (active?.secret_fingerprint === fingerprint) return active.key_id;
-  const timestamp = Math.max(now, active ? integer(active.activated_at) : now);
+  const timestamp = Math.max(now, active ? siteInteger(active.activated_at) : now);
   if (active) {
     const retired = connection.prepare(`
       UPDATE webhook_signing_keys SET retired_at = ?
@@ -701,7 +500,7 @@ export function syncSiteSigningKey(connection: DatabaseSync, clientId: string, f
     INSERT INTO webhook_signing_keys(
       client_id, site_key_version, key_version, key_id, secret_fingerprint, activated_at, retired_at
     ) VALUES (?, ?, ?, ?, ?, ?, NULL)
-  `).run(clientId, active ? integer(active.site_key_version) + 1 : 1, next.version, keyId, fingerprint, timestamp);
+  `).run(clientId, active ? siteInteger(active.site_key_version) + 1 : 1, next.version, keyId, fingerprint, timestamp);
   assertChangedOnce(inserted.changes, "site signing key activation");
   return keyId;
 }
