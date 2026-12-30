@@ -7,17 +7,25 @@ import { apiError, json } from "./fixtures";
 import { deleteCheckoutAsset, uploadCheckoutAsset } from "../src/lib/checkout-asset-upload";
 
 describe("administrator API boundary", () => {
-  it("cancels old session requests without preventing requests from the next session", async () => {
+  it.each([false, true])("cancels old requests without affecting the next session (wrapped fetch: %s)", async (wrapped) => {
     let finish: (response: Response) => void = () => {};
-    const fetchMock = vi.fn((request: Request) => request.method === "PUT"
+    const fetchMock = vi.fn((request: Request, _init?: RequestInit) => request.method === "PUT"
       ? new Promise<Response>((resolve) => { finish = resolve; }) : Promise.resolve(json({ data: [] })));
     vi.stubGlobal("fetch", fetchMock);
-    const pending = result(api.updateBackupSettings({ body: { revision: 1, interval_seconds: 3600, keep_count: 7 } }));
+    const send = client.getConfig().fetch!;
+    const extra = new AbortController();
+    const pending = result(api.updateBackupSettings({
+      body: { revision: 1, interval_seconds: 3600, keep_count: 7 },
+      ...(wrapped ? { fetch: (input) => send(input, { signal: extra.signal }) } : {}),
+    }));
     const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
     await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
-    const signal = fetchMock.mock.calls[0]![0].signal;
+    const [request, init] = fetchMock.mock.calls[0]!;
+    const sent = new Request(request, init);
     invalidateSessionRequests();
-    expect(signal.aborted).toBe(true);
+    expect(request.signal.aborted).toBe(true);
+    expect(sent.signal.aborted).toBe(true);
+    expect(extra.signal.aborted).toBe(false);
     finish(json({ data: { revision: 2 } }));
     await rejected;
     await expect(result(api.listAdministratorOrders())).resolves.toEqual({ data: [] });
