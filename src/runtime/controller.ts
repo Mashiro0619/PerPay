@@ -65,6 +65,8 @@ interface RuntimeControllerOptions {
   readonly accountById?: ((accountId: string) => AlipayAccountSnapshot | null) | undefined;
 }
 
+type Transition = "settings" | "accounts";
+
 interface ReconciliationWorker {
   readonly scheduler: ReconciliationScheduler;
   readonly paymentRevision: number;
@@ -88,7 +90,7 @@ export class RuntimeController {
   #pausedReconciliationHealth: RevisionedReconciliationHealth | null = null;
   #started = false;
   #shutdown: Promise<void> | null = null;
-  #transitioning = false;
+  #transition: Transition | null = null;
   #pauseVersion = 0;
   #mutation: Promise<void> = Promise.resolve();
 
@@ -119,7 +121,7 @@ export class RuntimeController {
   beginPaymentTransition(): Promise<void> {
     if (this.#shutdown) return Promise.reject(new Error("runtime controller is stopped"));
     this.#pauseVersion++;
-    this.#transitioning = true;
+    this.#transition = "settings";
     this.#accountWorkers.invalidate();
     return this.#enqueue(() => this.#pause());
   }
@@ -133,8 +135,9 @@ export class RuntimeController {
   applyAccounts(accountId: string): Promise<void> {
     const resume = this.#accountWorkers.resume(accountId);
     return this.#enqueue(async () => {
-      if (!resume() || !this.#snapshot || this.#transitioning || this.#shutdown) return;
-      await this.#applySnapshot(this.#snapshot, this.#pauseVersion, true);
+      // Only a matching settings snapshot may reopen a global pause.
+      if (!resume() || !this.#snapshot || this.#transition === "settings" || this.#shutdown) return;
+      await this.#applySnapshot(this.#snapshot, this.#pauseVersion, "accounts");
     });
   }
 
@@ -166,7 +169,7 @@ export class RuntimeController {
     const lastSuccessAt = health?.lastSuccessAt ?? null;
     const changing = this.#accountWorkers.changing(accountId);
     const ready = Boolean(account?.enabled && account.configured && health &&
-      !changing && !this.#transitioning && !this.#shutdown && health.state !== "stopped" &&
+      !changing && !this.#transition && !this.#shutdown && health.state !== "stopped" &&
       // Compensation progress preserves the last completed normal coverage.
       // The scheduler retains normal catch-up and actual errors separately.
       (health.lastErrorCode === null || health.lastErrorCode === "compensation_continuation") &&
@@ -193,7 +196,7 @@ export class RuntimeController {
   status(includeAccounts = false): PaymentRuntimeStatus {
     const revision = this.#snapshot?.paymentRevision ?? 0;
     const accounts = this.#services.accounts();
-    const status = paymentRuntimeStatus(accounts, revision, this.#transitioning);
+    const status = paymentRuntimeStatus(accounts, revision, this.#transition !== null);
     if (!includeAccounts) return status;
     return Object.freeze({ ...status, accountHealthById: this.accountHealthMap(accounts) });
   }
@@ -237,7 +240,7 @@ export class RuntimeController {
   }
 
   ledgerManualScan(accountId?: string): LedgerManualScanStatus {
-    const blocked = this.#shutdown || !this.#started ? "stopped" : this.#transitioning ? "transitioning" : null;
+    const blocked = this.#shutdown || !this.#started ? "stopped" : this.#transition ? "transitioning" : null;
     return this.#accountWorkers.manualStatus(accountId, blocked);
   }
 
@@ -250,7 +253,7 @@ export class RuntimeController {
 
   #isCurrentWorker(worker: AccountWorker) {
     const id = worker.account.id;
-    return !this.#shutdown && !this.#transitioning && !this.#accountWorkers.changing(id) &&
+    return !this.#shutdown && !this.#transition && !this.#accountWorkers.changing(id) &&
       this.#accountWorkers.get(id) === worker;
   }
 
@@ -296,7 +299,7 @@ export class RuntimeController {
   }
 
   #activeWebhook(): WebhookWorker {
-    if (this.#shutdown || this.#transitioning || !this.#webhook) {
+    if (this.#shutdown || this.#transition || !this.#webhook) {
       throw new WebhookStoreError("webhook_unavailable", "通知投递服务未运行");
     }
     return this.#webhook;
@@ -384,15 +387,15 @@ export class RuntimeController {
       activeProviderAccountKey: account.providerAccountKey, paymentRevision: account.revision }, account.providerAccountKey, account.id);
   }
 
-  async #applySnapshot(snapshot: InstanceRuntimeSettingsSnapshot, pauseVersion: number, forceInitializeOrders = false) {
+  async #applySnapshot(snapshot: InstanceRuntimeSettingsSnapshot, pauseVersion: number, source: Transition = "settings") {
     const previous = this.#snapshot;
     const paymentChanged = previous?.paymentRevision !== snapshot.paymentRevision;
     const { stop: workersToStop, start: accountsToStart } = this.#accountWorkers.replacements(
       this.#services.accounts(), paymentChanged,
     );
-    if (paymentChanged || workersToStop.size || accountsToStart.length) this.#transitioning = true;
+    if (paymentChanged || workersToStop.size || accountsToStart.length) this.#transition = source;
     try {
-      if (paymentChanged || forceInitializeOrders) this.#services.orders.initialize();
+      if (paymentChanged || source === "accounts") this.#services.orders.initialize();
       for (const id of workersToStop) await this.#accountWorkers.pause(id);
       if (!this.#reconciliationWorker && this.#started && !this.#shutdown) {
         const scheduler = this.#createReconciliationScheduler(snapshot.paymentRevision);
@@ -413,11 +416,11 @@ export class RuntimeController {
       this.#accountWorkers.discardPaused();
       // A later pause closes admission immediately, before its queued stop runs.
       if (this.#pauseVersion === pauseVersion) {
-        this.#transitioning = false;
+        this.#transition = null;
         this.#webhook?.drain();
       }
     } catch (error) {
-      this.#transitioning = true;
+      if (this.#pauseVersion === pauseVersion) this.#transition = source;
       await this.#accountWorkers.retryStops();
       if (workersToStop.size > 0) {
         throw new Error(`runtime replacement failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
@@ -596,7 +599,7 @@ export class RuntimeController {
       epay: this.#services.epay,
       activity: this.#services.activity,
       clock: this.#clock,
-      canDispatch: () => this.#webhook === worker && !this.#shutdown && !this.#transitioning,
+      canDispatch: () => this.#webhook === worker && !this.#shutdown && !this.#transition,
       onError: (event, error, details) => this.#logError(event, error, details),
     });
     this.#webhook = worker;

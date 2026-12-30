@@ -331,7 +331,8 @@ it("does not replace a ledger worker that still cannot flush its stopped schedul
   let blocked = true, oldStopAttempts = 0;
   t.mock.method(LedgerIngestScheduler.prototype, "start", function (this: LedgerIngestScheduler) { workers.push(this); });
   t.mock.method(LedgerIngestScheduler.prototype, "stop", async function (this: LedgerIngestScheduler) {
-    if (this === workers[0]) { oldStopAttempts++; if (blocked) throw new Error("unpersisted schedule"); }
+    if (this === workers[0]) oldStopAttempts++;
+    if (blocked) throw new Error("unpersisted schedule");
   });
   t.mock.method(ReconciliationScheduler.prototype, "start", async () => {});
   t.mock.method(WebhookScheduler.prototype, "start", async () => {});
@@ -353,10 +354,24 @@ it("does not replace a ledger worker that still cannot flush its stopped schedul
     assert.equal(oldStopAttempts, 2, "rollback must retry the same worker, not silently discard it");
     assert.equal(runtime.status().transitioning, true);
     blocked = false;
+    await runtime.applyAccounts("default");
+    assert.equal(runtime.status().transitioning, true, "account changes cannot reopen a global transition");
     await runtime.apply(updated);
     assert.equal(workers.length, 2);
     assert.equal(oldStopAttempts, 3);
     assert.equal(runtime.status().transitioning, false);
+
+    blocked = true;
+    await assert.rejects(runtime.beginAccountTransition("default"), /unpersisted schedule/);
+    await assert.rejects(runtime.applyAccounts("default"), /runtime replacement failed/);
+    assert.equal(runtime.status().transitioning, true);
+    assert.equal(workers.length, 2);
+    blocked = false;
+    await runtime.beginAccountTransition("default");
+    await runtime.applyAccounts("default");
+    assert.equal(runtime.status().transitioning, false, "the next account save can recover its own failed transition");
+    assert.equal(workers.length, 3);
+    assert.equal(runtime.ledgerManualScan("default").available, true);
   } finally { blocked = false; await runtime.stop(); }
 });
 
