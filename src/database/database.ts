@@ -1043,108 +1043,60 @@ function countOrderDomainViolations(connection: DatabaseSync): number {
   const legacyProfilePredicate = `WHERE NOT EXISTS (SELECT 1 FROM collection_profile_provider_accounts AS link
          JOIN alipay_account_generations AS generation USING(provider_account_key)
          WHERE link.profile_id = profile.profile_id AND generation.account_id = profile.alipay_account_id)`;
-  const row = connection
-    .prepare(
-      `SELECT COUNT(*) AS violations
-         FROM (
-           SELECT orders.order_id AS subject
-             FROM payment_orders AS orders
-             LEFT JOIN checkout_sessions AS checkout ON checkout.order_id = orders.order_id
-             LEFT JOIN amount_slots AS slot ON slot.order_id = orders.order_id
-            WHERE checkout.order_id IS NULL
-               OR slot.order_id IS NULL
-               OR slot.collection_profile_id != orders.collection_profile_id
-               OR slot.payable_amount_cents != orders.payable_amount_cents
-               OR slot.occupied_from != orders.eligible_from
-               OR (
-                 orders.checkout_status = 'OPEN' AND
-                 (slot.released_at IS NOT NULL OR slot.release_reason IS NOT NULL)
-               )
-               OR (
-                 orders.checkout_status IN ('CLOSED', 'EXPIRED') AND
-                 (
-                   slot.released_at IS NOT orders.closed_at OR
-                   slot.release_reason != orders.checkout_status
-                 )
-               )
-
-           UNION ALL
-
-           SELECT orders.order_id AS subject
-             FROM payment_orders AS orders
-             LEFT JOIN order_events AS event ON event.order_id = orders.order_id
-            GROUP BY orders.order_id, orders.version
-           HAVING COUNT(event.event_id) != orders.version
-               OR MIN(event.sequence) != 1
-               OR MAX(event.sequence) != orders.version
-
-           UNION ALL
-
-           SELECT ordered.slot_id AS subject
-             FROM (
-               SELECT
-                 slot_id,
-                 generation,
-                 occupied_from,
-                 ROW_NUMBER() OVER (
-                   PARTITION BY alipay_account_id, payable_amount_cents ORDER BY generation
-                 ) AS position,
-                 LAG(generation) OVER (
-                   PARTITION BY alipay_account_id, payable_amount_cents ORDER BY generation
-                 ) AS previous_generation,
-                 LAG(released_at) OVER (
-                   PARTITION BY alipay_account_id, payable_amount_cents ORDER BY generation
-                 ) AS previous_released_at
-               FROM amount_slots
-             ) AS ordered
-            WHERE
-              (ordered.position = 1 AND ${legacyArchived ? "ordered.generation < 1" : "ordered.generation != 1"}) OR
-              (
-                ordered.position > 1 AND
-                (
-                  ordered.generation != ordered.previous_generation + 1 OR
-                  ordered.previous_released_at IS NULL OR
-                  ordered.previous_released_at > ordered.occupied_from
-                )
-              )
-
-           UNION ALL
-
-           SELECT 'active_profile' AS subject
-            WHERE EXISTS (SELECT 1 FROM collection_profiles AS profile ${legacyProfilePredicate})
-              AND NOT EXISTS (SELECT 1 FROM active_collection_profile WHERE singleton_key = 1)
-
-           UNION ALL
-
-           SELECT 'activation_head' AS subject
-             FROM active_collection_profile AS active
-            WHERE NOT EXISTS (
-              SELECT 1
-                FROM collection_profile_activations AS activation
-               WHERE activation.sequence = (
-                 SELECT MAX(sequence) FROM collection_profile_activations
-               )
-                 AND activation.profile_id = active.profile_id
-                 AND activation.activated_at = active.activated_at
-            )
-
-           UNION ALL
-
-           SELECT 'checkout_token_key' AS subject
-            WHERE (SELECT COUNT(*) FROM checkout_token_keys WHERE retired_at IS NULL) != 1
-
-           UNION ALL
-
-           SELECT 'order_clock' AS subject
-            WHERE (SELECT COUNT(*) FROM order_clock WHERE singleton_key = 1) != 1
-         )`,
+  return readViolationCount(connection, `
+    WITH ordered_slots AS (
+      SELECT generation, occupied_from,
+             ROW_NUMBER() OVER history AS position,
+             LAG(generation) OVER history AS previous_generation,
+             LAG(released_at) OVER history AS previous_release
+        FROM amount_slots
+      WINDOW history AS (PARTITION BY alipay_account_id, payable_amount_cents ORDER BY generation)
     )
-    .get() as { violations: bigint | number };
-  const violations = Number(row.violations);
-  if (!Number.isSafeInteger(violations) || violations < 0) {
-    throw new Error("domain integrity violation count is invalid");
-  }
-  return violations;
+    SELECT
+      (SELECT COUNT(*)
+         FROM payment_orders AS orders
+         LEFT JOIN checkout_sessions AS checkout ON checkout.order_id = orders.order_id
+         LEFT JOIN amount_slots AS slot ON slot.order_id = orders.order_id
+        WHERE checkout.order_id IS NULL
+           OR slot.order_id IS NULL
+           OR slot.collection_profile_id != orders.collection_profile_id
+           OR slot.payable_amount_cents != orders.payable_amount_cents
+           OR slot.occupied_from != orders.eligible_from
+           OR (orders.checkout_status = 'OPEN' AND
+               (slot.released_at IS NOT NULL OR slot.release_reason IS NOT NULL))
+           OR (orders.checkout_status IN ('CLOSED', 'EXPIRED') AND
+               (slot.released_at IS NOT orders.closed_at OR slot.release_reason != orders.checkout_status))
+      ) +
+      (SELECT COUNT(*)
+         FROM payment_orders AS orders
+        WHERE (orders.version, 1, orders.version) != (
+          SELECT COUNT(event_id), MIN(sequence), MAX(sequence)
+            FROM order_events
+           WHERE order_id = orders.order_id
+        )
+      ) +
+      (SELECT COUNT(*) FROM ordered_slots
+        WHERE (position = 1 AND ${legacyArchived ? "generation < 1" : "generation != 1"})
+           OR (position > 1 AND (
+             generation != previous_generation + 1 OR
+             previous_release IS NULL OR previous_release > occupied_from
+           ))
+      ) +
+      (EXISTS (SELECT 1 FROM collection_profiles AS profile ${legacyProfilePredicate})
+       AND NOT EXISTS (SELECT 1 FROM active_collection_profile WHERE singleton_key = 1)) +
+      (SELECT COUNT(*)
+         FROM active_collection_profile AS active
+        WHERE NOT EXISTS (
+          SELECT 1 FROM collection_profile_activations AS activation
+           WHERE activation.sequence = (SELECT MAX(sequence) FROM collection_profile_activations)
+             AND activation.profile_id = active.profile_id
+             AND activation.activated_at = active.activated_at
+        )
+      ) +
+      ((SELECT COUNT(*) FROM checkout_token_keys WHERE retired_at IS NULL) != 1) +
+      ((SELECT COUNT(*) FROM order_clock WHERE singleton_key = 1) != 1)
+      AS violations
+  `);
 }
 
 // Resolve both directions of the relationship. Every rejected observation
@@ -2157,11 +2109,11 @@ function countWebhookDomainViolations(connection: DatabaseSync): number {
   return targetViolations + targetCommitmentViolations + deliveryViolations + attemptViolations;
 }
 
-function readViolationCount(connection: DatabaseSync, sql: string, label: string): number {
+function readViolationCount(connection: DatabaseSync, sql: string, label?: string): number {
   const row = connection.prepare(sql).get() as { violations: bigint | number };
   const violations = Number(row.violations);
   if (!Number.isSafeInteger(violations) || violations < 0) {
-    throw new Error(`${label} domain integrity violation count is invalid`);
+    throw new Error(`${label ? label + " " : ""}domain integrity violation count is invalid`);
   }
   return violations;
 }
