@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { serviceFacts } from "@/lib/system-health";
 import { Link, useNavigate } from "react-router";
@@ -851,6 +851,61 @@ export function SystemPage() {
   );
 }
 
+// Both layouts share the pending names, including while resizing. The table owns
+// the lifetime, and only the buttons for the affected file need to render again.
+function createBackupDownloads() {
+  const pending = new Set<string>();
+  const listeners = new Set<() => void>();
+
+  function subscribe(listener: () => void) {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }
+
+  async function start({ name, sha256 }: BackupFile) {
+    if (pending.has(name)) return;
+    if (!sha256) {
+      toast.add({ title: "备份缺少校验信息，无法下载", type: "warning" });
+      return;
+    }
+    pending.add(name);
+    try {
+      for (const notify of listeners) notify();
+      const blob = await downloadManagedBackupFile(name, sha256, new AbortController().signal);
+      triggerBlobDownload(blob, name);
+      toast.add({ title: "备份下载已开始", type: "success" });
+    } catch (err) {
+      toastError("下载失败", err);
+    } finally {
+      pending.delete(name);
+      for (const notify of listeners) notify();
+    }
+  }
+
+  return { subscribe, start, has: (name: string) => pending.has(name) };
+}
+
+function BackupDownload({ downloads, file, variant }: {
+  downloads: ReturnType<typeof createBackupDownloads>;
+  file: BackupFile;
+  variant: "ghost" | "outline";
+}) {
+  const pending = useSyncExternalStore(downloads.subscribe, () => downloads.has(file.name), () => false);
+  const Icon = pending ? Spinner : DownloadIcon;
+  return (
+    <Button
+      type="button"
+      variant={variant}
+      size="xs"
+      disabled={!file.sha256 || pending}
+      onClick={() => void downloads.start(file)}
+    >
+      <Icon data-icon="inline-start" aria-hidden="true" />
+      下载
+    </Button>
+  );
+}
+
 const BackupTable = memo(function BackupTable({
   files, loading, showActions, busy, onAction,
 }: {
@@ -862,45 +917,11 @@ const BackupTable = memo(function BackupTable({
 }) {
   const { demoReadOnly, restoreHold } = useAuth();
   const { copy: copyChecksum } = useClipboardCopy("menu");
-  const [downloads, setDownloads] = useState<string[]>([]);
+  const [downloads] = useState(createBackupDownloads);
   const totalBytes = useMemo(
     () => files.reduce((sum, file) => sum + (file.size_bytes ?? 0), 0),
     [files],
   );
-
-  const handleDownloadBackup = async (file: BackupFile) => {
-    if (!file.sha256) {
-      toast.add({ title: "备份缺少校验信息，无法下载", type: "warning" });
-      return;
-    }
-    setDownloads(pending => [...pending, file.name]);
-    try {
-      const blob = await downloadManagedBackupFile(file.name, file.sha256, new AbortController().signal);
-      triggerBlobDownload(blob, file.name);
-      toast.add({ title: "备份下载已开始", type: "success" });
-    } catch (err) {
-      toastError("下载失败", err);
-    } finally {
-      setDownloads(pending => pending.filter(name => name !== file.name));
-    }
-  };
-
-  function downloadButton(file: BackupFile, variant: "ghost" | "outline") {
-    const pending = downloads.includes(file.name);
-    const Icon = pending ? Spinner : DownloadIcon;
-    return (
-      <Button
-        type="button"
-        variant={variant}
-        size="xs"
-        disabled={!file.sha256 || pending}
-        onClick={() => void handleDownloadBackup(file)}
-      >
-        <Icon data-icon="inline-start" aria-hidden="true" />
-        下载
-      </Button>
-    );
-  }
 
   const backupCols = useMemo<ColumnDef<BackupFile>[]>(
     () => [
@@ -948,7 +969,7 @@ const BackupTable = memo(function BackupTable({
         className: "w-[120px]",
         cell: (f) => (
           <div className="flex items-center justify-end gap-1">
-            {downloadButton(f, "ghost")}
+            <BackupDownload downloads={downloads} file={f} variant="ghost" />
             {Boolean(f.sha256) && (
               <DropdownMenu>
                 <DropdownMenuTrigger
@@ -1050,7 +1071,7 @@ const BackupTable = memo(function BackupTable({
       }}
       renderMobileActions={(f) => (
         <div className="flex flex-wrap items-center gap-1.5 px-3 pb-3">
-          {downloadButton(f, "outline")}
+          <BackupDownload downloads={downloads} file={f} variant="outline" />
           {showActions && (
             <>
               <Button

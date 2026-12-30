@@ -138,4 +138,15 @@ it("keeps every pending backup download disabled until that file settles", async
   expect(second).toBeDisabled();
   await act(async () => downloads[1]!(apiError("backup_changed", "文件已变化")));
   await waitFor(() => expect(second).toBeEnabled());
+
+  // Two activations may occur before React commits the disabled attribute.
+  act(() => {
+    first!.click();
+    first!.click();
+  });
+  await waitFor(() => expect(downloads).toHaveLength(3));
+  expect(first).toBeDisabled();
+  expect(second).toBeEnabled();
+  await act(async () => downloads[2]!(apiError("backup_changed", "文件已变化")));
+  await waitFor(() => expect(first).toBeEnabled());
 });
