@@ -51,7 +51,8 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { saveSiteDefaults, siteDefaultsQuery } from "@/lib/site-api";
-import { useDraftSave, useRevisionDraft } from "@/hooks/use-revision-draft";
+import { usePendingAction } from "@/hooks/use-pending-action";
+import { useRevisionDraft } from "@/hooks/use-revision-draft";
 import { useDraftNavigation } from "@/context/drafts";
 import { settingsKey, statusKey, useWorkspace } from "@/context/workspace";
 import { usePolicyDraft } from "@/features/sites/use-policy-draft";
@@ -166,7 +167,7 @@ function toastError(title: string, err: unknown, type: "error" | "warning" = "er
 
 function useSettingsForm(dirty: boolean, dirtyRef: Ref<boolean>) {
   const { demoReadOnly: disabled } = useAuth();
-  const { saving, save: submit } = useDraftSave();
+  const [saving, submit] = usePendingAction();
   const bar = { dirty: dirty && !disabled, saving };
   // The tab switch reads the same committed flag as the save bar, including after unmount.
   useImperativeHandle(dirtyRef, () => bar.dirty, [bar.dirty]);
@@ -321,7 +322,7 @@ const PASSWORD_FIELDS = [
 type PasswordId = typeof PASSWORD_FIELDS[number]["id"];
 
 function PasswordForm({ disabled, onChanged }: { disabled: boolean; onChanged: () => Promise<unknown> }) {
-  const { saving, save } = useDraftSave();
+  const [saving, save] = usePendingAction();
   const [issue, setIssue] = useState<{ id?: PasswordId; message: string } | null>(null);
 
   function submit(event: React.FormEvent<HTMLFormElement>) {

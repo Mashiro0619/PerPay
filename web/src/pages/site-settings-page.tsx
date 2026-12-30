@@ -36,7 +36,7 @@ import {
   CollectionRoutingCard,
   SitePolicyFields,
 } from "@/features/sites/site-policy-fields";
-import { useDraftSave } from "@/hooks/use-revision-draft";
+import { usePendingAction } from "@/hooks/use-pending-action";
 import { siteBasePath } from "@/lib/scope";
 
 type SettingsNavKey = "general" | "policy" | "integration";
@@ -131,7 +131,7 @@ function SiteSettingsEditor({
   const { draft, base, revision } = editor;
   const isDirty = editor.dirty;
   const fields = useRef<HTMLDivElement>(null);
-  const { saving, save } = useDraftSave();
+  const [saving, save] = usePendingAction();
   const [fieldErrors, setFieldErrors] = useState<
     Partial<Record<"name" | "notification_origin" | "return_origin", string>>
   >({});

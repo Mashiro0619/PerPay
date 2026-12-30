@@ -50,6 +50,7 @@ import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { accountsKey, statusKey } from "@/context/workspace";
 import { compactDateTime, preciseDateTime } from "@/lib/format";
+import { usePendingAction } from "@/hooks/use-pending-action";
 import { useOperationKey } from "@/lib/idempotency";
 import { accountCollectionStatus, ALIPAY_ENV_LABEL, HEALTH_STATE_META } from "@/lib/labels";
 import { siteBasePath } from "@/lib/scope";
@@ -236,7 +237,7 @@ function BoundSites({ sites, single }: { sites: AlipayAccount["sites"]; single: 
 function CreateAccountDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const navigate = useNavigate();
   const getOpKey = useOperationKey();
-  const [creating, setCreating] = useState(false);
+  const [creating, create] = usePendingAction();
   const [name, setName] = useState("");
   const [appId, setAppId] = useState("");
   const [errors, setErrors] = useState<{ name?: string; appId?: string; form?: string }>({});
@@ -264,9 +265,8 @@ function CreateAccountDialog({ open, onClose }: { open: boolean; onClose: () => 
       environment: "PRODUCTION" as const,
       ...(appId.trim() ? { app_id: appId.trim() } : {}),
     };
-    setCreating(true);
-    setErrors({});
-    try {
+    await create(async () => {
+      setErrors({});
       const res = await result(
         api.createAlipayAccount({ body: { operation_id: getOpKey(payload), ...payload } }),
       );
@@ -276,7 +276,7 @@ function CreateAccountDialog({ open, onClose }: { open: boolean; onClose: () => 
       toast.add({ title: `已添加「${res.data.name}」`, type: "success" });
       close();
       void navigate(`/accounts/${encodeURIComponent(res.data.id)}`);
-    } catch (err) {
+    }, (err) => {
       if (err instanceof ApiError) {
         const appId = err.fields.app_id || (err.code === "alipay_account_app_conflict" ? err.message : undefined);
         if (appId || err.fields.name) {
@@ -285,9 +285,7 @@ function CreateAccountDialog({ open, onClose }: { open: boolean; onClose: () => 
         }
       }
       setErrors({ form: err instanceof Error ? err.message : "添加失败。" });
-    } finally {
-      setCreating(false);
-    }
+    });
   }
 
   return (

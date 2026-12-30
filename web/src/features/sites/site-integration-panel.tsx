@@ -49,7 +49,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useWorkspace, useWorkspaceDialogs } from "@/context/workspace";
-import { useDraftSave } from "@/hooks/use-revision-draft";
+import { usePendingAction } from "@/hooks/use-pending-action";
 import { boundAccounts, canCollect, siteCollectionStatus } from "@/lib/site-collection";
 import { triggerBlobDownload } from "@/lib/download";
 import { GraceChoice, PreviousKey, WebhookTest } from "./native-integration-tools";
@@ -463,7 +463,7 @@ export function SiteIntegrationPanel({
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const [rename, setRename] = useState<{ revision: number; initial: string } | null>(null);
-  const { saving: renaming, save: saveRename } = useDraftSave();
+  const [renaming, saveRename] = usePendingAction();
   // Leave feedback visible through the exit animation. Clear it on the next opening.
   const [renameError, setRenameError] = useState<string | null>(null);
   // Initialize on entry, including a reopen during the exit animation.

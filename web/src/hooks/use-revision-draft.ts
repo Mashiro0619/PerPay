@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 
 export function useRevisionDraft<S extends { revision: number }, D extends object>(
   data: S | undefined,
@@ -46,30 +46,4 @@ export function useRevisionDraft<S extends { revision: number }, D extends objec
   }
 
   return { state, dirty, patch, sync, reset, advanceRevision };
-}
-
-/** One save per editor, including a form that updates more than one revision. */
-export function useDraftSave() {
-  const pending = useRef(false);
-  const [saving, setSaving] = useState(false);
-
-  async function save(write: () => Promise<void>, onError?: (error: unknown) => void | Promise<void>) {
-    // The shortcut and the button can fire before React disables the save bar.
-    if (pending.current) return false;
-    pending.current = true;
-    setSaving(true);
-    try {
-      await write();
-      return true;
-    } catch (error) {
-      if (!onError) throw error;
-      await onError(error);
-      return false;
-    } finally {
-      pending.current = false;
-      setSaving(false);
-    }
-  }
-
-  return { saving, save };
 }

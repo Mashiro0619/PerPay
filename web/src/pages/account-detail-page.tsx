@@ -56,7 +56,8 @@ import { alipayApplicationUrl } from "@/lib/application-key";
 import { MANUAL_SCAN_UNAVAILABLE_LABEL, manualScanStatus, scanInFlight } from "@/lib/manual-scan";
 import { compactDateTime, preciseDateTime, shortId } from "@/lib/format";
 import { accountCollectionStatus } from "@/lib/labels";
-import { useDraftSave, useRevisionDraft } from "@/hooks/use-revision-draft";
+import { usePendingAction } from "@/hooks/use-pending-action";
+import { useRevisionDraft } from "@/hooks/use-revision-draft";
 import { siteBasePath } from "@/lib/scope";
 import {
   AccountAppIdField,
@@ -208,8 +209,8 @@ function AccountPanel({ account, query }: {
   const { demoReadOnly } = useAuth();
   const { status } = useWorkspace();
   const surface = useRef<HTMLDivElement>(null);
-  const [checking, setChecking] = useState(false);
-  const [scanning, setScanning] = useState(false);
+  const [checking, check] = usePendingAction();
+  const [scanning, scan] = usePendingAction();
   const isLegacySandbox = account.environment === "SANDBOX";
 
   function toastActionError(title: string, err: unknown) {
@@ -218,18 +219,7 @@ function AccountPanel({ account, query }: {
     }
   }
 
-  async function runCheck(setBusy: (next: boolean) => void, title: string, check: () => Promise<void>) {
-    setBusy(true);
-    try {
-      await check();
-    } catch (error) {
-      toastActionError(title, error);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const handleCheck = () => runCheck(setChecking, "检测失败", async () => {
+  const handleCheck = () => check(async () => {
     const res = await result(api.checkAlipayAccount({ path: { accountId: account.id }, body: {} }));
     if (!surface.current) {
       void invalidateAccountQueries();
@@ -241,13 +231,13 @@ function AccountPanel({ account, query }: {
       type: res.data.ok ? "success" : "warning",
     });
     await Promise.all([query.refetch(), invalidateAccountQueries()]);
-  });
+  }, (error) => toastActionError("检测失败", error));
 
-  const handleScan = () => runCheck(setScanning, "查账失败", async () => {
+  const handleScan = () => scan(async () => {
     await result(api.requestLedgerScan({ body: { alipay_account_id: account.id } }));
     if (surface.current) toast.add({ title: "已提交即时查账", type: "success" });
     await refreshOperationalData();
-  });
+  }, (error) => toastActionError("查账失败", error));
 
   const readiness = accountReadinessItems(account);
   const missingReadiness = readiness.filter((r) => !r.done);
@@ -416,7 +406,7 @@ function AccountSettings({ account, surface, demoReadOnly, isLegacySandbox, toas
   const [editingPlatformKey, setEditingPlatformKey] = useState(false);
   const [decodingQr, setDecodingQr] = useState(false);
 
-  const { saving, save } = useDraftSave();
+  const [saving, save] = usePendingAction();
   const [deleting, setDeleting] = useState(false);
   const [keyAction, setKeyAction] = useState<KeyAction["kind"] | null>(null);
   const keyBusy = keyAction !== null;

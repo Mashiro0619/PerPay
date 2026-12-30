@@ -13,7 +13,7 @@ import {
 import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
 import { useDraftNavigation } from "@/context/drafts";
-import { useDraftSave } from "@/hooks/use-revision-draft";
+import { usePendingAction } from "@/hooks/use-pending-action";
 import { CheckoutStudio, type CheckoutStudioProps } from "./checkout-studio";
 
 interface StudioWorkspaceProps extends Pick<CheckoutStudioProps,
@@ -34,7 +34,7 @@ export function StudioWorkspace({
   const navigate = useNavigate();
   const { blockedNavigation } = useDraftNavigation();
   const [invalid, setInvalid] = useState(false);
-  const { saving: exiting, save: exit } = useDraftSave();
+  const [exiting, exit] = usePendingAction();
   const changed = dirty || invalid;
   const { saving = false, disabled } = studio;
   const leavingOtherChanges = otherDirty && blockedNavigation && !withinSettings(blockedNavigation.pathname);
