@@ -39,7 +39,7 @@ import {
   webhookErrorLabel,
   webhookEventLabel,
 } from "@/lib/labels";
-import { scopedPath } from "@/lib/scope";
+import { detailTarget } from "@/lib/scope";
 import { fetchWebhookAttempts, fetchWebhookDelivery } from "@/lib/site-api";
 import { DeliveryAction } from "./delivery-action";
 
@@ -138,15 +138,7 @@ export function NotificationDetailView({
             <Button
               variant="outline"
               size="xs"
-              render={
-                <DetailLink
-                  returnLabel="返回通知"
-                  to={scopedPath(
-                    `/notifications/${encodeURIComponent(detail.latest_delivery_id)}`,
-                    siteId,
-                  )}
-                />
-              }
+              render={<DetailLink {...detailTarget("delivery", detail.latest_delivery_id, siteId)} />}
               nativeButton={false}
             >
               查看最新投递
@@ -360,10 +352,7 @@ export function NotificationDetailView({
               label="前序投递"
               value={
                 <DetailLink
-                  to={scopedPath(
-                    `/notifications/${encodeURIComponent(delivery.predecessor_delivery_id)}`,
-                    siteId,
-                  )}
+                  to={detailTarget("delivery", delivery.predecessor_delivery_id, siteId).to}
                   className="font-mono text-xs underline underline-offset-4"
                 >
                   {shortId(delivery.predecessor_delivery_id)}
@@ -470,7 +459,7 @@ function NotificationActions({
     <Button
       variant={isAcknowledged ? "default" : "outline"}
       size="sm"
-      render={<DetailLink returnLabel="返回订单" to={scopedPath(`/orders/${encodeURIComponent(event.order_id)}`, siteId)} />}
+      render={<DetailLink {...detailTarget("order", event.order_id, siteId)} />}
       nativeButton={false}
     >
       关联订单

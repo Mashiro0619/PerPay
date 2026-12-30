@@ -71,7 +71,7 @@ import {
   REFUND_STATUS_META,
   type LabelSpec,
 } from "@/lib/labels";
-import { scopedPath } from "@/lib/scope";
+import { detailTarget } from "@/lib/scope";
 import {
   fetchFinancialException,
   fetchMatchCandidate,
@@ -185,13 +185,6 @@ function detailFallback(
   );
 }
 
-function ledgerPath(siteId: string | null, ledgerId: string, orderId?: string | null) {
-  const path = `/ledger/${encodeURIComponent(ledgerId)}`;
-  if (!siteId) return path;
-  const query = orderId ? `?order_id=${encodeURIComponent(orderId)}` : "";
-  return scopedPath(`/reconciliation${path}${query}`, siteId);
-}
-
 function CopyRow({ label, value }: { label: string; value: string }) {
   return <MetaRow label={label} value={<CopyText subtle value={value} label={label} truncate />} />;
 }
@@ -216,9 +209,8 @@ interface IssueDisplay {
   backLabel?: string;
 }
 
-function RecordLink({ to, record, children }: {
-  to: string;
-  record: "订单" | "流水";
+function RecordLink({ target, children }: {
+  target: ReturnType<typeof detailTarget>;
   children?: string;
 }) {
   return (
@@ -226,7 +218,7 @@ function RecordLink({ to, record, children }: {
       variant={children ? "outline" : "ghost"}
       size={children ? "sm" : "xs"}
       className={children ? undefined : "-mr-2 text-muted-foreground hover:text-foreground"}
-      render={<DetailLink returnLabel={`返回${record}`} to={to} />}
+      render={<DetailLink {...target} />}
       nativeButton={false}
     >
       {children ?? "打开"}
@@ -311,12 +303,12 @@ function IssueHeader({
           </Button>
         )}
         {ex?.order_id && (
-          <RecordLink record="订单" to={scopedPath(`/orders/${encodeURIComponent(ex.order_id)}`, siteId)}>
+          <RecordLink target={detailTarget("order", ex.order_id, siteId)}>
             查看订单
           </RecordLink>
         )}
         {ledgerId && (
-          <RecordLink record="流水" to={ledgerPath(siteId, ledgerId, ex?.order_id)}>
+          <RecordLink target={detailTarget("ledger", ledgerId, siteId, ex?.order_id || undefined)}>
             {ex ? "查看流水" : "已有流水"}
           </RecordLink>
         )}
@@ -326,12 +318,7 @@ function IssueHeader({
           value={detail}
           extraItems={ex?.candidate_id ? (
             <DropdownMenuItem
-              render={
-                <DetailLink
-                  returnLabel="返回候选记录"
-                  to={scopedPath(`/reconciliation/candidates/${encodeURIComponent(ex.candidate_id)}`, siteId)}
-                />
-              }
+              render={<DetailLink {...detailTarget("candidate", ex.candidate_id, siteId)} />}
             >
               查看候选记录
             </DropdownMenuItem>
@@ -483,6 +470,17 @@ export function ExceptionDetailView({
     </div>
   );
 
+  function matchLink(id: string, text: string) {
+    return (
+      <DetailLink
+        {...detailTarget("match", id, siteId)}
+        className="text-xs font-medium text-foreground underline underline-offset-4 hover:text-foreground/80"
+      >
+        {text}
+      </DetailLink>
+    );
+  }
+
   return (
     <div className="@container flex flex-col gap-5">
       <IssueHeader
@@ -509,21 +507,7 @@ export function ExceptionDetailView({
               <MetaRow label="处理时间" value={preciseDateTime(ex.resolved_at)} tabular />
             )}
             {resolutionMatchId && (
-              <MetaRow
-                label="收款关联"
-                value={
-                  <DetailLink
-                    returnLabel="返回匹配"
-                    to={scopedPath(
-                      `/reconciliation/matches/${encodeURIComponent(resolutionMatchId)}`,
-                      siteId,
-                    )}
-                    className="text-xs font-medium text-foreground underline underline-offset-4 hover:text-foreground/80"
-                  >
-                    查看收款关联
-                  </DetailLink>
-                }
-              />
+              <MetaRow label="收款关联" value={matchLink(resolutionMatchId, "查看收款关联")} />
             )}
           </div>
         </SectionBlock>
@@ -672,21 +656,7 @@ export function ExceptionDetailView({
                   />
                 )}
                 {wasReversed && reversedMatchId && (
-                  <MetaRow
-                    label="撤销记录"
-                    value={
-                      <DetailLink
-                        returnLabel="返回匹配"
-                        to={scopedPath(
-                          `/reconciliation/matches/${encodeURIComponent(reversedMatchId)}`,
-                          siteId,
-                        )}
-                        className="text-xs font-medium text-foreground underline underline-offset-4 hover:text-foreground/80"
-                      >
-                        查看原收款关联
-                      </DetailLink>
-                    }
-                  />
+                  <MetaRow label="撤销记录" value={matchLink(reversedMatchId, "查看原收款关联")} />
                 )}
               </div>
             </SectionBlock>
@@ -1152,7 +1122,7 @@ export function MatchDetailView({
   const staleMatch = query.isPlaceholderData || m.payment_match_id !== paymentMatchId;
   const meta = MATCH_STATUS_META[m.status] ?? { label: m.status, tone: "muted" as const };
   const orderStatus = orderPrimaryStatus(m.order.payment_status, m.order.checkout_status);
-  const ledgerTo = ledgerPath(siteId, m.ledger_entry_id, m.order_id);
+  const ledger = detailTarget("ledger", m.ledger_entry_id, siteId, m.order_id || undefined);
 
   const handleReverse = (reason: string) => {
     if (staleMatch) return;
@@ -1218,7 +1188,7 @@ export function MatchDetailView({
       <div className="grid grid-cols-1 gap-5 @xl:grid-cols-2">
         <SectionBlock
           title="对应订单"
-          action={<RecordLink record="订单" to={scopedPath(`/orders/${encodeURIComponent(m.order_id)}`, siteId)} />}
+          action={<RecordLink target={detailTarget("order", m.order_id, siteId)} />}
         >
           <div className="rounded-lg border bg-card px-4 py-3">
             <MetaRow
@@ -1233,7 +1203,7 @@ export function MatchDetailView({
 
         <SectionBlock
           title="对应流水"
-          action={<RecordLink record="流水" to={ledgerTo} />}
+          action={<RecordLink target={ledger} />}
         >
           <div className="rounded-lg border bg-card px-4 py-3">
             <MetaRow label="入账时间" value={preciseDateTime(m.ledger_entry.occurred_at)} tabular />
@@ -1347,9 +1317,13 @@ export function CandidateDetailView({
         {occupiedFrom !== null && <MetaRow label="金额占用开始" value={preciseDateTime(occupiedFrom)} tabular />}
         {releasedAt !== null && <MetaRow label="金额释放时间" value={preciseDateTime(releasedAt)} tabular />}
         {[
-          { name: "订单", id: c.order_id, to: scopedPath(`/orders/${encodeURIComponent(c.order_id)}`, siteId) },
-          { name: "流水", id: c.ledger_entry_id, to: ledgerPath(siteId, c.ledger_entry_id, c.order_id) },
-        ].map(({ name, id, to }) => (
+          { name: "订单", id: c.order_id, target: detailTarget("order", c.order_id, siteId) },
+          {
+            name: "流水",
+            id: c.ledger_entry_id,
+            target: detailTarget("ledger", c.ledger_entry_id, siteId, c.order_id || undefined),
+          },
+        ].map(({ name, id, target }) => (
           <MetaRow
             key={name}
             label={`关联${name}`}
@@ -1357,8 +1331,7 @@ export function CandidateDetailView({
               <span className="inline-flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
                 <CompactIdCopy value={id} label={`${name} ID`} />
                 <DetailLink
-                  returnLabel={`返回${name}`}
-                  to={to}
+                  {...target}
                   className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
                 >
                   打开
@@ -1451,7 +1424,7 @@ export function ReconciliationLedgerView({
               <Button
                 variant="outline"
                 size="xs"
-                render={<DetailLink returnLabel="返回流水" to={`/ledger/${encodeURIComponent(e.ledger_entry_id)}`} />}
+                render={<DetailLink {...detailTarget("ledger", e.ledger_entry_id)} />}
                 nativeButton={false}
               >
                 完整流水页
@@ -1518,9 +1491,7 @@ export function ReconciliationLedgerView({
                     <Button
                       variant="ghost"
                       size="xs"
-                      render={
-                        <DetailLink returnLabel="返回订单" to={scopedPath(`/orders/${encodeURIComponent(c.order_id)}`, siteId)} />
-                      }
+                      render={<DetailLink {...detailTarget("order", c.order_id, siteId)} />}
                       nativeButton={false}
                     >
                       订单
@@ -1528,15 +1499,7 @@ export function ReconciliationLedgerView({
                     <Button
                       variant="ghost"
                       size="xs"
-                      render={
-                        <DetailLink
-                          returnLabel="返回候选记录"
-                          to={scopedPath(
-                            `/reconciliation/candidates/${encodeURIComponent(c.candidate_id)}`,
-                            siteId,
-                          )}
-                        />
-                      }
+                      render={<DetailLink {...detailTarget("candidate", c.candidate_id, siteId)} />}
                       nativeButton={false}
                     >
                       证据

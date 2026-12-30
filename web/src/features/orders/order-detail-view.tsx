@@ -88,7 +88,7 @@ import {
   webhookErrorLabel,
   webhookEventLabel,
 } from "@/lib/labels";
-import { scopedPath } from "@/lib/scope";
+import { detailTarget, scopedPath } from "@/lib/scope";
 import {
   closeOrder,
   fetchOrderDeliveries,
@@ -567,12 +567,7 @@ function OrderPane({
 
   const renderMatchTile = (match: AdminOrderDetail["reconciliation"]["matches"][number]) => {
     const showAmount = match.ledger_entry.amount_cents !== order.payable_amount_cents;
-    const ledgerTo = siteId
-      ? scopedPath(
-          `/reconciliation/ledger/${encodeURIComponent(match.ledger_entry_id)}?order_id=${encodeURIComponent(order.order_id)}`,
-          siteId,
-        )
-      : `/ledger/${encodeURIComponent(match.ledger_entry_id)}`;
+    const ledger = detailTarget("ledger", match.ledger_entry_id, siteId, order.order_id);
     return (
       <div
         key={match.payment_match_id}
@@ -607,15 +602,7 @@ function OrderPane({
               variant="ghost"
               size="xs"
               className="-ml-2 text-muted-foreground hover:text-foreground"
-              render={
-                <DetailLink
-                  returnLabel="返回匹配"
-                  to={scopedPath(
-                    `/reconciliation/matches/${encodeURIComponent(match.payment_match_id)}`,
-                    siteId,
-                  )}
-                />
-              }
+              render={<DetailLink {...detailTarget("match", match.payment_match_id, siteId)} />}
               nativeButton={false}
             >
               匹配详情
@@ -624,7 +611,7 @@ function OrderPane({
               variant="ghost"
               size="xs"
               className="text-muted-foreground hover:text-foreground"
-              render={<DetailLink returnLabel="返回流水" to={ledgerTo} />}
+              render={<DetailLink {...ledger} />}
               nativeButton={false}
             >
               流水
@@ -723,15 +710,7 @@ function OrderPane({
                   variant="link"
                   size="xs"
                   className="h-auto p-0 text-inherit underline"
-                  render={
-                    <DetailLink
-                      returnLabel="返回异常"
-                      to={scopedPath(
-                        `/reconciliation/exceptions/${encodeURIComponent(ex.exception_id)}`,
-                        siteId,
-                      )}
-                    />
-                  }
+                  render={<DetailLink {...detailTarget("exception", ex.exception_id, siteId)} />}
                   nativeButton={false}
                 >
                   去处理
@@ -870,15 +849,7 @@ function OrderPane({
                     <Button
                       variant="ghost"
                       size="xs"
-                      render={
-                        <DetailLink
-                          returnLabel="返回通知"
-                          to={scopedPath(
-                            `/notifications/${encodeURIComponent(d.delivery_id)}`,
-                            siteId,
-                          )}
-                        />
-                      }
+                      render={<DetailLink {...detailTarget("delivery", d.delivery_id, siteId)} />}
                       nativeButton={false}
                     >
                       详情

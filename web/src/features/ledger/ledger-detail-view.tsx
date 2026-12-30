@@ -36,6 +36,7 @@ import {
   MATCH_STATUS_META,
   type LabelSpec,
 } from "@/lib/labels";
+import { detailTarget } from "@/lib/scope";
 
 type LedgerDetailProps = {
   ledgerEntryId: string;
@@ -130,7 +131,7 @@ function LedgerRecord({
         <Button
           variant="outline"
           size="sm"
-          render={<DetailLink hideOnReturn to={`/orders/${encodeURIComponent(firstSettledMatch.order_id)}`} />}
+          render={<DetailLink hideOnReturn to={detailTarget("order", firstSettledMatch.order_id).to} />}
           nativeButton={false}
         >
           查看关联订单
@@ -256,7 +257,7 @@ function LedgerRecord({
                 <Button
                   variant="ghost"
                   size="xs"
-                  render={<DetailLink returnLabel="返回订单" to={`/orders/${encodeURIComponent(m.order_id)}`} />}
+                  render={<DetailLink {...detailTarget("order", m.order_id)} />}
                   nativeButton={false}
                 >
                   订单
@@ -264,12 +265,7 @@ function LedgerRecord({
                 <Button
                   variant="ghost"
                   size="xs"
-                  render={
-                    <DetailLink
-                      returnLabel="返回匹配"
-                      to={`/reconciliation/matches/${encodeURIComponent(m.payment_match_id)}`}
-                    />
-                  }
+                  render={<DetailLink {...detailTarget("match", m.payment_match_id)} />}
                   nativeButton={false}
                 >
                   匹配
@@ -307,9 +303,7 @@ function LedgerRecord({
               <Button
                 variant="outline"
                 size="xs"
-                render={
-                  <DetailLink returnLabel="返回冲突" to={`/reconciliation/conflicts/${encodeURIComponent(c.conflict_id)}`} />
-                }
+                render={<DetailLink {...detailTarget("conflict", c.conflict_id)} />}
                 nativeButton={false}
               >
                 {c.status === "OPEN" && !isWaitingRescan ? "去核对" : "查看详情"}

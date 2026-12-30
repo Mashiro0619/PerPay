@@ -73,34 +73,51 @@ function detailRoute<K extends string>(
   base: string,
   parameter: string,
   scope: "global" | "both",
+  returnLabel?: string,
 ) {
-  return { kind, title, path: `${base}/:${parameter}`, parameter, scope };
+  return { kind, title, base, path: `${base}/:${parameter}`, parameter, scope, returnLabel };
 }
 
-// The standalone router and related-detail drawers accept the same site scopes.
+// Standalone pages, related-detail drawers and links use the same paths and site scopes.
 export const detailRoutes = [
-  detailRoute("order", "订单详情", "/orders", "orderId", "both"),
-  detailRoute("delivery", "通知详情", "/notifications", "deliveryId", "both"),
-  detailRoute("ledger", "流水详情", "/ledger", "ledgerEntryId", "global"),
-  detailRoute("evidence", "流水详情", "/reconciliation/ledger", "ledgerEntryId", "both"),
-  detailRoute("match", "匹配详情", "/reconciliation/matches", "paymentMatchId", "both"),
-  detailRoute("candidate", "自动匹配候选项", "/reconciliation/candidates", "candidateId", "both"),
-  detailRoute("exception", "账务异常", "/reconciliation/exceptions", "exceptionId", "both"),
-  detailRoute("conflict", "账本冲突", "/reconciliation/conflicts", "conflictId", "global"),
+  detailRoute("order", "订单详情", "/orders", "orderId", "both", "返回订单"),
+  detailRoute("delivery", "通知详情", "/notifications", "deliveryId", "both", "返回通知"),
+  detailRoute("ledger", "流水详情", "/ledger", "ledgerEntryId", "global", "返回流水"),
+  detailRoute("evidence", "流水详情", "/reconciliation/ledger", "ledgerEntryId", "both", "返回流水"),
+  detailRoute("match", "匹配详情", "/reconciliation/matches", "paymentMatchId", "both", "返回匹配"),
+  detailRoute("candidate", "自动匹配候选项", "/reconciliation/candidates", "candidateId", "both", "返回候选记录"),
+  detailRoute("exception", "账务异常", "/reconciliation/exceptions", "exceptionId", "both", "返回异常"),
+  detailRoute("conflict", "账本冲突", "/reconciliation/conflicts", "conflictId", "global", "返回冲突"),
   detailRoute("audit", "审计详情", "/audit/:source", "eventId", "global"),
 ];
+
+export function detailTarget(
+  kind: Exclude<(typeof detailRoutes)[number]["kind"], "audit" | "evidence">,
+  id: string,
+  siteId?: string | null,
+  orderId?: string | null,
+) {
+  // A site can open the evidence for its order, never the global ledger record.
+  const page = kind === "ledger" && siteId ? "evidence" : kind;
+  const route = detailRoutes.find((item) => item.kind === page)!;
+  const path = `${route.base}/${encodeURIComponent(id)}`;
+  const query = page === "evidence" && orderId != null ? `?order_id=${encodeURIComponent(orderId)}` : "";
+  return {
+    to: scopedPath(path + query, route.scope === "both" ? siteId : null),
+    returnLabel: route.returnLabel,
+  };
+}
 
 export function workItemDetailPath(
   item: Pick<AdminWorkItem, "type" | "resource_id">,
   clientId?: string | null,
 ): string {
-  if (item.type === "NOTIFICATION_FAILURE") {
-    return scopedPath(`/notifications/${encodeURIComponent(item.resource_id)}`, clientId);
-  }
-  if (item.type === "LEDGER_CONFLICT") {
-    return `/reconciliation/conflicts/${encodeURIComponent(item.resource_id)}`;
-  }
-  return scopedPath(`/reconciliation/exceptions/${encodeURIComponent(item.resource_id)}`, clientId);
+  const kind = item.type === "NOTIFICATION_FAILURE"
+    ? "delivery"
+    : item.type === "LEDGER_CONFLICT"
+      ? "conflict"
+      : "exception";
+  return detailTarget(kind, item.resource_id, clientId).to;
 }
 
 /** Check if a raw `?next=` redirect target is safe to navigate within the admin router. */

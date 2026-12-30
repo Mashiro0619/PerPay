@@ -13,6 +13,7 @@ import {
 import { formatPercent } from "../src/lib/format";
 import { checkoutLogoDataUrl } from "../src/lib/logo-png";
 import {
+  detailTarget,
   extractSiteScope,
   safeNextPath,
   scopedPath,
@@ -64,6 +65,23 @@ describe("admin scope routing helpers", () => {
     expect(
       workItemDetailPath({ type: "LEDGER_CONFLICT", resource_id: "c1" }, "store"),
     ).toBe("/reconciliation/conflicts/c1");
+  });
+
+  it("keeps ledger evidence bound to its site and order while global records stay unscoped", () => {
+    expect(detailTarget("ledger", "L/2", "s#1", "a+b ?")).toEqual({
+      to: "/sites/s%231/reconciliation/ledger/L%2F2?order_id=a%2Bb%20%3F",
+      returnLabel: "返回流水",
+    });
+    expect(detailTarget("ledger", "L/2", "store")).toEqual({
+      to: "/sites/store/reconciliation/ledger/L%2F2",
+      returnLabel: "返回流水",
+    });
+    expect(detailTarget("ledger", "L/2", null, "a+b ?").to).toBe("/ledger/L%2F2");
+    expect(detailTarget("conflict", "#1", "store").to).toBe("/reconciliation/conflicts/%231");
+    expect(detailTarget("candidate", "x%2F", "store")).toEqual({
+      to: "/sites/store/reconciliation/candidates/x%252F",
+      returnLabel: "返回候选记录",
+    });
   });
 
   it("sanitizes next redirect paths against open redirects and auth loops", () => {
