@@ -1,12 +1,12 @@
 (() => {
   const key = "perpay:theme";
-  const media = window.matchMedia("(prefers-color-scheme: dark)");
+  const media = window.matchMedia?.("(prefers-color-scheme: dark)");
   const listeners = new Set();
   const valid = (value) => value === "light" || value === "dark" || value === "system";
   const allowStored = document.querySelector('meta[name="perpay-theme-toggle"]')?.getAttribute("content") !== "false";
   const defaultMeta = document.querySelector('meta[name="perpay-default-theme"]')?.getAttribute("content");
   const defaultTheme = valid(defaultMeta) ? defaultMeta : "system";
-  const getSystemTheme = () => media.matches ? "dark" : "light";
+  const getSystemTheme = () => media?.matches ? "dark" : "light";
   const savedPreference = value => valid(value) ? value : defaultTheme;
   let preference = defaultTheme;
   if (allowStored) {
@@ -42,6 +42,6 @@
     },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
   });
-  media.addEventListener("change", apply);
+  media?.addEventListener("change", apply);
   apply();
 })();

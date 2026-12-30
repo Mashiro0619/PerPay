@@ -253,13 +253,18 @@ describe("checkout brand accent presets", () => {
   });
 });
 
-it.each([true, false])("respects saved system mode only when buyer theme selection is enabled (%s)", enabled => {
+it.each([
+  { enabled: true, media: true },
+  { enabled: false, media: true },
+  { enabled: true, media: false },
+  { enabled: false, media: false },
+])("respects saved system mode only when theme selection is enabled ($enabled, matchMedia $media)", ({ enabled, media }) => {
   const script = readFileSync(resolve(process.cwd(), "web/public/theme.js"), "utf8");
   const page = document.implementation.createHTMLDocument();
   page.head.innerHTML = `<meta name="perpay-default-theme" content="dark">
     <meta name="perpay-theme-toggle" content="${enabled}">`;
   const tab = Object.assign(new EventTarget(), {
-    matchMedia: () => Object.assign(new EventTarget(), { matches: false }),
+    matchMedia: media ? () => Object.assign(new EventTarget(), { matches: false }) : undefined,
     localStorage: { getItem: () => "system" },
   });
   runInNewContext(script, { window: tab, document: page });
