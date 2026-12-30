@@ -22,6 +22,7 @@ import { TestPaymentDialog, TestPaymentForm } from "../src/components/test-payme
 import { LedgerDetailView } from "../src/features/ledger/ledger-detail-view";
 import { NotificationDetailView } from "../src/features/notifications/notification-detail-view";
 import { OrderDetailView } from "../src/features/orders/order-detail-view";
+import { MatchDetailView } from "../src/features/reconciliation/reconciliation-views";
 import { SiteIntegrationPanel } from "../src/features/sites/site-integration-panel";
 import { AccountDetailPage } from "../src/pages/account-detail-page";
 import { AccountsPage } from "../src/pages/accounts-page";
@@ -1017,6 +1018,29 @@ describe("pre-release audit UI regressions", () => {
     expect(retrySpy).not.toHaveBeenCalled();
 
     pendingDeliveriesB.resolve({ data: [], page: { next_cursor: null } });
+  });
+
+  it("discards the reversal reason when the same view switches payment matches", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    for (const id of ["first", "second"]) {
+      client.setQueryData(["match-detail", null, id], {
+        data: {
+          payment_match_id: id, order_id: id, ledger_entry_id: id, status: "SETTLED", evidence_type: "MANUAL",
+          created_at: "2026-01-01T00:00:00Z", creation_operation: { actor_type: "ADMIN" },
+          order: { merchant_order_no: id, payable_amount_cents: 100, payment_status: "CONFIRMED", checkout_status: "CLOSED" },
+          ledger_entry: { amount_cents: 100, external_event_id: id, occurred_at: "2026-01-01T00:00:00Z" },
+        },
+      });
+    }
+    const user = userEvent.setup();
+    const { rerender } = renderInRouter(<MatchDetailView paymentMatchId="first" />, { client });
+    const open = () => user.click(screen.getByRole("button", { name: "撤销关联" }));
+    await open();
+    await user.type(await screen.findByLabelText(/撤销原因/), "只撤销第一笔");
+    rerender(<MatchDetailView paymentMatchId="second" />);
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await open();
+    expect(await screen.findByLabelText(/撤销原因/)).toHaveValue("");
   });
 
   it("hides manual settlement action in LedgerDetailView while displaying placeholder data for entry A", async () => {

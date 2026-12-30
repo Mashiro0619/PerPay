@@ -1032,19 +1032,25 @@ export function ConflictDetailView({ conflictId, ...display }: IssueDisplay & { 
   );
 }
 
-export function MatchDetailView({
-  paymentMatchId,
-  siteId = null,
-  mode = "page",
-  backTo,
-  backLabel = "返回关联列表",
-}: {
+interface MatchDetailProps {
   paymentMatchId: string;
   siteId?: string | null;
   mode?: "sheet" | "page";
   backTo?: string;
   backLabel?: string;
-}) {
+}
+
+export function MatchDetailView(props: MatchDetailProps) {
+  return <MatchRecord key={JSON.stringify([props.siteId, props.paymentMatchId])} {...props} />;
+}
+
+function MatchRecord({
+  paymentMatchId,
+  siteId = null,
+  mode = "page",
+  backTo,
+  backLabel = "返回关联列表",
+}: MatchDetailProps) {
   const { demoReadOnly } = useAuth();
   const [reverseOpen, setReverseOpen] = useState(false);
   const [reversing, reverse] = useDetailActions("reverse-match", siteId, paymentMatchId);
