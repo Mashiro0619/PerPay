@@ -310,9 +310,11 @@ export class IdentityService {
 
   listSessions(session: AuthenticatedSession): AdminSessionSummary[] {
     const now = this.#clock();
-    return this.#store.read((transaction) => {
-      const current = this.#requireCurrentSession(transaction, session, now);
-      return transaction.sessionSummaries(current.sessionId, now);
+    return this.#store.read(tx => {
+      const digest = matchingDigest(session);
+      const sessions = digest && tx.sessionSummaries(session.session.sessionId, digest, now);
+      if (!sessions) throw invalidSession();
+      return sessions;
     });
   }
 
@@ -516,7 +518,7 @@ export class IdentityService {
     now: number,
   ): AdminSession {
     const current = this.#currentSession(session, now, transaction);
-    if (!current) throw new IdentityError("session_invalid", "会话不存在或已过期");
+    if (!current) throw invalidSession();
     return current;
   }
 
@@ -607,6 +609,10 @@ function identityAlreadyInitialized(): IdentityError {
     "identity_already_initialized",
     "administrator setup has already been completed",
   );
+}
+
+function invalidSession(): IdentityError {
+  return new IdentityError("session_invalid", "会话不存在或已过期");
 }
 
 function matchingDigest(session: AuthenticatedSession): string | undefined {

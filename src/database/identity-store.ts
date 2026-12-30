@@ -3,7 +3,7 @@ import { API_NONCE_PATTERN } from "../security/api-signature.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "./database.ts";
-import { assertChangedOnce, statementFor } from "./statement.ts";
+import { assertChangedOnce, statementFor, type StoredColumns } from "./statement.ts";
 import { currentAuditContext, serializeAuditContext, type AuditContextInput } from "../audit/context.ts";
 
 const MAX_AUDIT_DETAILS_BYTES = 8 * 1024;
@@ -125,9 +125,10 @@ const sessionByDigest = statementFor(`
 `);
 const sessionList = statementFor(`
   SELECT s.session_id, s.user_agent, s.source_address,
-         s.last_seen_at, min(s.idle_expires_at, s.absolute_expires_at)
+         s.last_seen_at, min(s.idle_expires_at, s.absolute_expires_at),
+         CASE WHEN s.session_id = $current THEN s.token_digest = $digest ELSE 0 END AS is_current
     FROM admin_sessions AS s WHERE ${activeSessionPredicate}
-   ORDER BY (s.session_id = $current) DESC, s.last_seen_at DESC, s.created_at DESC, s.session_id
+   ORDER BY is_current DESC, s.last_seen_at DESC, s.created_at DESC, s.session_id
 `);
 const touchActive = statementFor(`
   UPDATE admin_sessions AS s
@@ -231,9 +232,7 @@ export class IdentityReadTransaction {
   }
 
   adminIdentity(): AdminIdentity | undefined {
-    const row = administrator(this.connection).get() as
-      | { username: string; password_hash: string; session_generation: bigint | number }
-      | undefined;
+    const row = administrator(this.connection).get() as StoredColumns<AdminIdentity> | undefined;
     if (!row) return undefined;
     return {
       username: row.username,
@@ -243,7 +242,9 @@ export class IdentityReadTransaction {
   }
 
   activeSession(tokenDigest: string, now: number): AdminSession | undefined {
-    const row = sessionByDigest(this.connection).get({ $digest: tokenDigest, $now: now }) as SessionRow | undefined;
+    const row = sessionByDigest(this.connection).get({
+      $digest: tokenDigest, $now: now,
+    }) as StoredColumns<AdminSession> | undefined;
     if (!row) return undefined;
     return {
       sessionId: row.session_id,
@@ -258,15 +259,21 @@ export class IdentityReadTransaction {
     };
   }
 
-  sessionSummaries(currentSessionId: string, now: number): AdminSessionSummary[] {
+  sessionSummaries(currentId: string, digest: string, now: number): AdminSessionSummary[] | undefined {
     const statement = sessionList(this.connection);
     statement.setReturnArrays(true);
-    const rows = statement.all({ $now: now, $current: currentSessionId }) as unknown as Array<
-      [string, string | null, string | null, number | bigint, number | bigint]
-    >;
-    return rows.map(([sessionId, userAgent, ipAddress, seen, expires]) => ({
+    const rows = statement.all({
+      $now: now, $current: currentId, $digest: digest,
+    }) as unknown as Array<[
+      sessionId: string, userAgent: string | null, address: string | null,
+      seen: number | bigint, expires: number | bigint, isCurrent: number | bigint,
+    ]>;
+    // The same snapshot must both authorize the caller and list their sessions.
+    const first = rows[0];
+    if (!first || first[0] !== currentId || !first[5]) return undefined;
+    return rows.map(([sessionId, userAgent, ipAddress, seen, expires, isCurrent]) => ({
       sessionId,
-      isCurrent: sessionId === currentSessionId,
+      isCurrent: Boolean(isCurrent),
       userAgent,
       ipAddress,
       authMethod: "password",
@@ -292,10 +299,7 @@ export class IdentityReadTransaction {
   auditEvents(): readonly AuditEvent[] {
     const rows = this.connection
       .prepare("SELECT sequence, event_id FROM audit_events ORDER BY sequence")
-      .all() as Array<{
-      sequence: number | bigint;
-      event_id: string;
-    }>;
+      .all() as StoredColumns<AuditEvent>[];
     return rows.map((row) => ({
       sequence: Number(row.sequence),
       eventId: row.event_id,
@@ -703,18 +707,6 @@ function validateAuditInput(input: AuditInput): void {
   ) {
     throw new Error("audit remote address hash is invalid");
   }
-}
-
-interface SessionRow {
-  session_id: string;
-  token_digest: string;
-  csrf_digest: string;
-  generation: bigint | number;
-  created_at: bigint | number;
-  last_seen_at: bigint | number;
-  idle_expires_at: bigint | number;
-  absolute_expires_at: bigint | number;
-  username: string;
 }
 
 function serializeAuditDetails(details: Readonly<Record<string, unknown>>): string {
