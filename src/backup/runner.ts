@@ -429,6 +429,11 @@ async function schedule(config: BackupConfig, operations: BackupOperations): Pro
     dataDirectory: config.dataDirectory, backupDirectory: config.backupDirectory,
   });
   let probe: Promise<void> | null = null;
+  let generation = 0;
+  function invalidateProbe() {
+    generation++;
+    health.invalidate();
+  }
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.once("SIGINT", stop);
@@ -453,6 +458,7 @@ async function schedule(config: BackupConfig, operations: BackupOperations): Pro
           state.keepCount !== activeConfig.keepCount
         ) {
           reconcileBeforeDelay = false;
+          invalidateProbe();
           try {
             await reconcileBackupRetention(activeConfig, operations, controller.signal);
             // Re-read the policy after retention before selecting a deadline.
@@ -470,19 +476,26 @@ async function schedule(config: BackupConfig, operations: BackupOperations): Pro
         const delayMilliseconds = nextScheduledDelayMilliseconds(activeConfig, Date.now());
         if (delayMilliseconds > 0) {
           // A slow disk check must not postpone a newly due backup or policy change.
-          probe ??= health()
-            .then(verified => recordSchedulerProbe(activeConfig, verified, Date.now()))
-            .catch(error => {
-              process.stderr.write(`${JSON.stringify({ event: "backup_probe_failed", ...backupErrorDetails(error) })}\n`);
-            })
-            .finally(() => { probe = null; });
+          if (!probe) {
+            const started = generation;
+            const current = () => !controller.signal.aborted && generation === started;
+            probe = health()
+              .then(verified => {
+                if (current()) recordSchedulerProbe(activeConfig, verified, Date.now());
+              })
+              .catch(error => {
+                if (!current()) return;
+                process.stderr.write(`${JSON.stringify({ event: "backup_probe_failed", ...backupErrorDetails(error) })}\n`);
+              })
+              .finally(() => { probe = null; });
+          }
           // A policy saved during the wait may move the deadline in either
           // direction. Re-read it before deciding whether to start a cycle.
           await waitFor(Math.min(delayMilliseconds, POLICY_REFRESH_MILLISECONDS), controller.signal);
           continue;
         }
+        invalidateProbe();
         const result = await runTrackedCycle(activeConfig, operations, controller.signal);
-        health.invalidate();
         process.stdout.write(`${JSON.stringify({
           level: "info",
           event: "backup_cycle_succeeded",

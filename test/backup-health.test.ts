@@ -99,6 +99,29 @@ describe("asynchronous backup health provider", () => {
     await assert.rejects(provider(), /backup state is unreadable/u);
   });
 
+  it("ignores errors from a stopped check after restart", async () => {
+    const backupDirectory = mkdtempSync(join(tmpdir(), "perpay-health-stale-error-"));
+    directories.push(backupDirectory);
+    const errors: string[] = [];
+    let calls = 0;
+    const provider = createAsyncBackupHealthProvider({ backupDirectory }, {
+      clock: () => {
+        if (++calls === 1) throw new Error("first-check-failed");
+        return NOW;
+      },
+    });
+    try {
+      provider.start(error => errors.push(`first:${String(error)}`));
+      const stopping = provider.stop();
+      provider.start(error => errors.push(`second:${String(error)}`));
+      await stopping;
+      await setImmediate();
+      assert.deepEqual(errors, []);
+    } finally {
+      await provider.stop();
+    }
+  });
+
   it("keeps one hourly timer when restarted before the previous stop settles", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const backupDirectory = mkdtempSync(join(tmpdir(), "perpay-health-restart-"));

@@ -158,14 +158,15 @@ export function createAsyncBackupHealthProvider(
     function check() {
       timer = null;
       const snapshot = cache;
-      const publish = (verification: ContentVerification | null) => {
-        if (periodicCheck === pending && cache === snapshot) cache = { verification };
-      };
+      const current = () => running && periodicCheck === pending && cache === snapshot;
       const pending: Promise<void> = Promise.resolve()
         .then(() => inspectAndVerify(config, clock(), null, verifyContent, false))
-        .then(inspected => publish(inspected.verification))
+        .then(({ verification }) => {
+          if (current()) cache = { verification };
+        })
         .catch((error: unknown) => {
-          publish(null);
+          if (!current()) return;
+          cache = { verification: null };
           onError(error);
         })
         .finally(() => {

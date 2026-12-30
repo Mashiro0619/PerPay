@@ -178,6 +178,42 @@ function fakeOperations(
 }
 
 describe("local backup state and scheduling", () => {
+  it("leaves the last probe receipt alone if stopped during background verification", async () => {
+    const config = configuration();
+    seedActiveSource(config);
+    const policy = new DatabaseSync(join(config.dataDirectory, "perpay.sqlite3"));
+    policy.exec(`CREATE TABLE runtime_configuration (
+      singleton_key INTEGER PRIMARY KEY, backup_interval_seconds INTEGER, backup_keep_count INTEGER
+    ); INSERT INTO runtime_configuration VALUES (1, 86400, 7)`);
+    policy.close();
+    const fake = fakeOperations(config);
+    await runTrackedCycle(config, fake.operations);
+    const receipt = join(config.backupDirectory, "perpay-backup-probe.json");
+    writeFileSync(receipt, "previous receipt", { mode: 0o600 });
+    const original = fs.createReadStream;
+    let interrupted = false;
+    const timeout = setTimeout(() => process.emit("SIGTERM"), 5_000);
+    try {
+      fs.createReadStream = (path, options) => {
+        if (path === join(config.backupDirectory, backupName) && !interrupted) {
+          interrupted = true;
+          process.emit("SIGTERM");
+        }
+        return original(path, options);
+      };
+      syncBuiltinESMExports();
+      assert.equal(await runBackupCommand(["schedule"], {
+        PERPAY_DATA_DIR: config.dataDirectory, PERPAY_BACKUP_DIR: config.backupDirectory,
+      }, fake.operations), 0);
+      assert.equal(interrupted, true);
+      assert.equal(readFileSync(receipt, "utf8"), "previous receipt");
+    } finally {
+      clearTimeout(timeout);
+      fs.createReadStream = original;
+      syncBuiltinESMExports();
+    }
+  });
+
   for (const change of [
     { name: "shortens", initialSeconds: 86_400, nextSeconds: 3_600, beforeChange: 7_200_000, beforeDue: 0, untilDue: 30_000 },
     { name: "extends", initialSeconds: 3_600, nextSeconds: 86_400, beforeChange: 1_800_000, beforeDue: 1_800_000, untilDue: 82_800_000 },
