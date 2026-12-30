@@ -95,12 +95,15 @@ const TONE_DOT_CLS: Record<"danger" | "warning" | "muted", string> = {
   muted: "bg-muted-foreground/60",
 };
 
-const TYPE_TABS: ReadonlyArray<{ value: AdminWorkItemTypeFilter; label: string }> = [
-  { value: "ALL", label: "全部" },
-  { value: "FINANCIAL_EXCEPTION", label: "账务异常" },
-  { value: "LEDGER_CONFLICT", label: "账本冲突" },
-  { value: "NOTIFICATION_FAILURE", label: "需关注的通知" },
-];
+const TYPE_TABS = [
+  { value: "ALL", label: "全部", countKey: "total" },
+  { value: "FINANCIAL_EXCEPTION", label: "账务异常", countKey: "financial_exceptions" },
+  { value: "LEDGER_CONFLICT", label: "账本冲突", countKey: "ledger_conflicts" },
+  { value: "NOTIFICATION_FAILURE", label: "需关注的通知", countKey: "notification_failures" },
+] as const satisfies ReadonlyArray<{ value: AdminWorkItemTypeFilter; label: string; countKey: string }>;
+const SITE_TYPE_TABS = TYPE_TABS.filter((tab) => tab.value !== "LEDGER_CONFLICT");
+const NO_KEYS: ReadonlySet<string> = new Set();
+const NO_ROWS: readonly AdminWorkItem[] = [];
 
 const SORT_ITEMS: ReadonlyArray<{ value: WorkItemSortKey; label: string }> = [
   { value: "priority", label: "按优先级" },
@@ -194,38 +197,38 @@ export function WorkItemsPage() {
   const getOpKey = useOperationKey();
 
   const visibility = searchParams.get("visibility") === "IGNORED" ? "IGNORED" : "ACTIVE";
-  const typeFilter = TYPE_TABS.find(tab => tab.value === searchParams.get("type"))?.value ?? "ALL";
+  const ignoring = visibility === "ACTIVE";
   const { values: siteFilters, queryParam: siteFilterParam, options: siteOptions } = useSiteFilter(searchParams);
   const q = searchParams.get("q") ?? "";
+  const keyword = q.trim();
   const sortBy = SORT_ITEMS.find(item => item.value === searchParams.get("sort"))?.value ?? "priority";
-
   const isSiteScoped = Boolean(siteId) || siteFilters.length > 0;
-  const effectiveTypeFilter: AdminWorkItemTypeFilter =
-    isSiteScoped && typeFilter === "LEDGER_CONFLICT" ? "ALL" : typeFilter;
+  const visibleTypeTabs = isSiteScoped ? SITE_TYPE_TABS : TYPE_TABS;
+  const activeTab = visibleTypeTabs.find((tab) => tab.value === searchParams.get("type")) ?? TYPE_TABS[0];
+  const typeFilter = activeTab.value;
+  const counts = ignoring && !isSiteScoped ? workItemsSummary : null;
 
   const { paging, query } = useSitePage("work-items", siteId, {
     visibility,
-    type: effectiveTypeFilter,
-    ...(q.trim() ? { q: q.trim() } : {}),
+    type: typeFilter,
+    ...(keyword ? { q: keyword } : {}),
     ...(!siteId && siteFilterParam ? { api_client_id: siteFilterParam } : {}),
-    sort_by: visibility === "IGNORED" && sortBy === "priority" ? "ignored_at" : sortBy,
+    sort_by: !ignoring && sortBy === "priority" ? "ignored_at" : sortBy,
     sort_order: "desc",
     limit: 50,
   }, fetchWorkItems);
-  const cursorOwner = paging.owner;
-  const tabScrollRef = useScrollFade<HTMLDivElement>(effectiveTypeFilter);
-
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const [ignoreAllOpen, setIgnoreAllOpen] = useState(false);
+  const tabScrollRef = useScrollFade<HTMLDivElement>(typeFilter);
+  const { owner } = paging;
+  const emptyBatch = { owner, selected: NO_KEYS, ignoreAllOpen: false };
+  const [batch, setBatch] = useState(emptyBatch);
+  const { selected, ignoreAllOpen } = batch;
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const busy = busyKey !== null;
 
   const [splitKey, setSplitKey] = useState<string | null>(null);
   const [mobileSheetKey, setMobileSheetKey] = useDetailSelection();
   const relatedOpen = useRelatedDetails().length > 0;
-  const lastSplitIndexRef = useRef(0);
-  const lastMobileIndexRef = useRef(0);
-  const prevOwnerRef = useRef(cursorOwner);
+  const position = useRef({ owner, split: 0, sheet: 0 });
 
   const [toolbar, isDesktopSplit] = useWideLayout();
   // Preserve the rail across layout changes, but never across an empty result.
@@ -239,56 +242,37 @@ export function WorkItemsPage() {
   const inspectorBodyRef = useRef<HTMLDivElement | null>(null);
   const shouldScrollActiveRef = useRef(false);
 
-  function clearSelection() {
-    setSelected(new Set());
-    setIgnoreAllOpen(false);
-    lastSplitIndexRef.current = 0;
-    lastMobileIndexRef.current = 0;
-  }
-
   const patchParams = (updates: Record<string, string | undefined>) => {
     patchSearchParams(updates);
     paging.reset();
-    clearSelection();
+    position.current = { owner, split: 0, sheet: 0 };
+    setBatch(emptyBatch);
   };
 
-  useEffect(() => {
-    if (prevOwnerRef.current === cursorOwner) return;
-    prevOwnerRef.current = cursorOwner;
-    clearSelection();
-  }, [cursorOwner]);
-
-  const visibleTypeTabs = useMemo(
-    () => (isSiteScoped ? TYPE_TABS.filter((t) => t.value !== "LEDGER_CONFLICT") : TYPE_TABS),
-    [isSiteScoped],
-  );
-
-  const tabCountFor = (val: AdminWorkItemTypeFilter): number | null => {
-    if (isSiteScoped || visibility !== "ACTIVE" || !workItemsSummary) return null;
-    if (val === "ALL") return workItemsSummary.total;
-    if (val === "FINANCIAL_EXCEPTION") return workItemsSummary.financial_exceptions;
-    if (val === "LEDGER_CONFLICT") return workItemsSummary.ledger_conflicts;
-    return workItemsSummary.notification_failures;
-  };
+  const changeSites = (sites: string[]) =>
+    patchParams({
+      site: serializeMultiSiteParam(sites),
+      type: sites.length > 0 && typeFilter === "LEDGER_CONFLICT" ? "ALL" : typeFilter,
+    });
 
   const sortOptions = useMemo(
     () =>
       SORT_ITEMS.map((item) =>
-        item.value === "priority" && visibility === "IGNORED"
+        item.value === "priority" && !ignoring
           ? { value: item.value, label: "按忽略时间" }
           : item,
       ),
-    [visibility],
+    [ignoring],
   );
 
-  const rows = query.data?.data ?? [];
+  const rows = query.data?.data ?? NO_ROWS;
   const nextCursor = query.data?.page.next_cursor ?? null;
   const isPlaceholder = query.isPlaceholderData;
   const today = beijingDate();
   const queue = useMemo(() => rows.map(row => {
     const key = itemKey(row);
-    const enabled = !demoReadOnly && (visibility === "ACTIVE" || !row.ended);
-    const time = visibility === "IGNORED" ? row.ignored_at : row.actionable_at;
+    const enabled = !demoReadOnly && (ignoring || !row.ended);
+    const time = ignoring ? row.actionable_at : row.ignored_at;
     return {
       row,
       key,
@@ -299,21 +283,34 @@ export function WorkItemsPage() {
       timestamp: preciseDateTime(time),
       timeLabel: compactDateTime(time),
     };
-  }), [rows, visibility, siteId, siteName, demoReadOnly, today]);
-  // Prune selected IDs removed by inline resolution or background refetch (prevents dead batch button).
-  useEffect(() => {
-    if (isPlaceholder || selected.size === 0) return;
-    const present = new Set(rows.map(itemKey));
-    const current = [...selected].filter((key) => present.has(key));
-    if (current.length !== selected.size) setSelected(new Set(current));
-  }, [isPlaceholder, rows, selected]);
+  }), [rows, ignoring, siteId, siteName, demoReadOnly, today]);
+
+  const locked = busy || isPlaceholder;
+  const selectableRows = queue.filter((entry) => entry.enabled);
+  const selectedRows = selected.size
+    ? selectableRows.filter((entry) => selected.has(entry.key)).map((entry) => entry.row)
+    : NO_ROWS;
+  const canSelect = selectableRows.length > 0;
+  const allSelected = canSelect && selectedRows.length === selectableRows.length;
+  const someSelected = selectedRows.length > 0 && !allSelected;
+
+  // Reset before a different filter can reuse the previous scope's confirmation.
+  // A refresh can remove rows, but a temporarily disabled row still belongs here.
+  if (batch.owner !== owner) {
+    setBatch(emptyBatch);
+  } else if (!isPlaceholder && selected.size > selectedRows.length) {
+    const present = queue.filter((entry) => selected.has(entry.key));
+    if (present.length < selected.size) {
+      setBatch({ ...batch, selected: new Set(present.map((entry) => entry.key)) });
+    }
+  }
 
   // The sheet owns the current item until its history entry is closed. Resolve
   // it once so a newly mounted inspector cannot replace it with the first row.
   const currentKey = mobileSheetKey ?? splitKey;
   const found = currentKey ? queue.findIndex(entry => entry.key === currentKey) : -1;
-  const lastIndex = mobileSheetKey ? lastMobileIndexRef : lastSplitIndexRef;
-  const fallback = currentKey ? lastIndex.current : 0;
+  const lastIndex = mobileSheetKey ? position.current.sheet : position.current.split;
+  const fallback = currentKey && position.current.owner === owner ? lastIndex : 0;
   const activeIndex = found >= 0 ? found : Math.min(fallback, rows.length - 1);
   const active = queue[activeIndex];
   const resolvedKey = active?.key ?? null;
@@ -322,23 +319,24 @@ export function WorkItemsPage() {
   const ready = !isPlaceholder && !query.isPending;
 
   useEffect(() => {
+    if (position.current.owner !== owner) position.current = { owner, split: 0, sheet: 0 };
     if (!resolvedKey) railScroll.current = 0;
     if (!ready || relatedOpen) return;
     if (!resolvedKey) {
       setSplitKey(null);
       if (mobileSheetKey) setMobileSheetKey(null);
     } else if (isDesktopSplit) {
-      lastSplitIndexRef.current = activeIndex;
+      position.current.split = activeIndex;
       if (mobileSheetKey || currentKey !== resolvedKey) {
         shouldScrollActiveRef.current = currentKey !== null;
         setSplitKey(resolvedKey);
         if (mobileSheetKey) setMobileSheetKey(null);
       }
     } else if (mobileSheetKey) {
-      lastMobileIndexRef.current = activeIndex;
+      position.current.sheet = activeIndex;
       if (mobileSheetKey !== resolvedKey) setMobileSheetKey(resolvedKey);
     }
-  }, [ready, relatedOpen, isDesktopSplit, mobileSheetKey, currentKey, resolvedKey, activeIndex]);
+  }, [owner, ready, relatedOpen, isDesktopSplit, mobileSheetKey, currentKey, resolvedKey, activeIndex]);
 
   function selectAt(index: number, source: "row" | "step" = "step") {
     const entry = queue[index];
@@ -346,10 +344,10 @@ export function WorkItemsPage() {
     if (source === "row") cancelPendingSearch();
     if (isDesktopSplit && (!mobileSheetKey || source === "row")) {
       if (source === "step") shouldScrollActiveRef.current = true;
-      lastSplitIndexRef.current = index;
+      position.current.split = index;
       setSplitKey(entry.key);
     } else {
-      lastMobileIndexRef.current = index;
+      position.current.sheet = index;
       setMobileSheetKey(entry.key);
     }
   }
@@ -380,30 +378,30 @@ export function WorkItemsPage() {
   const detailItem = mobile?.row ?? split?.row;
   const detailPath = detailItem && !isPlaceholder ? workItemDetailPath(detailItem, siteId) : undefined;
 
-  const selectableRows = queue.filter(entry => entry.enabled);
-  const canSelect = selectableRows.length > 0;
-  const selectedRows = selectableRows.filter(entry => selected.has(entry.key)).map(entry => entry.row);
-  const allSelected = canSelect && selectedRows.length === selectableRows.length;
-  const someSelected = canSelect && selectedRows.length > 0 && !allSelected;
+  function setIgnoreAllOpen(open: boolean) {
+    setBatch((current) => current.owner === owner ? { ...current, ignoreAllOpen: open } : current);
+  }
 
-  const toggleAll = () => {
-    if (busy || !canSelect || isPlaceholder) return;
-    if (allSelected) setSelected(new Set());
-    else setSelected(new Set(selectableRows.map(entry => entry.key)));
-  };
+  function select(keys: ReadonlySet<string>) {
+    setBatch((current) => current.owner === owner ? { ...current, selected: keys } : current);
+  }
 
-  const toggleOne = (key: string) => {
-    if (busy || !canSelect || isPlaceholder) return;
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
+  function toggleAll() {
+    if (locked || !canSelect) return;
+    select(allSelected ? NO_KEYS : new Set(selectableRows.map((entry) => entry.key)));
+  }
+
+  function toggleOne(key: string) {
+    if (locked || !canSelect) return;
+    setBatch((current) => {
+      const next = new Set(current.selected);
+      if (!next.delete(key)) next.add(key);
+      return { ...current, selected: next };
     });
-  };
+  }
 
   const runAction = async (key: string, failure: string, perform: () => Promise<void>) => {
-    if (demoReadOnly || busy || isPlaceholder) return;
+    if (demoReadOnly || locked) return;
     setBusyKey(key);
     try {
       await perform();
@@ -426,7 +424,7 @@ export function WorkItemsPage() {
     return runAction(key, target === "selected" ? "批量忽略失败" : "忽略失败", async () => {
       const scope = siteId ? {} : apiSiteBodyScope(siteFilters);
       const request = all
-        ? { type: effectiveTypeFilter, ...scope, ...(q.trim() ? { q: q.trim() } : {}) }
+        ? { type: typeFilter, ...scope, ...(keyword ? { q: keyword } : {}) }
         : {
             ...scope,
             items: (item ? [item] : selectedRows)
@@ -442,8 +440,7 @@ export function WorkItemsPage() {
         type: "success",
       });
       getOpKey.reset();
-      if (all) setIgnoreAllOpen(false);
-      if (!item) setSelected(new Set());
+      if (!item) setBatch((current) => current.owner === owner ? emptyBatch : current);
       await refreshOperationalData();
     });
   }
@@ -460,19 +457,18 @@ export function WorkItemsPage() {
   }
 
   const handleRestoreSelected = () => {
-    const targets = selectedRows.filter((r) => !r.ended);
-    if (!targets.length) return;
+    if (!selectedRows.length) return;
     return runAction("batch-restore", "批量恢复失败", async () => {
-      const settled = await settleBatch(targets, (item) => restore(item, true));
+      const settled = await settleBatch(selectedRows, (item) => restore(item, true));
       if (!settled) return;
       const completed = new Set<string>();
       let restored = 0;
       for (const [index, entry] of settled.entries()) {
         if (entry.status !== "fulfilled") continue;
-        completed.add(itemKey(targets[index]!));
+        completed.add(itemKey(selectedRows[index]!));
         if (entry.value) restored++;
       }
-      const failed = targets.length - completed.size;
+      const failed = selectedRows.length - completed.size;
       const unchanged = completed.size - restored;
       const firstError = settled.find((entry) => entry.status === "rejected");
       const summary = [
@@ -485,7 +481,10 @@ export function WorkItemsPage() {
         description: firstError?.reason instanceof Error ? firstError.reason.message : undefined,
         type: failed ? (completed.size ? "warning" : "error") : restored ? "success" : "info",
       });
-      setSelected((prev) => new Set([...prev].filter((key) => !completed.has(key))));
+      setBatch((current) => current.owner !== owner ? current : {
+        ...current,
+        selected: new Set([...current.selected].filter((key) => !completed.has(key))),
+      });
       await refreshOperationalData();
     });
   };
@@ -498,7 +497,7 @@ export function WorkItemsPage() {
       await refreshOperationalData();
     });
 
-  const toggleReminder = visibility === "ACTIVE" ? handleIgnore : handleRestore;
+  const toggleReminder = ignoring ? handleIgnore : handleRestore;
 
   useWindowShortcut(!isPlaceholder && !relatedOpen, (event) => {
     if (!split || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
@@ -544,23 +543,19 @@ export function WorkItemsPage() {
         : siteFilters.length > 1
           ? `网站「${siteName(siteFilters[0])}」等 ${siteFilters.length} 个网站`
           : "全部网站",
-    `分类「${visibleTypeTabs.find((t) => t.value === effectiveTypeFilter)?.label ?? "全部"}」`,
-    ...(q.trim() ? [`关键词「${q.trim()}」`] : []),
+    `分类「${activeTab.label}」`,
+    ...(keyword ? [`关键词「${keyword}」`] : []),
   ];
-  const ignoreAllEstimate =
-    !q.trim() && (siteId || siteFilters.length === 0)
-      ? tabCountFor(effectiveTypeFilter)
-      : null;
+  const ignoreAllEstimate = keyword ? null : counts?.[activeTab.countKey] ?? null;
 
   const dirty = (!siteId && siteFilters.length > 0) || q !== "";
   const showSiteFilter = !siteId && (siteOptions.length > 1 || siteFilters.length > 0);
   const mobileMenuCount = (!siteId ? siteFilters.length : 0) + (sortBy !== "priority" ? 1 : 0);
   const pagination = cursorPagination(paging, nextCursor, query.isFetching, () => {
-    setSelected(new Set());
+    select(NO_KEYS);
     if (isDesktopSplit || !rows.length) setSplitKey(null);
   });
   const { hasPrev, hasNext } = pagination;
-  const ignoring = visibility === "ACTIVE";
   const ActionIcon = busy ? Spinner : ignoring ? EyeOffIcon : EyeIcon;
 
   const pageControls = (hasPrev || hasNext) && (
@@ -613,7 +608,7 @@ export function WorkItemsPage() {
         type="button"
         variant="outline"
         size="xs"
-        disabled={busy || isPlaceholder}
+        disabled={locked}
         onClick={() => void handleRestore(entry.row)}
       >
         <Icon data-icon="inline-start" aria-hidden="true" />
@@ -655,7 +650,7 @@ export function WorkItemsPage() {
             }>
               <Checkbox
                 checked={checked}
-                disabled={busy || isPlaceholder || !enabled}
+                disabled={locked || !enabled}
                 onCheckedChange={() => enabled && toggleOne(key)}
                 aria-label={`选择 ${summary.title} ${refText}`}
               />
@@ -759,7 +754,7 @@ export function WorkItemsPage() {
       {/* Type pill tabs paired with visibility toggle & ignore-all action */}
       <div ref={toolbar} className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between @4xl/main:[--wide-layout:wide]">
         <Tabs
-          value={effectiveTypeFilter}
+          value={typeFilter}
           onValueChange={(next) => patchParams({ type: String(next) })}
           className="max-w-full min-w-0"
         >
@@ -773,7 +768,7 @@ export function WorkItemsPage() {
             )}
           >
             {visibleTypeTabs.map((t) => {
-              const badgeCount = tabCountFor(t.value);
+              const badgeCount = counts?.[t.countKey] ?? null;
               return (
                 <TabsTrigger
                   key={t.value}
@@ -827,7 +822,7 @@ export function WorkItemsPage() {
                     variant="outline"
                     size="icon-sm"
                     className={cn(TOOLBAR_CONTROL_CLS, "ml-auto shrink-0")}
-                    disabled={busy || visibility !== "ACTIVE" || isPlaceholder || rows.length === 0}
+                    disabled={locked || !ignoring || !rows.length}
                     aria-label="待处理批量操作"
                   />
                 }
@@ -903,15 +898,7 @@ export function WorkItemsPage() {
                       ariaLabel="按网站筛选"
                       values={siteFilters}
                       options={siteOptions}
-                      onChange={(vals) =>
-                        patchParams({
-                          site: serializeMultiSiteParam(vals),
-                          type:
-                            vals.length > 0 && typeFilter === "LEDGER_CONFLICT"
-                              ? "ALL"
-                              : effectiveTypeFilter,
-                        })
-                      }
+                      onChange={changeSites}
                     />
                   </Field>
                 )}
@@ -936,15 +923,7 @@ export function WorkItemsPage() {
               values={siteFilters}
               options={siteOptions}
               hideIfSingle
-              onChange={(vals) =>
-                patchParams({
-                  site: serializeMultiSiteParam(vals),
-                  type:
-                    vals.length > 0 && typeFilter === "LEDGER_CONFLICT"
-                      ? "ALL"
-                      : effectiveTypeFilter,
-                })
-              }
+              onChange={changeSites}
             />
           </div>
         )}
@@ -969,9 +948,9 @@ export function WorkItemsPage() {
 
       {isPlaceholder && <p role="status" className="text-sm text-muted-foreground">正在筛选，暂时显示上次结果。</p>}
       {rows.length > 0 && !isPlaceholder && (
-        visibility === "IGNORED" ? (
+        !ignoring ? (
           <p className="text-xs text-muted-foreground">已结束的提醒无法恢复。</p>
-        ) : effectiveTypeFilter === "NOTIFICATION_FAILURE" && (
+        ) : typeFilter === "NOTIFICATION_FAILURE" && (
           <p className="text-xs text-muted-foreground">仅显示最近一次投递失败或等待重试的通知。</p>
         )
       )}
@@ -991,15 +970,15 @@ export function WorkItemsPage() {
               <h2 className="mt-1 text-sm font-semibold text-foreground">
                 {hasPrev
                   ? "当前页已无记录"
-                  : dirty || effectiveTypeFilter !== "ALL"
-                    ? visibility === "ACTIVE"
+                  : dirty || typeFilter !== "ALL"
+                    ? ignoring
                       ? "没有匹配的待处理事项"
                       : "没有匹配的已忽略事项"
-                    : visibility === "ACTIVE"
+                    : ignoring
                       ? "暂无待处理提醒"
                       : "暂无已忽略的提醒"}
               </h2>
-              {visibility === "ACTIVE" && !hasPrev && !dirty && effectiveTypeFilter === "ALL" && (
+              {ignoring && !hasPrev && !dirty && typeFilter === "ALL" && (
                 <>
                   <p className="text-xs text-muted-foreground">已忽略的提醒可能仍需处理。</p>
                   {!siteId && status?.ledger.last_success_at && (
@@ -1035,7 +1014,7 @@ export function WorkItemsPage() {
                     </Button>
                   )}
                 </div>
-              ) : dirty || effectiveTypeFilter !== "ALL" ? (
+              ) : dirty || typeFilter !== "ALL" ? (
                 <Button
                   type="button"
                   variant="outline"
@@ -1129,7 +1108,7 @@ export function WorkItemsPage() {
                             </TooltipContent>
                           </Tooltip>
                         ))}
-                        {!demoReadOnly && visibility === "ACTIVE" && !split.row.ended && (
+                        {!demoReadOnly && ignoring && !split.row.ended && (
                           <Tooltip>
                             <TooltipTrigger
                               render={
@@ -1137,7 +1116,7 @@ export function WorkItemsPage() {
                                   type="button"
                                   variant="ghost"
                                   size="xs"
-                                  disabled={busy || isPlaceholder}
+                                  disabled={locked}
                                   onClick={() => void handleIgnore(split.row)}
                                   className="text-muted-foreground hover:text-foreground"
                                 />
@@ -1232,13 +1211,13 @@ export function WorkItemsPage() {
 
       <SelectionBar
         count={canSelect && !isPlaceholder ? selectedRows.length : 0}
-        onClear={() => setSelected(new Set())}
-        disabled={busy || isPlaceholder}
+        onClear={() => select(NO_KEYS)}
+        disabled={locked}
       >
         <Button
           type="button"
           size="sm"
-          disabled={busy || isPlaceholder || selectedRows.length === 0}
+          disabled={locked || selectedRows.length === 0}
           onClick={() => void (ignoring ? handleIgnore("selected") : handleRestoreSelected())}
         >
           <ActionIcon data-icon="inline-start" aria-hidden="true" />
@@ -1280,7 +1259,7 @@ export function WorkItemsPage() {
               type="button"
               variant="outline"
               size="sm"
-              disabled={busy || isPlaceholder}
+              disabled={locked}
               onClick={() => void toggleReminder(mobile.row)}
             >
               <ActionIcon data-icon="inline-start" aria-hidden="true" />
