@@ -1261,6 +1261,7 @@ export function WorkItemsPage() {
       <DetailSheet
         open={mobile !== null && !isPlaceholder}
         onOpenChange={(open) => !open && setMobileSheetKey(null)}
+        activeTriggerKey={isDesktopSplit ? resolvedKey : null}
         scrollResetKey={mobileSheetKey}
         title={mobile?.row.type === "LEDGER_CONFLICT" ? "账本冲突" : active?.summary.title ?? "待处理"}
         description={mobile && mobile.row.type !== "LEDGER_CONFLICT" ? mobile.refText : undefined}

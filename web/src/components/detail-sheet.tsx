@@ -40,6 +40,7 @@ interface DetailSheetProps extends Pane {
   onOpenChangeComplete?: (open: boolean) => void;
   wide?: boolean;
   privateSurface?: boolean;
+  activeTriggerKey?: string | null;
 }
 
 // One dialog owns focus and the backdrop. The start of the trail may also be
@@ -50,6 +51,7 @@ export function DetailSheet({
   onOpenChangeComplete,
   wide,
   privateSurface,
+  activeTriggerKey,
   ...root
 }: DetailSheetProps) {
   const navigate = useNavigate();
@@ -122,7 +124,7 @@ export function DetailSheet({
         ref={popupRef}
         initialFocus={popupRef}
         finalFocus={trigger
-          ? () => document.querySelector<HTMLElement>(`[data-detail-trigger="${CSS.escape(trigger)}"]`)
+          ? () => document.querySelector<HTMLElement>(`[data-detail-trigger="${CSS.escape(activeTriggerKey ?? trigger)}"]`)
           : undefined}
         side="right"
         showCloseButton={false}

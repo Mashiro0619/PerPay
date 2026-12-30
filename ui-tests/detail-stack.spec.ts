@@ -265,6 +265,27 @@ test("the mobile inbox restores its trigger after resizing with a linked order o
   await expect(row).toBeFocused();
 });
 
+test("the desktop inbox focuses the item reached by stepping in the mobile drawer", async ({ page, manifest }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page, manifest);
+  await page.goto(manifest.origin + "/admin/work-items?type=NOTIFICATION_FAILURE");
+  const rows = page.locator("main [data-detail-trigger]");
+  const second = await rows.nth(1).getAttribute("data-detail-trigger");
+  await rows.first().press("Enter");
+  const drawer = page.locator("[data-detail-pane]");
+  const open = drawer.locator('a[aria-label="在独立页面打开"]');
+  const first = await open.getAttribute("href");
+  await page.keyboard.press("j");
+  await expect(open).not.toHaveAttribute("href", first!);
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(drawer).toHaveCount(0);
+  const current = page.locator('main [data-detail-trigger][aria-current="true"]');
+  await expect(current).toHaveAttribute("data-detail-trigger", second!);
+  await expect(current).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(current).toHaveAttribute("data-detail-trigger", second!);
+});
+
 test("a cold mobile inbox keeps the same notification when widening to the desktop inspector", async ({ page, manifest }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page, manifest);
