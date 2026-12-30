@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { useState } from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import type { SitePolicy } from "@/api/client";
@@ -56,4 +56,33 @@ it("locks price settings while saving", async () => {
   await userEvent.setup().click(screen.getByRole("button", { name: "减价" }));
   expect(saved).not.toHaveBeenCalled();
   expect(screen.getByLabelText("调价上限（分）")).toBeDisabled();
+});
+
+it("keeps the typed text until blur and only clears the optional limit", async () => {
+  const user = userEvent.setup();
+  const saved = renderPolicy();
+  const minutes = screen.getByLabelText("订单有效期（分钟）");
+  await user.clear(minutes);
+  expect(minutes).toHaveValue(null);
+  expect(saved).not.toHaveBeenCalled();
+  await user.tab();
+  expect(minutes).toHaveValue(15);
+
+  await user.click(minutes);
+  fireEvent.change(minutes, { target: { value: "45.2" } });
+  expect(minutes).toHaveValue(45.2);
+  const capped = { ...initial, order_ttl_seconds: 1800 };
+  expect(saved).toHaveBeenLastCalledWith(capped);
+  await user.tab();
+  expect(minutes).toHaveValue(30);
+  expect(saved).toHaveBeenCalledTimes(1);
+
+  const limit = screen.getByLabelText("待付款订单数上限（可选）");
+  await user.clear(limit);
+  expect(saved).toHaveBeenLastCalledWith({ ...capped, pending_order_limit: null });
+  fireEvent.change(limit, { target: { value: "2.6" } });
+  expect(saved).toHaveBeenCalledTimes(2);
+  await user.tab();
+  expect(limit).toHaveValue(3);
+  expect(saved).toHaveBeenLastCalledWith({ ...capped, pending_order_limit: 3 });
 });

@@ -58,10 +58,8 @@ import { usePolicyDraft } from "@/features/sites/use-policy-draft";
 import { normalizeSiteDisplay } from "@/features/checkout-studio/normalize-display";
 import { StudioWorkspace } from "@/features/checkout-studio/studio-workspace";
 import { CheckoutThemeLibraryDialog } from "@/features/checkout-studio/checkout-theme-library-dialog";
-import {
-  IntegerInput,
-  SitePolicyFields,
-} from "@/features/sites/site-policy-fields";
+import { clamp, IntegerInput } from "@/components/integer-input";
+import { SitePolicyFields } from "@/features/sites/site-policy-fields";
 import {
   backupIntervalLabel,
   durationLabel,
@@ -156,10 +154,6 @@ function MiniChartWireframe({ type }: { type: DashboardChartType }) {
       <circle cx={61} cy={5} r={2} className="fill-foreground" />
     </svg>
   );
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
 }
 
 function toastError(title: string, err: unknown, type: "error" | "warning" = "error") {
@@ -1291,13 +1285,8 @@ function PollingAndDefaultsSection({ studio, dirtyRef }: SectionProps) {
                           min={f.min}
                           max={f.max}
                           value={displayValue}
-                          fallback={displayValue}
                           disabled={locked}
-                          className="tabular-nums"
-                          onCommit={(n) => {
-                            const clamped = clamp(n, f.min, f.max);
-                        poll.patch({ [f.key]: f.scale ? clamped * f.scale : clamped });
-                          }}
+                          onCommit={(n) => poll.patch({ [f.key]: f.scale ? n * f.scale : n })}
                         />
                         <FieldDescription>{f.hint}</FieldDescription>
                       </Field>
@@ -1454,10 +1443,9 @@ function BackupAndAdvancedSection({ tab, dirtyRef }: SectionProps) {
   } = draft;
   const { bar, locked, save } = useSettingsForm(dirty, dirtyRef);
 
-  const displayInterval =
-    unit === "days"
-      ? clamp(Math.round(interval_seconds / 86_400), 1, 7)
-      : clamp(Math.round(interval_seconds / 3600), 1, 168);
+  const unitSeconds = unit === "days" ? 86_400 : 3600;
+  const maxInterval = unit === "days" ? 7 : 168;
+  const displayInterval = clamp(Math.round(interval_seconds / unitSeconds), 1, maxInterval);
 
   const obsMinutes = Math.max(1, Math.round(checkout_terminal_observation_seconds / 60));
 
@@ -1511,16 +1499,10 @@ function BackupAndAdvancedSection({ tab, dirtyRef }: SectionProps) {
                 <IntegerInput
                   id="bp-interval"
                   min={1}
-                  max={unit === "days" ? 7 : 168}
+                  max={maxInterval}
                   value={displayInterval}
-                  fallback={displayInterval}
                   disabled={locked}
-                  className="tabular-nums"
-                  onCommit={(n) => {
-                    const clamped = Math.max(1, n);
-                    const nextSec = unit === "days" ? clamped * 86_400 : clamped * 3600;
-                    patch({ interval_seconds: clamp(nextSec, 3600, 604_800) });
-                  }}
+                  onCommit={(n) => patch({ interval_seconds: n * unitSeconds })}
                 />
                 <OptionSelect
                   items={UNIT_ITEMS}
@@ -1574,12 +1556,8 @@ function BackupAndAdvancedSection({ tab, dirtyRef }: SectionProps) {
                 min={1}
                 max={365}
                 value={keep_count}
-                fallback={keep_count}
                 disabled={locked}
-                className="tabular-nums"
-                onCommit={(n) =>
-                  patch({ keep_count: clamp(n, 1, 365) })
-                }
+                onCommit={(keep_count) => patch({ keep_count })}
               />
               <FieldDescription>可保留 1–365 份，超出后自动删除最早的常规备份。</FieldDescription>
             </Field>
@@ -1605,12 +1583,8 @@ function BackupAndAdvancedSection({ tab, dirtyRef }: SectionProps) {
                   min={1}
                   max={3650}
                   value={checkout_key_rotation_days}
-                  fallback={checkout_key_rotation_days}
                   disabled={locked}
-                  className="tabular-nums"
-                  onCommit={(n) =>
-                    patch({ checkout_key_rotation_days: clamp(n, 1, 3650) })
-                  }
+                  onCommit={(checkout_key_rotation_days) => patch({ checkout_key_rotation_days })}
                 />
                 <FieldDescription>范围 1–3650 天。</FieldDescription>
               </Field>
@@ -1621,12 +1595,8 @@ function BackupAndAdvancedSection({ tab, dirtyRef }: SectionProps) {
                   min={1}
                   max={10_080}
                   value={obsMinutes}
-                  fallback={obsMinutes}
                   disabled={locked}
-                  className="tabular-nums"
-                  onCommit={(mins) =>
-                    patch({ checkout_terminal_observation_seconds: clamp(mins, 1, 10_080) * 60 })
-                  }
+                  onCommit={(mins) => patch({ checkout_terminal_observation_seconds: mins * 60 })}
                 />
                 <FieldDescription>范围 1–10080 分钟（最长 7 天）。</FieldDescription>
               </Field>

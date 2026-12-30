@@ -1,10 +1,11 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment } from "react";
 import { Link } from "react-router";
 import { AlertCircleIcon } from "lucide-react";
 import { cn } from "cn";
 import { accountCollectionStatus, COLLECTION_MODE_LABEL } from "@/lib/labels";
 import type { AlipayAccount, SiteCollection, SitePolicy } from "@/api/client";
 import { Disclosure } from "@/components/disclosure";
+import { clamp, IntegerInput, useNumberInput } from "@/components/integer-input";
 import { StatusDot } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,84 +15,8 @@ import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { amountCandidates } from "../../../../src/shared/amount-allocation";
+import { amountCandidates, MAX_OFFSET_CENTS } from "../../../../src/shared/amount-allocation";
 import { money, shortId } from "@/lib/format";
-
-function useNumberText(value: number | null | undefined) {
-  const [text, setText] = useState(() => String(value ?? ""));
-  const focused = useRef(false);
-
-  useEffect(() => {
-    if (!focused.current) setText(String(value ?? ""));
-  }, [value]);
-
-  return { text, setText, focused };
-}
-
-function clamp(value: number, min: number, max: number) {
-  return Math.max(min, Math.min(value, max));
-}
-
-/** Controlled integer input that permits temporary empty text during backspace without snapping to 0/1. */
-export function IntegerInput({
-  id,
-  value,
-  min,
-  max,
-  fallback,
-  disabled,
-  ariaLabel,
-  "aria-label": ariaLabelProp,
-  className,
-  onCommit,
-}: {
-  id?: string;
-  value: number;
-  min?: number;
-  max?: number;
-  fallback: number;
-  disabled?: boolean;
-  ariaLabel?: string;
-  "aria-label"?: string;
-  className?: string;
-  onCommit: (next: number) => void;
-}) {
-  const { text, setText, focused } = useNumberText(value);
-
-  return (
-    <Input
-      id={id}
-      type="number"
-      min={min}
-      max={max}
-      value={text}
-      disabled={disabled}
-      aria-label={ariaLabel ?? ariaLabelProp}
-      className={className}
-      onFocus={() => {
-        focused.current = true;
-      }}
-      onChange={(e) => {
-        const raw = e.target.value;
-        setText(raw);
-        if (raw.trim() === "") return;
-        const parsed = Number(raw);
-        if (Number.isFinite(parsed)) {
-          onCommit(Math.round(parsed));
-        }
-      }}
-      onBlur={() => {
-        focused.current = false;
-        const parsed = Number(text);
-        const next = !text.trim() || !Number.isFinite(parsed)
-          ? fallback
-          : clamp(Math.round(parsed), min ?? -Infinity, max ?? Infinity);
-        setText(String(next));
-        if (value !== next) onCommit(next);
-      }}
-    />
-  );
-}
 
 const MINUTE_FIELDS = [
   {
@@ -209,15 +134,23 @@ export function OrderPolicyCard({
     : (mode === "DECREASE" ? "−" : mode === "BIDIRECTIONAL" ? "±" : "+") +
       money(value.amount_offset_maximum_cents);
   const exampleCandidates = amountCandidates(8000, mode, value.amount_offset_maximum_cents, allowZero).slice(0, 4);
-  const { text: pendingText, setText: setPendingText, focused: pendingFocused } =
-    useNumberText(value.pending_order_limit);
+  const pending = useNumberInput(
+    value.pending_order_limit,
+    (limit) => onChange({ ...value, pending_order_limit: limit }),
+    (raw, final) => {
+      if (!raw.trim()) return null;
+      const n = Number(raw);
+      if (!final) return Number.isInteger(n) && n >= 1 ? n : undefined;
+      return Number.isFinite(n) && n >= 1 ? Math.round(n) : value.pending_order_limit;
+    },
+  );
 
   return (
     <FieldGroup>
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
         {MINUTE_FIELDS.map(({ key, id, label, max, description }) => {
           const minutes = clamp(Math.round(value[key] / 60), 1, max);
-          const setMinutes = (next: number) => onChange({ ...value, [key]: clamp(next, 1, max) * 60 });
+          const setMinutes = (next: number) => onChange({ ...value, [key]: next * 60 });
           return (
             <Field key={key}>
               <FieldLabel htmlFor={id}>{label}</FieldLabel>
@@ -226,9 +159,7 @@ export function OrderPolicyCard({
                 min={1}
                 max={max}
                 value={minutes}
-                fallback={minutes}
                 disabled={disabled}
-                className="tabular-nums"
                 onCommit={setMinutes}
               />
               <Presets
@@ -250,31 +181,10 @@ export function OrderPolicyCard({
             type="number"
             min={1}
             step={1}
-            value={pendingText}
+            {...pending}
             disabled={disabled}
             placeholder="不限制"
             className="tabular-nums"
-            onFocus={() => {
-              pendingFocused.current = true;
-            }}
-            onChange={(e) => {
-              const raw = e.target.value;
-              setPendingText(raw);
-              const parsed = Number(raw);
-              if (!raw.trim()) onChange({ ...value, pending_order_limit: null });
-              else if (Number.isInteger(parsed) && parsed >= 1) {
-                onChange({ ...value, pending_order_limit: parsed });
-              }
-            }}
-            onBlur={() => {
-              pendingFocused.current = false;
-              const parsed = Number(pendingText);
-              const next = !pendingText.trim()
-                ? null
-                : Number.isFinite(parsed) && parsed >= 1 ? Math.round(parsed) : value.pending_order_limit;
-              setPendingText(String(next ?? ""));
-              if (next !== value.pending_order_limit) onChange({ ...value, pending_order_limit: next });
-            }}
           />
         </Field>
       </div>
@@ -291,14 +201,8 @@ export function OrderPolicyCard({
               aria-labelledby="op-offset-mode-label"
               className="w-full"
               onValueChange={(next) => {
-                const picked = next[0];
-                if (
-                  picked === "INCREASE" ||
-                  picked === "DECREASE" ||
-                  picked === "BIDIRECTIONAL"
-                ) {
-                  onChange({ ...value, amount_offset_mode: picked });
-                }
+                const option = AMOUNT_OFFSET_MODE_OPTIONS.find((item) => item.value === next[0]);
+                if (option) onChange({ ...value, amount_offset_mode: option.value });
               }}
             >
               {AMOUNT_OFFSET_MODE_OPTIONS.map((opt) => (
@@ -322,17 +226,11 @@ export function OrderPolicyCard({
             <IntegerInput
               id="op-max-offset"
               min={minOffset}
-              max={99}
+              max={MAX_OFFSET_CENTS}
               value={value.amount_offset_maximum_cents}
-              fallback={Math.max(minOffset, Math.min(99, value.amount_offset_maximum_cents))}
+              fallback={clamp(value.amount_offset_maximum_cents, minOffset, MAX_OFFSET_CENTS)}
               disabled={disabled}
-              className="tabular-nums"
-              onCommit={(n) =>
-                onChange({
-                  ...value,
-                  amount_offset_maximum_cents: Math.max(minOffset, Math.min(99, n)),
-                })
-              }
+              onCommit={(n) => onChange({ ...value, amount_offset_maximum_cents: n })}
             />
             <Presets
               value={value.amount_offset_maximum_cents}
@@ -403,7 +301,7 @@ export function SitePolicyFields({
   retryReveal?: number;
 }) {
   const value = policy.notification_delivery;
-  const timeoutSec = Math.max(1, Math.min(30, Math.round(value.timeout_milliseconds / 1000)));
+  const timeoutSec = clamp(Math.round(value.timeout_milliseconds / 1000), 1, 30);
   const summaryHint = `超时 ${timeoutSec} 秒 · 最多 ${value.maximum_attempts} 次`;
 
   return (
@@ -432,14 +330,11 @@ export function SitePolicyFields({
                   min={1}
                   max={max}
                   value={current}
-                  fallback={current}
                   disabled={disabled}
-                  className="tabular-nums"
-                  onCommit={(n) => {
-                    const input = clamp(n, 1, max);
-                    const next = { ...value, [key]: timeout ? input * 1000 : input };
-                    onChange({ ...policy, notification_delivery: next });
-                  }}
+                  onCommit={(n) => onChange({
+                    ...policy,
+                    notification_delivery: { ...value, [key]: timeout ? n * 1000 : n },
+                  })}
                 />
                 <FieldDescription>{hint}</FieldDescription>
               </Field>
@@ -502,14 +397,9 @@ export function CollectionRoutingCard({
   };
 
   const setWeight = (accountId: string, weight: number) => {
-    const safeWeight = Number.isFinite(weight)
-      ? Math.min(1_000_000, Math.max(1, Math.trunc(weight)))
-      : 1;
     onChange({
       ...value,
-      accounts: value.accounts.map((a) =>
-        a.account_id === accountId ? { ...a, weight: safeWeight } : a,
-      ),
+      accounts: value.accounts.map((a) => a.account_id === accountId ? { ...a, weight } : a),
     });
   };
 
@@ -562,9 +452,8 @@ export function CollectionRoutingCard({
                   min={1}
                   max={1_000_000}
                   value={weight}
-                  fallback={weight}
                   disabled={disabled}
-                  ariaLabel={`${acc.name} 权重`}
+                  aria-label={`${acc.name} 权重`}
                   className="h-7 w-20 text-xs tabular-nums"
                   onCommit={(n) => setWeight(acc.id, n)}
                 />

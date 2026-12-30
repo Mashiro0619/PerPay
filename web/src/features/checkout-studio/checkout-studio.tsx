@@ -29,7 +29,7 @@ import { money } from "@/lib/format";
 import { amountCandidates } from "../../../../src/shared/amount-allocation";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Disclosure } from "@/components/disclosure";
-import { IntegerInput } from "@/features/sites/site-policy-fields";
+import { IntegerInput } from "@/components/integer-input";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
@@ -1781,16 +1781,9 @@ export function CheckoutStudio({
                           value={display.checkout_auto_return_seconds ?? 5}
                           fallback={5}
                           disabled={disabled || display.checkout_auto_return_seconds === null}
-                          ariaLabel="自定义自动返回秒数"
+                          aria-label="自定义自动返回秒数"
                           className="h-7 w-16 text-xs tabular-nums"
-                          onCommit={(n) =>
-                            patch({
-                              checkout_auto_return_seconds: Math.max(
-                                CHECKOUT_AUTO_RETURN_MIN_SECONDS,
-                                Math.min(CHECKOUT_AUTO_RETURN_MAX_SECONDS, n),
-                              ),
-                            })
-                          }
+                          onCommit={(n) => patch({ checkout_auto_return_seconds: n })}
                         />
                       </div>
                     </div>
