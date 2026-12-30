@@ -5,7 +5,7 @@ import {
 } from "../sites/model.ts";
 import { z } from "zod";
 import type { AppDatabase } from "../database/database.ts";
-import { orderSelection } from "../database/order-selection.ts";
+import { orderReport, orderSelection } from "../database/order-selection.ts";
 import { createdDateRange } from "../shared/created-dates.ts";
 import { readOrderCsv } from "../database/search.ts";
 import {
@@ -13,7 +13,6 @@ import {
   ORDER_SORT_FIELDS,
   ListQueryError,
 } from "../shared/list-query.ts";
-import { orderReport } from "./admin-order-summary.ts";
 export { csvCell } from "./order-csv.ts";
 
 export const orderExportSchema = z

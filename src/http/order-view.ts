@@ -1,7 +1,6 @@
 import type {
   AdminOrderSummaryProjection, OrderProjection, OrderStateProjection, PublicCheckoutProjection,
 } from "../orders/model.ts";
-import type { ReconciliationOrderProjection } from "../reconciliation/store.ts";
 
 // Only these state fields are shared with the HTML bootstrap. Never copy a token or payment payload here.
 export function serializeOrderState({ checkout, payment, refund }: OrderStateProjection) {
@@ -20,7 +19,7 @@ export function serializeOrderState({ checkout, payment, refund }: OrderStatePro
   };
 }
 
-export function serializeOrderProduct(order: OrderProjection | AdminOrderSummaryProjection | ReconciliationOrderProjection) {
+function serializeOrderProduct(order: OrderProjection | AdminOrderSummaryProjection) {
   return {
     merchant_order_no: order.merchantOrderNo,
     requested_amount_cents: order.requestedAmountCents,

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+import type { DatabaseSync } from "node:sqlite";
+import { lastStatement, statementFor } from "./statement.ts";
 import type { AdminOrderCursor, AdminOrderFilters } from "../orders/model.ts";
 import { isDefaultQuery, type ListQuery, type OrderSort } from "../shared/list-query.ts";
 import { buildSiteInClause } from "../sites/model.ts";
@@ -41,4 +43,71 @@ export function orderSelection(
     parameters.push(filters.paymentStatus);
   }
   return { standard, where, parameters, orderBy: seek.orderBy };
+}
+
+const reportTables = statementFor(
+  "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('sites', 'alipay_accounts') LIMIT 2",
+);
+
+// Scope the page first. A site configuration can contain a large embedded logo,
+// so decode it once per participating site within the same SQLite snapshot.
+export function orderReport(
+  db: DatabaseSync,
+  where: string,
+  detail?: { columns: string; orderBy?: string },
+) {
+  // Some read-only projections have only the orders and events tables.
+  const tables = reportTables(db).all().map(row => row.name);
+  const includeWebsite = tables.includes("sites");
+  // Review pages need the website, while summaries and exports also show the account.
+  const includeAccount = (!detail || detail.orderBy !== undefined) && tables.includes("alipay_accounts");
+  const siteNames = includeWebsite ? `,
+    names AS MATERIALIZED (
+      SELECT client_id, json_extract(configuration, '$.name') AS name
+        FROM sites WHERE client_id IN (SELECT api_client_id FROM selected)
+    )` : "";
+  // An export either returns the entire selection or just its count. Limit
+  // before sorting and enriching: the overflow row is never rendered.
+  const csvOrder = detail?.orderBy;
+  const source = csvOrder
+    ? "(SELECT COUNT(*) AS total FROM selected) AS page LEFT JOIN selected AS orders ON page.total <= ?"
+    : "selected AS orders";
+  const sql = `WITH selected AS MATERIALIZED (
+    SELECT orders.order_id, orders.api_client_id, orders.merchant_order_no, orders.product_name,
+           orders.requested_amount_cents, orders.payable_amount_cents, orders.received_amount_cents,
+           ${includeAccount ? "orders.alipay_account_id" : "NULL"} AS alipay_account_id
+           ${detail ? ", " + detail.columns : ""}
+      FROM payment_orders AS orders WHERE ${where}
+      ${csvOrder ? "LIMIT ?" : ""}
+  )${siteNames}
+  SELECT orders.*, ${csvOrder ? "page.total AS export_count," : ""}
+         ${includeWebsite ? "s.name" : "NULL"} AS site_name,
+         ${includeAccount ? "a.name" : "NULL"} AS alipay_account_name,
+         (SELECT MAX(e.occurred_at) FROM order_events e
+           WHERE e.order_id = orders.order_id AND e.event_type = 'PAYMENT_CONFIRMED') AS confirmed_at
+    FROM ${source}
+    ${includeWebsite ? "LEFT JOIN names s ON s.client_id = orders.api_client_id" : ""}
+    ${includeAccount ? "LEFT JOIN alipay_accounts a ON a.account_id = orders.alipay_account_id" : ""}
+    ${csvOrder ? "WHERE page.total > 0 ORDER BY " + csvOrder : ""}`;
+  return { sql, includeWebsite, includeAccount };
+}
+
+// Build one order snapshot for the whole page, even when several matches
+// reference the same order. Only prepared statements survive the read.
+export function orderPageReader<Row extends {
+  order_id: string;
+  confirmed_at: number | bigint | null;
+}, T>(map: (row: Row, confirmedAt: string | null) => T, detail?: { columns: string }) {
+  const query = lastStatement();
+  return (db: DatabaseSync, ids: readonly string[]) => {
+    const result = new Map<string, T>();
+    if (!ids.length) return result;
+    const { sql } = orderReport(db, "orders.order_id IN (SELECT value FROM json_each(?))", detail);
+    const rows = query(db, sql).all(JSON.stringify(ids)) as unknown as Row[];
+    for (const row of rows) {
+      const time = row.confirmed_at === null ? null : new Date(Number(row.confirmed_at)).toISOString();
+      result.set(row.order_id, map(row, time));
+    }
+    return result;
+  };
 }

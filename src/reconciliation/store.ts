@@ -15,6 +15,7 @@ import { normalizeListQuery, MATCH_SORT_FIELDS, EXCEPTION_SORT_FIELDS, type Matc
 import { listKeyset, listSearch } from "../database/list-query.ts";
 import { randomUUID } from "node:crypto";
 import { enqueueFirstDelivery } from "../notifications/live-target.ts";
+import { orderPageReader } from "../database/order-selection.ts";
 import { assertChangedOnce, readByKey, statementFor } from "../database/statement.ts";
 import { auditOrderSnapshot } from "../audit/context.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
@@ -304,6 +305,9 @@ interface OrderDecisionRow {
 }
 
 interface ReviewOrderRow extends OrderDecisionRow {
+  readonly api_client_id: string;
+  readonly site_name: string | null;
+  readonly confirmed_at: bigint | number | null;
   readonly checkout_status: "OPEN" | "EXPIRED" | "CLOSED";
   readonly eligible_from: bigint | number;
   readonly created_at: bigint | number;
@@ -621,8 +625,8 @@ export class ReconciliationStore {
       const orders = readReviewOrders(connection, page.selections.map(item => item.id));
       const items = page.selections.map(({ id, recommendation }) => {
         const order = orders.get(id) ?? invalidState("manual order is missing");
-        const record = order.checkoutStatus === "OPEN" && order.expiresAt <= now
-          ? { ...order, checkoutStatus: "EXPIRED" as const } : order;
+        const record = order.checkout_status === "OPEN" && order.expires_at <= now
+          ? { ...order, checkout_status: "EXPIRED" as const } : order;
         return { record, recommendation };
       });
       return { items, nextPosition: page.nextPosition };
@@ -993,9 +997,11 @@ const DECISION_ORDER_FIELDS = `
   payable_amount_cents, received_amount_cents, currency, payment_status,
   payment_basis, refund_status, updated_at, version`;
 
-const REVIEW_ORDER_COLUMNS = `
-  SELECT ${DECISION_ORDER_FIELDS}, checkout_status, eligible_from, created_at, expires_at, closed_at
-    FROM payment_orders`;
+const readReviewOrders = orderPageReader(mapReviewOrder, {
+  columns: `orders.currency, orders.note, orders.checkout_status, orders.payment_status,
+    orders.payment_basis, orders.refund_status, orders.eligible_from, orders.created_at,
+    orders.expires_at, orders.closed_at, orders.updated_at, orders.version`,
+});
 
 const OPERATION_COLUMNS = `
   SELECT financial_operation_id, operation_key, request_fingerprint,
@@ -1092,7 +1098,6 @@ function byIds<Key extends string, Row extends Record<Key, string>, Value>(
 }
 
 const { one: readCandidate, many: readCandidates } = byIds(CANDIDATE_COLUMNS, "candidate_id", mapCandidate);
-const { one: readReviewOrder, many: readReviewOrders } = byIds(REVIEW_ORDER_COLUMNS, "order_id", mapReviewOrder);
 const { one: readReviewLedgerEntry, many: readReviewEntries } =
   byIds(REVIEW_LEDGER_COLUMNS, "ledger_entry_id", mapReviewLedger);
 const { one: readOperation, many: readOperations } = byIds(OPERATION_COLUMNS, "financial_operation_id", mapOperation);
@@ -1147,7 +1152,7 @@ function requirePaymentMatchDetail(
   paymentMatch: PaymentMatch,
 ): PaymentMatchDetail {
   const ledgerEntry = readReviewLedgerEntry(connection, paymentMatch.ledgerEntryId);
-  const order = readReviewOrder(connection, paymentMatch.orderId);
+  const order = readReviewOrders(connection, [paymentMatch.orderId]).get(paymentMatch.orderId);
   const creationOperation = readOperation(connection, paymentMatch.createdByOperationId);
   const resolutionOperation = paymentMatch.resolvedByOperationId === paymentMatch.createdByOperationId
     ? creationOperation
@@ -1199,23 +1204,25 @@ function readPaymentMatchDetails(
 
 function mapReviewOrder(row: ReviewOrderRow) {
   return Object.freeze({
-    orderId: row.order_id,
-    merchantOrderNo: row.merchant_order_no,
-    requestedAmountCents: toSafeInteger(row.requested_amount_cents, "requested amount"),
-    payableAmountCents: toSafeInteger(row.payable_amount_cents, "payable amount"),
-    receivedAmountCents: nullableSafeInteger(row.received_amount_cents, "received amount"),
+    order_id: row.order_id,
+    api_client_id: row.api_client_id,
+    site_name: row.site_name,
+    merchant_order_no: row.merchant_order_no,
+    requested_amount_cents: toSafeInteger(row.requested_amount_cents, "requested amount"),
+    payable_amount_cents: toSafeInteger(row.payable_amount_cents, "payable amount"),
+    received_amount_cents: nullableSafeInteger(row.received_amount_cents, "received amount"),
     currency: row.currency,
-    productName: row.product_name,
+    product_name: row.product_name,
     note: row.note,
-    checkoutStatus: row.checkout_status,
-    paymentStatus: row.payment_status,
-    paymentBasis: row.payment_basis,
-    refundStatus: row.refund_status,
-    eligibleFrom: toSafeInteger(row.eligible_from, "order eligibility time"),
-    createdAt: toSafeInteger(row.created_at, "order creation time"),
-    expiresAt: toSafeInteger(row.expires_at, "order expiry time"),
-    closedAt: nullableSafeInteger(row.closed_at, "order close time"),
-    updatedAt: toSafeInteger(row.updated_at, "order update time"),
+    checkout_status: row.checkout_status,
+    payment_status: row.payment_status,
+    payment_basis: row.payment_basis,
+    refund_status: row.refund_status,
+    eligible_from: toSafeInteger(row.eligible_from, "order eligibility time"),
+    created_at: toSafeInteger(row.created_at, "order creation time"),
+    expires_at: toSafeInteger(row.expires_at, "order expiry time"),
+    closed_at: nullableSafeInteger(row.closed_at, "order close time"),
+    updated_at: toSafeInteger(row.updated_at, "order update time"),
     version: toSafeInteger(row.version, "order version"),
   });
 }

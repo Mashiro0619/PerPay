@@ -26,10 +26,10 @@ import type { CheckoutVerification } from "../shared/checkout-verification.ts";
 import type { LedgerManualScanRequest, LedgerManualScanStatus } from "../runtime/ledger-manual-scan.ts";
 import { adminAccessInputSchema, readAdminAccess, createAdminAccessPolicy } from "../settings/admin-access.ts";
 import {
-  serializeAdminOrderSummary, serializeOrder, serializeOrderProduct, serializePublicCheckout,
+  serializeAdminOrderSummary, serializeOrder, serializePublicCheckout,
 } from "./order-view.ts";
 import { exportOrders, orderExportSchema } from "./order-export.ts";
-import { adminOrderIdentities, type OrderIdentitySummary } from "./admin-order-summary.ts";
+import { adminOrderIdentities } from "./admin-order-summary.ts";
 import { loadReconciliationIssueContexts, type ReconciliationIssueContext } from "./reconciliation-issue-context.ts";
 import { adminOrderNotificationSummaries, latestOrderNotification } from "./admin-order-notification-summary.ts";
 import { readManualCandidateQuery } from "./manual-candidates.ts";
@@ -1822,8 +1822,13 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const {query, encode} = readManualCandidateQuery(new URL(context.req.url).searchParams, "orders");
     const page = reconciliationStore().manualOrderPage(query, dependencies.clock?.() ?? Date.now());
     if (!page) throw new HttpApiError(404, "ledger_entry_not_found", "流水不存在");
-    const identities = adminOrderIdentities(dependencies.database, page.items.map(item => item.record.orderId));
-    return context.json({data: page.items.map(item => ({order: serializeReconciliationOrder(item.record, identities.get(item.record.orderId)!), recommendation: serializeManualRecommendation(item.recommendation)})), page: {next_cursor: encode(page.nextPosition)}});
+    return context.json({
+      data: page.items.map(item => ({
+        order: serializeReconciliationOrder(item.record),
+        recommendation: serializeManualRecommendation(item.recommendation),
+      })),
+      page: { next_cursor: encode(page.nextPosition) },
+    });
   });
   admin("GET", "/reconciliation/settlements/manual/ledger-entries", context => {
     const {query, encode} = readManualCandidateQuery(new URL(context.req.url).searchParams, "ledger-entries", context.get("adminSiteId"));
@@ -1836,9 +1841,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const { input: query, encode } = readPaymentMatchHistoryPageQuery(new URL(context.req.url).searchParams);
     const page = reconciliationStore()
       .paymentMatchHistoryPage(query.status, query.cursor, query.limit, query.query);
-    const identities = adminOrderIdentities(dependencies.database, page.matches.map(match => match.order.orderId));
     return context.json({
-      data: page.matches.map(match => serializePaymentMatchDetail(match, identities.get(match.order.orderId)!)),
+      data: page.matches.map(serializePaymentMatchDetail),
       page: { next_cursor: encode(page.nextCursor) },
     });
   });
@@ -1847,8 +1851,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     id => reconciliationStore().paymentMatchDetail(id));
   admin("GET", paymentMatch.path, context => {
     const match = paymentMatch.read(context);
-    const identity = adminOrderIdentities(dependencies.database, [match.order.orderId]).get(match.order.orderId)!;
-    return context.json({ data: serializePaymentMatchDetail(match, identity) });
+    return context.json({ data: serializePaymentMatchDetail(match) });
   });
 
   admin("GET", "/reconciliation/exceptions", (context) => {
@@ -3219,13 +3222,14 @@ function orderNotFoundHttpError(): HttpApiError {
 
 function serializeAdminOrderDetail(order: AdminOrderDetailProjection, database: AppDatabase,
   reconciliation?: ReconciliationStore, delegated = false) {
-  const identity = adminOrderIdentities(database, [order.orderId]).get(order.orderId)!;
-  const financialContext = reconciliation
-    ? {
-      matches: reconciliation.paymentMatchDetailsForOrder(order.orderId).map(match => serializePaymentMatchDetail(match, identity)),
-      exceptions: serializeFinancialExceptions(reconciliation.financialExceptionsForOrder(order.orderId), database),
-    }
-    : { matches: [], exceptions: [] };
+  const matches = reconciliation?.paymentMatchDetailsForOrder(order.orderId) ?? [];
+  const identity = matches[0]?.order ?? adminOrderIdentities(database, [order.orderId]).get(order.orderId)!;
+  const financialContext = {
+    matches: matches.map(serializePaymentMatchDetail),
+    exceptions: reconciliation
+      ? serializeFinancialExceptions(reconciliation.financialExceptionsForOrder(order.orderId), database)
+      : [],
+  };
   return {
     ...serializeAdminOrderSummary(order),
     checkout_available: order.checkoutAvailable,
@@ -3434,14 +3438,14 @@ function serializePaymentMatch(match: PaymentMatch) {
   };
 }
 
-function serializePaymentMatchDetail(review: PaymentMatchDetail, identity: OrderIdentitySummary) {
+function serializePaymentMatchDetail(review: PaymentMatchDetail) {
   return {
     ...serializePaymentMatch(review.paymentMatch),
     candidate: review.candidate ? serializeCandidate(review.candidate) : null,
     creation_operation: serializeFinancialOperation(review.creationOperation),
     resolution_operation: review.resolutionOperation ? serializeFinancialOperation(review.resolutionOperation) : null,
     ledger_entry: serializeReconciliationLedger(review.ledgerEntry),
-    order: serializeReconciliationOrder(review.order, identity),
+    order: serializeReconciliationOrder(review.order),
   };
 }
 
@@ -3455,23 +3459,14 @@ function serializeReconciliationLedger(entry: ReconciliationLedgerProjection) {
   };
 }
 
-function serializeReconciliationOrder(order: ReconciliationOrderProjection, identity: OrderIdentitySummary) {
+function serializeReconciliationOrder(order: ReconciliationOrderProjection) {
   return {
-    order_id: order.orderId,
-    api_client_id: identity.api_client_id,
-    site_name: identity.site_name,
-    ...serializeOrderProduct(order),
-    note: order.note,
-    checkout_status: order.checkoutStatus,
-    payment_status: order.paymentStatus,
-    payment_basis: order.paymentBasis,
-    refund_status: order.refundStatus,
-    eligible_from: new Date(order.eligibleFrom).toISOString(),
-    created_at: new Date(order.createdAt).toISOString(),
-    expires_at: new Date(order.expiresAt).toISOString(),
-    closed_at: nullableIsoTime(order.closedAt),
-    updated_at: new Date(order.updatedAt).toISOString(),
-    version: order.version,
+    ...order,
+    eligible_from: new Date(order.eligible_from).toISOString(),
+    created_at: new Date(order.created_at).toISOString(),
+    expires_at: new Date(order.expires_at).toISOString(),
+    closed_at: nullableIsoTime(order.closed_at),
+    updated_at: new Date(order.updated_at).toISOString(),
   };
 }
 

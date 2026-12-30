@@ -933,8 +933,8 @@ describe("automatic reconciliation settlement", () => {
       assert.deepEqual(page.matches[0], detail);
       assert.deepEqual(detail?.ledgerEntry, reconciliation.ledgerEntry(entry.ledgerEntryId));
       assert.equal(detail?.ledgerEntry.occurred_at_interval_end_exclusive, EVENT_TIME + 1_000);
-      assert.equal(detail?.order.merchantOrderNo, order.order.merchantOrderNo);
-      assert.equal(detail?.order.receivedAmountCents, order.order.payableAmountCents);
+      assert.equal(detail?.order.merchant_order_no, order.order.merchantOrderNo);
+      assert.equal(detail?.order.received_amount_cents, order.order.payableAmountCents);
       assert.throws(
         () => reconciliation.paymentMatchHistoryPage("PROPOSED" as never),
         /payment match history status is invalid/,

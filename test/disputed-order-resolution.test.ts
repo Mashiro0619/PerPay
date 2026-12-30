@@ -22,7 +22,7 @@ it("reviews a disputed payment, preserves reversal history and emits one new con
       ledger_entry_id: settled.entry.ledgerEntryId, reason: "已核对付款人和支付宝交易凭证" };
     const candidates = f.reconciliation.manualOrderPage({ contextId: settled.entry.ledgerEntryId, q: settled.order.merchantOrderNo,
       view: "all", limit: 20, position: null });
-    assert.deepEqual(candidates?.items.map(item => item.record.orderId), [settled.order.orderId]);
+    assert.deepEqual(candidates?.items.map(item => item.record.order_id), [settled.order.orderId]);
     assert.equal((await postFinancial(f.app, manual, auth, { ...input, reason: null })).status, 409);
     f.ledger.bindProviderIdentity({ providerAccountKey: "another-receiving-account", providerKind: "alipay",
       endpoint: "https://openapi.alipay.com", externalAccountId: "another-app" }, f.baseTime);
