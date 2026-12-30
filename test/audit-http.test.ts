@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Worker } from "node:worker_threads";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -131,6 +132,39 @@ describe("administrator audit HTTP", () => {
       assert.equal((await rejected.text()).includes(source.eventId), false);
       assert.equal(test.database.read(db => Number(db.prepare("SELECT count(*) AS n FROM audit_events WHERE action = 'audit.export_generated'").get()?.n)), 1);
     } finally { test.close(); }
+  });
+
+  it("withholds queued audit reads and their export receipt after logout", async t => {
+    const test = await fixture();
+    const stop = test.database.retainReader();
+    try {
+      const post = Worker.prototype.postMessage;
+      let revoke: () => void;
+      t.mock.method(Worker.prototype, "postMessage", function (this: Worker, job: unknown) {
+        post.call(this, job);
+        if (job && typeof job === "object" && "kind" in job && String(job.kind).startsWith("audit-")) revoke();
+      });
+      for (const exportCsv of [false, true]) {
+        const { headers, cookie } = await test.login();
+        const session = test.identity.authenticate(cookie.match(/perpay_session=([^;]+)/)![1]!)!;
+        revoke = () => test.identity.logout(session);
+        const response = exportCsv
+          ? await test.app.request("/api/admin/v1/audit-events/export", {
+            headers, method: "POST", body: JSON.stringify(test.exportBody),
+          }, test.network)
+          : await test.app.request("/api/admin/v1/audit-events", { headers }, test.network);
+        assert.equal(response.status, 401);
+        assert.equal(response.headers.get("cache-control"), "no-store");
+        const body = await response.json() as { error: { code: string } };
+        assert.equal(body.error.code, "session_invalid");
+      }
+      const receipt = test.database.read(db =>
+        db.prepare("SELECT 1 FROM audit_events WHERE action = 'audit.export_generated'").get());
+      assert.equal(receipt, undefined);
+    } finally {
+      await stop();
+      test.close();
+    }
   });
 
   it("allows generated CSV reads in the isolated demo while keeping the export audit hook", async () => {

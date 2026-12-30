@@ -987,6 +987,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     beforeRead: () => {
       dependencies.activity?.flushPending();
     },
+    afterRead: context => { requireCurrentSession(context, dependencies.identity, false); },
     exportGuard: async (context, next) => {
       requireSessionWrite(context);
       requireCurrentSession(context, dependencies.identity);

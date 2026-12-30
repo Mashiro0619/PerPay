@@ -7,6 +7,7 @@ import type { ReadJob } from "./search.ts";
 
 const port = parentPort!;
 let pages: DatabaseSync | undefined;
+let audit: typeof import("../audit/query.ts") | undefined;
 
 function openReader() {
   const db = new DatabaseSync(workerData, { readOnly: true, defensive: true, readBigInts: true });
@@ -20,10 +21,22 @@ function openReader() {
   }
 }
 
-async function run(job: ReadJob) {
+// The model owns a single synchronous read. End the snapshot before CPU-only
+// CSV formatting or transferring data back to the HTTP thread.
+function read<T>(operation: (connection: DatabaseSync) => T): T {
+  const db = pages ??= openReader();
+  db.exec("BEGIN");
+  try {
+    return operation(db);
+  } finally {
+    if (db.isTransaction) db.exec("ROLLBACK");
+  }
+}
+
+async function run(job: ReadJob, transfer: ArrayBuffer[]) {
   if (job.kind === "sql") {
     // A caller-supplied statement can change connection-local settings.
-    // Never let those survive a request or reach the ledger connection.
+    // Never let those survive a request or reach the shared connection.
     const db = openReader();
     const { prefix } = job;
     let rows;
@@ -36,26 +49,36 @@ async function run(job: ReadJob) {
     return job.csv ? (await import("../http/order-csv.ts")).renderOrderCsv(rows, job.csv) : rows;
   }
 
-  const { readAdminLedgerPage } = await import("../ledger/admin-query.ts");
-  const db = pages ??= openReader();
-  // Source identities, custom functions and the grouped page must all see
-  // one WAL snapshot. Leave no read transaction open between requests.
-  db.exec("BEGIN");
-  try {
-    return readAdminLedgerPage({ read: operation => operation(db) }, job.query);
-  } finally {
-    if (db.isTransaction) db.exec("ROLLBACK");
+  if (job.kind === "ledger") {
+    const { readAdminLedgerPage } = await import("../ledger/admin-query.ts");
+    return readAdminLedgerPage({ read }, job.query);
   }
+  audit ??= await import("../audit/query.ts");
+  if (job.kind === "audit-page") return audit.queryAuditEvents({ read }, job.query, job.now);
+
+  // Encode large reports here so the HTTP thread only receives ownership of the bytes.
+  const { csv, summary } = audit.exportAuditEvents({ read }, job.input, job.now);
+  const bytes = new TextEncoder().encode(csv);
+  transfer.push(bytes.buffer);
+  return { csv: bytes, summary };
 }
 
 try {
   for await (const [job] of on(port, "message")) {
     if (job === null) break;
     try {
-      port.postMessage({ value: await run(job) });
+      const transfer: ArrayBuffer[] = [];
+      const value = await run(job, transfer);
+      port.postMessage({ value }, transfer);
     } catch (error) {
-      if (!(error instanceof ListQueryError)) throw error;
-      port.postMessage({ validation: error.message });
+      if (error instanceof ListQueryError) {
+        port.postMessage({ validation: error.message });
+      } else if (audit && error instanceof audit.AuditQueryError) {
+        const { status, code, message } = error;
+        port.postMessage({ auditError: { status, code, message } });
+      } else {
+        throw error;
+      }
     }
   }
 } finally {

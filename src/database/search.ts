@@ -1,6 +1,8 @@
 import { on } from "node:events";
 import type { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
+import type { AuditExportSummary, AuditPageQuery } from "../audit/query.ts";
+import type { AuditEventPage } from "../shared/audit.ts";
 import type { OrderCsvOptions } from "../http/order-csv.ts";
 import type { AdminLedgerPage, AdminLedgerQuery } from "../ledger/admin-query.ts";
 import { ListQueryError } from "../shared/list-query.ts";
@@ -15,7 +17,9 @@ interface SearchPrefix {
 
 export type ReadJob =
   | { kind: "sql"; sql: string; parameters: (string | number)[]; csv?: OrderCsvOptions; prefix?: SearchPrefix | undefined }
-  | { kind: "ledger"; query: AdminLedgerQuery };
+  | { kind: "ledger"; query: AdminLedgerQuery }
+  | { kind: "audit-page"; query: AuditPageQuery; now: number }
+  | { kind: "audit-export"; input: unknown; now: number };
 
 interface ReadQueue {
   idle?: PromiseWithResolvers<void>;
@@ -71,6 +75,24 @@ export function readLedgerPage(
   signal: AbortSignal,
 ): Promise<AdminLedgerPage> {
   return readInWorker(connection, { kind: "ledger", query }, signal);
+}
+
+export function readAuditPage(
+  connection: DatabaseSync,
+  query: AuditPageQuery,
+  now: number,
+  signal: AbortSignal,
+): Promise<AuditEventPage> {
+  return readInWorker(connection, { kind: "audit-page", query, now }, signal);
+}
+
+export function readAuditExport(
+  connection: DatabaseSync,
+  input: unknown,
+  now: number,
+  signal: AbortSignal,
+): Promise<{ csv: Uint8Array<ArrayBuffer>; summary: AuditExportSummary }> {
+  return readInWorker(connection, { kind: "audit-export", input, now }, signal);
 }
 
 export function searchRows<Row>(
@@ -132,7 +154,7 @@ async function release(connection: DatabaseSync, queue: ReadQueue) {
 async function readInWorker<Result>(connection: DatabaseSync, job: ReadJob, signal: AbortSignal): Promise<Result> {
   const queue = queues.get(connection) ?? emptyQueue();
   if (queue.closing) throw new Error("database reader is closing");
-  // Ledger reads do not consume the existing eight-slot search/export quota.
+  // Read models do not consume the existing eight-slot search/export quota.
   const search = job.kind === "sql";
   if (search && queue.searches >= 8) throw new SearchBusyError();
   signal.throwIfAborted();
@@ -162,6 +184,11 @@ async function readInWorker<Result>(connection: DatabaseSync, job: ReadJob, sign
     signal.throwIfAborted();
     const message = reply.value[0];
     if (message.validation) throw new ListQueryError(message.validation);
+    if (message.auditError) {
+      const { AuditQueryError } = await import("../audit/query.ts");
+      const { status, code, message: text } = message.auditError;
+      throw new AuditQueryError(status, code, text);
+    }
     value = message.value as Result;
   } finally {
     if (search) queue.searches--;

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 import type { Context, Env, Hono, MiddlewareHandler } from "hono";
+import { readAuditExport, readAuditPage } from "../database/search.ts";
 import type { AppDatabase } from "../database/database.ts";
 import {
-  AuditQueryError, exportAuditEvents, projectAuditCaptureState, queryAuditEvent,
-  queryAuditEvents, queryAuditMetadata, readAuditPageQuery, type AuditExportSummary,
+  AuditQueryError, projectAuditCaptureState, queryAuditEvent,
+  queryAuditMetadata, readAuditPageQuery, type AuditExportSummary,
   type RawAuditCaptureState,
 } from "../audit/query.ts";
 import { ListQueryError } from "../shared/list-query.ts";
@@ -16,6 +17,8 @@ export interface AuditRouteDependencies<E extends Env> {
   readonly exportGuard: MiddlewareHandler<E>;
   /** Use the application's bounded strict-JSON reader with auditExportSchema. */
   readonly readExportBody: (context: Context<E>) => Promise<unknown>;
+  /** Check again after waiting for the reader without extending idle sessions. */
+  readonly afterRead?: (context: Context<E>) => void;
   /** Must complete before any CSV response is returned; failure suppresses the download. */
   readonly onExportGenerated: (context: Context<E>, summary: AuditExportSummary) => void | Promise<void>;
   /** Read the live collector, since a failed database write cannot update persisted status. */
@@ -50,7 +53,9 @@ export function mountAuditRoutes<E extends Env>(app: Hono<E>, dependencies: Audi
   app.get("/api/admin/v1/audit-events", adminSession, guarded(async context => {
     const query = readAuditPageQuery(new URL(context.req.url).searchParams);
     if (query.cursor === null) await syncBeforeRead();
-    return context.json(queryAuditEvents(database, query, now()));
+    const result = await database.read(db => readAuditPage(db, query, now(), context.req.raw.signal));
+    dependencies.afterRead?.(context);
+    return context.json(result);
   }));
   app.get("/api/admin/v1/audit-events/meta", adminSession, guarded(async context => {
     noQuery(context);
@@ -62,7 +67,7 @@ export function mountAuditRoutes<E extends Env>(app: Hono<E>, dependencies: Audi
     noQuery(context);
     const input = await dependencies.readExportBody(context);
     await syncBeforeRead();
-    const generated = exportAuditEvents(database, input, now());
+    const generated = await database.read(db => readAuditExport(db, input, now(), context.req.raw.signal));
     await dependencies.onExportGenerated(context, generated.summary);
     return context.body(generated.csv, 200, {
       "Content-Type": "text/csv; charset=utf-8",
