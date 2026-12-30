@@ -396,79 +396,27 @@ export class LedgerStore {
         if (!readRootSegment(connection, running.ingestRunId)) throw new Error("ingest run has no root segment");
         return running;
       }
-      const now = Math.max(
-        requestedNow,
-        cursor?.updatedAt ?? 0,
-        cursor?.lastCompletedAt ?? 0,
-      );
-      // Once a window has started, resume its persisted scan semantics. This
-      // prevents a restart or segment split from changing compensation kind
-      // (or overlap) halfway through the same cursor.
-      const effectiveScanKind = cursor && !cursor.complete ? cursor.scanKind : scanKind;
-      if (cursor === null) {
-        const inserted = connection
-          .prepare(
-             `INSERT INTO ledger_cursors(
-               provider_account_key, scan_lane, window_start, window_end, next_page_no,
-               page_size, scan_kind, expected_total_size, overlap_milliseconds, complete,
-               last_event_occurred_at, last_completed_at, updated_at, version
-             ) VALUES (?, ?, ?, ?, 1, ?, ?, NULL, ?, 0, NULL, NULL, ?, 1)`,
-          )
-          .run(
-            providerAccountKey,
-            scanLane,
-            input.start,
-            input.end,
-            input.pageSize,
-            effectiveScanKind,
-            overlapMilliseconds,
-            now,
-          );
-        assertChangedOnce(inserted.changes, "ledger cursor insert");
-      } else if (!cursor.complete) {
-        if (!canResume) {
-          throw new Error("an incomplete ledger window must be resumed with the same parameters");
-        }
-      } else {
-        const updated = connection
-          .prepare(
-            `UPDATE ledger_cursors
-                SET window_start = ?, window_end = ?, next_page_no = 1,
-                    page_size = ?, scan_kind = ?, expected_total_size = NULL,
-                    overlap_milliseconds = ?, complete = 0,
-                    updated_at = ?, version = version + 1
-              WHERE provider_account_key = ? AND scan_lane = ?`,
-          )
-          .run(
-            input.start,
-            input.end,
-            input.pageSize,
-            effectiveScanKind,
-            overlapMilliseconds,
-            now,
-            providerAccountKey,
-            scanLane,
-          );
-        assertChangedOnce(updated.changes, "ledger cursor restart");
+      if (cursor && !cursor.complete && !canResume) {
+        throw new Error("an incomplete ledger window must be resumed with the same parameters");
+      }
+
+      // A partially scanned window keeps its original lane and compensation tier.
+      const now = Math.max(requestedNow, cursor?.updatedAt ?? 0, cursor?.lastCompletedAt ?? 0);
+      const window = {
+        providerAccountKey,
+        start: input.start,
+        end: input.end,
+        pageSize: input.pageSize,
+        scanKind: canResume ? cursor.scanKind : scanKind,
+        now,
+      };
+      if (!canResume) {
+        const opened = openWindow(connection).run({ ...window, scanLane, overlapMilliseconds });
+        assertChangedOnce(opened.changes, cursor ? "ledger cursor restart" : "ledger cursor insert");
       }
 
       const ingestRunId = randomUUID();
-      const inserted = connection
-        .prepare(
-          `INSERT INTO ingest_runs(
-             ingest_run_id, provider_account_key, window_start, window_end,
-             page_size, status, started_at, scan_kind
-           ) VALUES (?, ?, ?, ?, ?, 'RUNNING', ?, ?)`,
-        )
-        .run(
-          ingestRunId,
-          providerAccountKey,
-          input.start,
-          input.end,
-          input.pageSize,
-          now,
-          effectiveScanKind,
-        );
+      const inserted = addRun(connection).run({ ...window, ingestRunId });
       assertChangedOnce(inserted.changes, "ingest run insert");
       insertSegment(connection, ingestRunId, input, now);
       return requireRun(connection, ingestRunId);
@@ -1198,6 +1146,34 @@ function mapSegment(row: IngestSegmentRow): IngestSegment {
     completedAt: toNullableInteger(row.completed_at, "ingest segment completed-at"),
   };
 }
+
+// Opening the next window preserves this lane's last event and completion time.
+const openWindow = statementFor(`
+  INSERT INTO ledger_cursors(
+    provider_account_key, scan_lane, window_start, window_end, next_page_no,
+    page_size, scan_kind, overlap_milliseconds, complete, updated_at
+  ) VALUES (
+    :providerAccountKey, :scanLane, :start, :end, 1,
+    :pageSize, :scanKind, :overlapMilliseconds, 0, :now
+  )
+  ON CONFLICT (provider_account_key, scan_lane) DO UPDATE SET
+    window_start = excluded.window_start, window_end = excluded.window_end,
+    next_page_no = 1, expected_total_size = NULL, complete = 0,
+    page_size = excluded.page_size, scan_kind = excluded.scan_kind,
+    overlap_milliseconds = excluded.overlap_milliseconds,
+    updated_at = excluded.updated_at, version = ledger_cursors.version + 1
+  WHERE ledger_cursors.complete = 1
+`);
+
+const addRun = statementFor(`
+  INSERT INTO ingest_runs(
+    ingest_run_id, provider_account_key, window_start, window_end,
+    page_size, status, started_at, scan_kind
+  ) VALUES (
+    :ingestRunId, :providerAccountKey, :start, :end,
+    :pageSize, 'RUNNING', :now, :scanKind
+  )
+`);
 
 const runningRun = statementFor(`
   SELECT ${INGEST_RUN_COLUMNS} FROM ingest_runs
@@ -2426,20 +2402,23 @@ function updateRunProgress(
   assertChangedOnce(runUpdate.changes, "ingest run progress update");
 }
 
-function latestOccurredAtForRun(connection: DatabaseSync, ingestRunId: string): number | null {
-  const row = connection
-    .prepare(
-      `SELECT MAX(entry.occurred_at) AS occurred_at
-         FROM ingest_run_page_observations AS observation
-         JOIN provider_raw_events AS raw ON raw.raw_page_id = observation.raw_page_id
-         JOIN ledger_entries AS entry ON entry.raw_event_id = raw.raw_event_id
-        WHERE observation.ingest_run_id = ?
-          AND observation.observation_kind = 'ACCEPTED_LEAF'
-          AND observation.disposition = 'PROCESSED'`,
-    )
-    .get(ingestRunId) as { occurred_at: bigint | number | null };
-  return toNullableInteger(row.occurred_at, "ledger run latest event");
-}
+const lastRunEvent = statementFor(`
+  SELECT MAX(entry.occurred_at) AS occurred_at
+    FROM ingest_run_page_observations AS observation
+    JOIN provider_raw_events AS raw ON raw.raw_page_id = observation.raw_page_id
+    JOIN ledger_entries AS entry ON entry.raw_event_id = raw.raw_event_id
+   WHERE observation.ingest_run_id = ?
+     AND observation.observation_kind = 'ACCEPTED_LEAF'
+     AND observation.disposition = 'PROCESSED'
+`);
+
+const completeWindow = statementFor(`
+  UPDATE ledger_cursors
+     SET next_page_no = NULL, expected_total_size = NULL, complete = 1,
+         last_event_occurred_at = ?, last_completed_at = ?, updated_at = ?,
+         version = version + 1
+   WHERE provider_account_key = ? AND scan_lane = ? AND version = ? AND complete = 0
+`);
 
 const rawEventCount = statementFor("SELECT COUNT(*) AS count FROM provider_raw_events WHERE raw_page_id = ?");
 const processedPage = statementFor(`
@@ -2460,30 +2439,25 @@ function completeSegmentRun(
   if (cursor.complete || cursor.nextPageNo !== 1) {
     throw new Error("ledger cursor cannot complete this segment run");
   }
-  const latestOccurredAt = latestOccurredAtForRun(connection, run.ingestRunId);
-  const lastEvent =
-    latestOccurredAt === null
-      ? cursor.lastEventOccurredAt
-      : Math.max(cursor.lastEventOccurredAt ?? 0, latestOccurredAt);
-  const updated = connection
-    .prepare(
-      `UPDATE ledger_cursors
-          SET next_page_no = NULL, expected_total_size = NULL, complete = 1,
-              last_event_occurred_at = ?, last_completed_at = ?, updated_at = ?,
-              version = version + 1
-        WHERE provider_account_key = ? AND scan_lane = ? AND version = ? AND complete = 0`,
-    )
-    .run(
-      lastEvent,
-      now,
-      now,
-      cursor.providerAccountKey,
-      cursor.scanLane,
-      cursor.version,
-    );
+  const row = lastRunEvent(connection).get(run.ingestRunId) as { occurred_at: bigint | number | null };
+  const latest = toNullableInteger(row.occurred_at, "ledger run latest event");
+  const lastEvent = latest === null ? cursor.lastEventOccurredAt : Math.max(cursor.lastEventOccurredAt ?? 0, latest);
+  const updated = completeWindow(connection).run(
+    lastEvent,
+    now,
+    now,
+    cursor.providerAccountKey,
+    cursor.scanLane,
+    cursor.version,
+  );
   assertChangedOnce(updated.changes, "ledger cursor root completion");
   finishRun(connection, run, now, "COMPLETED", "ingest segment run completion");
 }
+
+const completeRun = statementFor(`
+  UPDATE ingest_runs SET status = ?, completed_at = ?
+   WHERE ingest_run_id = ? AND status = 'RUNNING'
+`);
 
 function finishRun(
   connection: DatabaseSync,
@@ -2492,10 +2466,7 @@ function finishRun(
   status: "COMPLETED" | "PARTIAL",
   label: string,
 ): void {
-  const completed = connection.prepare(
-    `UPDATE ingest_runs SET status = ?, completed_at = ?
-      WHERE ingest_run_id = ? AND status = 'RUNNING'`,
-  ).run(status, now, run.ingestRunId);
+  const completed = completeRun(connection).run(status, now, run.ingestRunId);
   assertChangedOnce(completed.changes, label);
   // Advance sweep deadlines in the same transaction as the cursor and run.
   if (status === "COMPLETED") {

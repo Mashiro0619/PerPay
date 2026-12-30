@@ -543,6 +543,41 @@ describe("LedgerStore segment ingestion", () => {
     });
   });
 
+  it("advances a completed sweep window once without losing its history or moving the normal lane", async () => {
+    await withLedgerStore(async ({ database, store }) => {
+      const input = { ...WINDOW, pageSize: 1, now: STARTED_AT };
+      store.startIngestRun(input);
+      const normal = store.getCursor();
+      const sweep = store.startIngestRun({ ...input, scanKind: "COMPENSATION_10M" });
+      const items = page(1, 1, false, [detail("early", "1.10", "CREDIT", WINDOW.start)]);
+      const { cursor } = recordOnlyLeaf(store, sweep.ingestRunId, items, '{"sweep":1}', STARTED_AT + 1000);
+      assert.ok(cursor.complete && cursor.lastEventOccurredAt && cursor.lastCompletedAt);
+
+      const next = {
+        ...input,
+        start: "2026-08-13 23:55:00",
+        pageSize: 10,
+        scanKind: "COMPENSATION_1H" as const,
+        overlapMilliseconds: 60_000,
+      };
+      const resumed = store.startIngestRun(next);
+      assert.equal(resumed.startedAt, cursor.lastCompletedAt);
+      assert.deepEqual(store.startIngestRun(next), resumed);
+      assert.deepEqual(store.getCursor("primary", "COMPENSATION"), {
+        ...cursor,
+        windowStart: next.start,
+        pageSize: next.pageSize,
+        scanKind: next.scanKind,
+        overlapMilliseconds: next.overlapMilliseconds,
+        complete: false,
+        nextPageNo: 1,
+        version: cursor.version + 1,
+      });
+      assert.deepEqual(store.getCursor(), normal);
+      assert.equal(database.integrityCheck().ok, true);
+    });
+  });
+
   it("keeps an ingest run scan kind immutable while it is running", async () => {
     await withLedgerStore(async ({ database, store }) => {
       const run = store.startIngestRun({
