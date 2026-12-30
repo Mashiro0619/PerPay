@@ -52,7 +52,7 @@ import type { HttpBindings } from "@hono/node-server";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import {
-  clearAuthenticationCookies, createAdminAccess, requireCsrf, requireCurrentSession,
+  clearAuthenticationCookies, createAdminAccess, requireCurrentSession,
   requireJsonContentType, requireSameOrigin, setAuthenticationCookies,
 } from "./admin-access.ts";
 import { z } from "zod";
@@ -378,8 +378,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   }).createAdmissionQueue();
   const collectionCodeCache = new CollectionCodeSvgCache();
   const checkoutThemes = dependencies.checkoutThemes ?? new CheckoutThemeStore(dependencies.database);
-  const { adminSession, bearerAuth, adminTokens, adminAudit, recheckAdmin, requireSessionWrite, financialWrite } =
-    createAdminAccess(dependencies, remoteAddress);
+  const adminAccess = createAdminAccess(dependencies, remoteAddress);
+  const { adminSession, bearerAuth, adminTokens, adminAudit, recheckAdmin, requireSessionWrite } = adminAccess;
   const probeOperations = new HealthProbeCache<OperationalSummaries>();
   const updateChecker = dependencies.updateChecker ?? new OfficialUpdateChecker();
   const backupCatalog = createBackupCatalogProvider(dependencies.config.backupDir, dependencies.database.instanceId());
@@ -883,11 +883,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
   });
 
-  const { admin, write, writes, mountSites } = createAdminRoutes(
-    app, dependencies, adminSession,
-    financialWrite,
-    readJson,
-  );
+  const { admin, write, sessionWrite, writes, mountSites } = createAdminRoutes(app, dependencies, adminAccess, readJson);
 
   const reconciliationStore = () => requireService(dependencies.reconciliation, "reconciliation_unavailable", "对账服务不可用");
   const ledgerStore = () => requireService(dependencies.ledger, "ledger_unavailable", "账务服务不可用");
@@ -903,11 +899,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     if (!dependencies.maintenance) throw new MaintenanceError(503, "maintenance_unavailable", "维护服务尚未启动");
     return context.json({ data: authenticatedJob(dependencies.maintenance.get(context.req.param("id"))) });
   });
-  admin("POST", "/maintenance/jobs", async context => {
-    requireSameOrigin(context, dependencies.config.publicOrigin);
-    requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
-    requireJsonContentType(context);
-    const request = await readJson(context, maintenanceRequestSchema);
+  write("POST", "/maintenance/jobs", maintenanceRequestSchema, (context, request) => {
     const session = requireCurrentSession(context, dependencies.identity);
     if (!dependencies.maintenance) throw new MaintenanceError(503, "maintenance_unavailable", "维护服务尚未启动");
     const job = dependencies.maintenance.start(request, { session, address: remoteAddress(context) });
@@ -1046,9 +1038,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }
   });
 
-  admin("POST", "/system/ledger/scan", async (context) => {
-    requireSessionWrite(context);
-    const body = await readJson(context, z.object({ alipay_account_id: alipayAccountIdSchema.optional() }).strict());
+  sessionWrite("POST", "/system/ledger/scan", z.object({ alipay_account_id: alipayAccountIdSchema.optional() }).strict(), (context, body) => {
     if (new URL(context.req.url).searchParams.size !== 0) {
       throw new HttpApiError(422, "validation_failed", "手动查账不接受查询参数");
     }
@@ -1143,9 +1133,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
   });
 
-  admin("POST", "/session/logout", async (context) => {
-    requireSessionWrite(context);
-    await readJson(context, emptyObjectSchema);
+  sessionWrite("POST", "/session/logout", emptyObjectSchema, (context) => {
     dependencies.identity.logout(
       context.get("adminSession"),
       identityContext(context),
@@ -1155,9 +1143,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   function revokeSessions(target: "all" | "others") {
-    return async (context: AdminContext) => {
-      requireSessionWrite(context);
-      await readJson(context, emptyObjectSchema);
+    return (context: AdminContext) => {
       if (target === "others") requireWritable();
       const current = context.get("adminSession");
       const audit = identityContext(context);
@@ -1169,17 +1155,17 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     };
   }
 
-  admin("POST", "/sessions/revoke-all", revokeSessions("all"));
-  admin("POST", "/sessions/revoke-others", revokeSessions("others"));
+  sessionWrite("POST", "/sessions/revoke-all", emptyObjectSchema, revokeSessions("all"));
+  sessionWrite("POST", "/sessions/revoke-others", emptyObjectSchema, revokeSessions("others"));
 
-  admin("POST", "/sessions/:session_id/revoke", async (context) => {
-    requireSessionWrite(context);
+  const changeSession = writes("/sessions/:session_id", context => {
     const target = sessionIdSchema.safeParse(context.req.param("session_id"));
     if (!target.success) throw new HttpApiError(422, "validation_failed", "会话标识必须是有效的 UUID");
-    await readJson(context, emptyObjectSchema);
+    return target.data.toLowerCase();
+  }, "session");
+  changeSession("POST", "/revoke", emptyObjectSchema, (context, _, targetSessionId) => {
     requireWritable();
     const session = context.get("adminSession");
-    const targetSessionId = target.data.toLowerCase();
     dependencies.identity.revokeSession(
       session,
       targetSessionId,
@@ -1191,9 +1177,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.body(null, 204);
   });
 
-  admin("POST", "/password", async (context) => {
-    requireSessionWrite(context);
-    const body = await readJson(context, changePasswordSchema);
+  sessionWrite("POST", "/password", changePasswordSchema, async (context, body) => {
     await dependencies.identity.changePassword(
       context.get("adminSession"),
       body.current_password,
@@ -1204,9 +1188,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.body(null, 204);
   });
 
-  admin("POST", { path: "/orders/export", site: true }, async (context) => {
-    requireSessionWrite(context);
-    const input = await readJson(context, orderExportSchema, { bindSite: true });
+  sessionWrite("POST", { path: "/orders/export", site: true }, orderExportSchema, async (context, input) => {
     requireCurrentSession(context, dependencies.identity);
     const csv = await exportOrders(dependencies.database, input, dependencies.clock?.() ?? Date.now(), context.req.raw.signal);
     requireCurrentSession(context, dependencies.identity);
@@ -1224,7 +1206,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       },
     }));
     return context.body(csv, 200, { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="perpay-orders.csv"', "Cache-Control": "no-store" });
-  });
+  }, { bindSite: true });
 
   admin("GET", { path: "/orders", site: true, token: "read", siteToken: "read" }, (context) => {
     const { input: query, encode } = readAdminOrderPageQuery(adminQuery(context));
@@ -1474,8 +1456,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   function assetAddress(context: Context<AppEnvironment>, access: "read" | "write") {
     if (access === "write") {
-      requireSameOrigin(context, dependencies.config.publicOrigin);
-      requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
+      adminAccess.requireBrowserWrite(context);
       requireWritable();
     }
     const owner = assetOwner(context);

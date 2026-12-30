@@ -48,10 +48,21 @@ export function createAdminAccess(dependencies: AppDependencies, remoteAddress: 
     return next();
   };
 
-  function requireSessionWrite(context: Context<AppEnvironment>) {
-    requireJsonContentType(context);
+  function requireBrowserWrite(context: AdminContext) {
     requireSameOrigin(context, dependencies.config.publicOrigin);
     requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
+  }
+
+  // Preserve error precedence on session endpoints, which validate the
+  // media type before checking browser credentials.
+  function requireSessionWrite(context: AdminContext) {
+    requireJsonContentType(context);
+    requireBrowserWrite(context);
+  }
+
+  function requireAdminWrite(context: AdminContext) {
+    if (!context.get("adminToken")) requireBrowserWrite(context);
+    requireJsonContentType(context);
   }
 
   // Both delegated and browser reads can outlive the authority that admitted
@@ -81,7 +92,7 @@ export function createAdminAccess(dependencies: AppDependencies, remoteAddress: 
 
   return {
     adminSession, bearerAuth, adminTokens, adminAudit, recheckAdmin, requireSessionWrite,
-    financialWrite: requireFinancialWrite(dependencies.identity, dependencies.config.publicOrigin, dependencies.config.secureCookies),
+    requireBrowserWrite, requireAdminWrite,
   };
 }
 
@@ -98,21 +109,6 @@ function requireAdminSession(identity: IdentityService, secureCookies: boolean):
     context.set("adminSession", authenticated);
     const auditScope = currentAuditContext();
     if (auditScope) { auditScope.actorType = "ADMIN"; auditScope.actorId = authenticated.session.username; }
-    await next();
-  };
-}
-
-function requireFinancialWrite(
-  identity: IdentityService,
-  publicOrigin: string,
-  secureCookies: boolean,
-): MiddlewareHandler<AppEnvironment> {
-  return async (context, next) => {
-    if (!context.get("adminToken")) {
-      requireSameOrigin(context, publicOrigin);
-      requireCsrf(context, identity, secureCookies);
-    }
-    requireJsonContentType(context);
     await next();
   };
 }
@@ -139,7 +135,7 @@ export function requireSameOrigin(context: Context<AppEnvironment>, expectedOrig
   }
 }
 
-export function requireCsrf(
+function requireCsrf(
   context: Context<AppEnvironment>,
   identity: IdentityService,
   secureCookies: boolean,

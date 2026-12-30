@@ -9,6 +9,7 @@ import {
 } from "../sites/admin-scope.ts";
 import { siteClientIdSchema } from "../sites/model.ts";
 import type { AppDependencies, AppEnvironment } from "./app.ts";
+import type { createAdminAccess } from "./admin-access.ts";
 import { HttpApiError } from "./errors.ts";
 
 // A bare path is session-only. Each website variant opts in independently.
@@ -96,9 +97,10 @@ function siteScope(
 
 export function createAdminRoutes(
   app: Hono<AppEnvironment>, dependencies: AppDependencies,
-  session: MiddlewareHandler<AppEnvironment>, financialWrite: MiddlewareHandler<AppEnvironment>,
+  access: ReturnType<typeof createAdminAccess>,
   readJson: <Input>(context: AdminContext, schema: z.ZodType<Input>, options?: JsonOptions<Input>) => Promise<Input>,
 ) {
+  const { adminSession: session, requireSessionWrite, requireAdminWrite } = access;
   const registered = new Set<string>();
   const scoped = new Map<string, { owner: true | Owner; handlers: AdminHandlers }>();
 
@@ -142,10 +144,14 @@ export function createAdminRoutes(
 
   // Resolve a path resource before reading a body. Authentication and audit
   // for the actual write still run after the await, in the operation handler.
-  function writes<Key>(prefix: string, resolve: (context: AdminContext) => Key): AdminWrite<Key> {
+  function writes<Key>(
+    prefix: string, resolve: (context: AdminContext) => Key, mode: "admin" | "session" = "admin",
+  ): AdminWrite<Key> {
+    const check = mode === "session" ? requireSessionWrite : requireAdminWrite;
     return (method, endpoint, schema, handle, options) => {
       const target = typeof endpoint === "string" ? prefix + endpoint : { ...endpoint, path: prefix + endpoint.path };
-      admin(method, target, financialWrite, async context => {
+      admin(method, target, async context => {
+        check(context);
         const key = resolve(context);
         const input = await readJson(context, schema, options);
         return handle(context, input, key);
@@ -153,5 +159,9 @@ export function createAdminRoutes(
     };
   }
 
-  return { admin, write: writes<void>("", () => undefined), writes, mountSites };
+  return {
+    admin, writes, mountSites,
+    write: writes<void>("", () => undefined),
+    sessionWrite: writes<void>("", () => undefined, "session"),
+  };
 }
