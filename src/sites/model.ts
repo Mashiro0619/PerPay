@@ -2,18 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { AMOUNT_OFFSET_MODES, MAX_OFFSET_CENTS } from "../shared/amount-allocation.ts";
 import { withinCodePointLimit } from "../shared/text.ts";
 import { z } from "zod";
+import { alipayAccountIdSchema } from "../alipay-accounts/model.ts";
 import {
-  amountReuseCooldownSecondsSchema,
-  checkoutHelpUrlSchema,
-  checkoutOptionalTextSchema,
-  orderTtlSecondsSchema,
-  parseWebhookOrigin,
-  systemNameSchema,
-  webhookMaximumAttemptsSchema,
-  webhookRetryBaseSecondsSchema,
-  webhookRetryMaximumSecondsSchema,
-  webhookTimeoutMillisecondsSchema,
-} from "../settings/model.ts";
+  MIN_AMOUNT_REUSE_COOLDOWN_SECONDS,
+  MAX_AMOUNT_REUSE_COOLDOWN_SECONDS,
+} from "../orders/model.ts";
+import { checkoutOptionalTextSchema, revisionSchema, systemNameSchema } from "../settings/model.ts";
+import { checkoutHelpUrl } from "../shared/checkout-help.ts";
+import { isWebhookOrigin } from "../shared/webhook-origin.ts";
 import {
   CHECKOUT_AUTO_RETURN_MAX_SECONDS,
   CHECKOUT_AUTO_RETURN_MIN_SECONDS,
@@ -47,7 +43,8 @@ import {
 import { isVerifiedCheckoutLogoPngBase64 } from "./checkout-logo.ts";
 
 /** A website identity is independent of its credentials and collection source. */
-export const siteClientIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/);
+const siteClientIdPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/;
+export const siteClientIdSchema = z.string().regex(siteClientIdPattern);
 export const MAX_SITE_FILTER_IDS = 100;
 export const siteClientIdListSchema = z.array(siteClientIdSchema).min(1).max(MAX_SITE_FILTER_IDS);
 
@@ -59,10 +56,7 @@ export const siteClientIdListSchema = z.array(siteClientIdSchema).min(1).max(MAX
 export function parseSiteClientIdFilter(raw: string): readonly string[] | null {
   if (!raw) return null;
   const parts = raw.split(",");
-  if (parts.length === 0 || parts.length > MAX_SITE_FILTER_IDS) return null;
-  for (const part of parts) {
-    if (!siteClientIdSchema.safeParse(part).success) return null;
-  }
+  if (parts.length > MAX_SITE_FILTER_IDS || !parts.every(part => siteClientIdPattern.test(part))) return null;
   return [...new Set(parts)].sort();
 }
 
@@ -108,13 +102,11 @@ export function buildSiteInClause(
     parameters: ids,
   };
 }
-const revisionSchema = z.number().int().nonnegative();
-const nameSchema = systemNameSchema;
 
 export const siteCollectionSchema = z.object({
   mode: z.enum(["FIXED", "RANDOM", "WEIGHTED"]),
   accounts: z.array(z.object({
-    account_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/),
+    account_id: alipayAccountIdSchema,
     weight: z.number().int().min(1).max(1_000_000).default(1),
   }).strict()).min(1, "请选择至少一个已配置并启用的收款账号。").max(100, "每个网站最多选择 100 个收款账号。"),
 }).strict().superRefine((input, context) => {
@@ -128,11 +120,13 @@ export const siteCollectionSchema = z.object({
 export type SiteCollection = z.infer<typeof siteCollectionSchema>;
 
 export const siteOrderPolicySchema = z.object({
-  order_ttl_seconds: orderTtlSecondsSchema,
+  order_ttl_seconds: z.number().int().min(60).max(1_800),
   amount_offset_mode: z.enum(AMOUNT_OFFSET_MODES).default("INCREASE"),
   allow_zero_amount_offset: z.boolean().default(false),
   amount_offset_maximum_cents: z.number().int().min(0).max(MAX_OFFSET_CENTS),
-  amount_reuse_cooldown_seconds: amountReuseCooldownSecondsSchema,
+  amount_reuse_cooldown_seconds: z.number().int()
+    .min(MIN_AMOUNT_REUSE_COOLDOWN_SECONDS)
+    .max(MAX_AMOUNT_REUSE_COOLDOWN_SECONDS),
   pending_order_limit: z.number().int().positive().nullable(),
 }).strict().superRefine((input, context) => {
   if (!input.allow_zero_amount_offset && input.amount_offset_maximum_cents < 1) {
@@ -143,6 +137,14 @@ export const siteOrderPolicySchema = z.object({
     });
   }
 });
+
+const checkoutHelpUrlSchema = z
+  .string()
+  .refine(
+    (value) => checkoutHelpUrl(value) !== null,
+    "请填写有效的 HTTPS 公网帮助链接（最多 2048 字节）",
+  )
+  .nullable();
 
 export const checkoutHexColorSchema = z
   .string()
@@ -294,17 +296,17 @@ export const siteDisplaySchema = z.object({
     })
     .nullable()
     .default(null),
-  checkout_name: nameSchema,
+  checkout_name: systemNameSchema,
   checkout_help_url: checkoutHelpUrlSchema,
   checkout_show_product_name: z.boolean(),
   ...checkoutThemeConfigShape,
 }).strict();
 
 export const siteNotificationPolicySchema = z.object({
-  timeout_milliseconds: webhookTimeoutMillisecondsSchema,
-  maximum_attempts: webhookMaximumAttemptsSchema,
-  retry_base_seconds: webhookRetryBaseSecondsSchema,
-  retry_maximum_seconds: webhookRetryMaximumSecondsSchema,
+  timeout_milliseconds: z.number().int().min(1_000).max(30_000),
+  maximum_attempts: z.number().int().min(1).max(100),
+  retry_base_seconds: z.number().int().min(1).max(3_600),
+  retry_maximum_seconds: z.number().int().min(1).max(86_400),
 }).strict().superRefine((input, context) => {
   if (input.retry_maximum_seconds < input.retry_base_seconds) {
     context.addIssue({ code: "custom", path: ["retry_maximum_seconds"], message: "最大重试间隔不能小于首次重试间隔。" });
@@ -319,16 +321,14 @@ export const sitePolicySchema = z.object({
 }).strict();
 
 const originSchema = z.string().transform((value, context) => {
-  try {
-    return parseWebhookOrigin(value);
-  } catch {
-    context.addIssue({ code: "custom", message: "请填写有效的公网 HTTPS 域名，不包含路径、端口或通配符。" });
-    return z.NEVER;
-  }
+  const url = URL.parse(value);
+  if (url && isWebhookOrigin(url)) return url.origin;
+  context.addIssue({ code: "custom", message: "请填写有效的公网 HTTPS 域名，不包含路径、端口或通配符。" });
+  return z.NEVER;
 }).nullable();
 
 export const siteConfigurationSchema = z.object({
-  name: nameSchema,
+  name: systemNameSchema,
   accepting_orders: z.boolean(),
   notifications_enabled: z.boolean(),
   notification_origin: originSchema,
@@ -343,7 +343,7 @@ export const siteConfigurationSchema = z.object({
 });
 
 const creationClientIdSchema = z.string()
-  .refine(value => siteClientIdSchema.safeParse(value).success, {
+  .refine(value => siteClientIdPattern.test(value), {
     message: "网站 ID 须为 3–64 位英文字母、数字、点、下划线或连字符，并以字母或数字开头。",
   })
   .refine(value => !["default", "new", "defaults", "overview"].includes(value.toLowerCase()), {

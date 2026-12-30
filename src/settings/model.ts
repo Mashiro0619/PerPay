@@ -1,7 +1,6 @@
 import type { AdminAccess } from "./admin-access.ts";
 import type { AmountOffsetMode } from "../shared/amount-allocation.ts";
 import { withinCodePointLimit } from "../shared/text.ts";
-import { checkoutHelpUrl } from "../shared/checkout-help.ts";
 import {
   CHECKOUT_TEXT_MAX_LENGTH,
   CHECKOUT_TEXT_PATTERN,
@@ -16,12 +15,7 @@ import {
 
 import { z } from "zod";
 
-import { isWebhookOrigin } from "../shared/webhook-origin.ts";
 import { collectionCodeError } from "../shared/collection-code.ts";
-import {
-  MIN_AMOUNT_REUSE_COOLDOWN_SECONDS,
-  MAX_AMOUNT_REUSE_COOLDOWN_SECONDS,
-} from "../orders/model.ts";
 import { SettingsFieldError } from "./validation.ts";
 
 export const API_CLIENT_ID = "default" as const;
@@ -106,15 +100,14 @@ export interface ProviderApplicationKeyChange {
   readonly finishedRevision: number | null;
 }
 
-export const regenerateProviderApplicationKeySchema = z.object({
-  revision: z.number().int().nonnegative(),
-  change_id: z.uuid(),
-  base_fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
-}).strict();
+export const revisionSchema = z.number().int().nonnegative();
 export const applicationKeyChangeActionSchema = z.object({
-  revision: z.number().int().nonnegative(),
+  revision: revisionSchema,
   change_id: z.uuid(),
 }).strict();
+export const regenerateProviderApplicationKeySchema = applicationKeyChangeActionSchema.extend({
+  base_fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+});
 export const activateProviderApplicationKeySchema = applicationKeyChangeActionSchema.extend({
   platform_public_key: z.string({ error: "请填写上传新应用公钥后获取的支付宝公钥。" })
     .trim().min(1, "请填写上传新应用公钥后获取的支付宝公钥。").max(16 * 1024),
@@ -153,34 +146,30 @@ export interface BackupSettings {
   readonly keepCount: number;
 }
 
-/** Shared instance-level settings, without any website policy or legacy single-account secrets. */
-export interface InstanceRuntimeSettingsSnapshot {
+interface RuntimeSettingsBase {
   readonly adminAccess: AdminAccess;
   readonly revision: number;
   readonly paymentRevision: number;
   readonly updatedAt: number;
-  readonly collection: null;
   readonly provider: ProviderSettings | null;
-  readonly advanced: AdvancedSettings;
-  readonly backup: BackupSettings;
-  readonly display: DisplaySettings;
   readonly activeProviderAccountKey: string | null;
+  readonly advanced: AdvancedSettings;
 }
 
-export interface RuntimeSettingsSnapshot {
-  readonly adminAccess: AdminAccess;
-  readonly revision: number;
-  readonly paymentRevision: number;
-  readonly updatedAt: number;
+/** Instance settings never inherit a website's policy or single-account secrets. */
+export interface InstanceRuntimeSettingsSnapshot extends RuntimeSettingsBase {
+  readonly collection: null;
+  readonly backup: BackupSettings;
+  readonly display: DisplaySettings;
+}
+
+export interface RuntimeSettingsSnapshot extends RuntimeSettingsBase {
   readonly collection: CollectionSettings | null;
-  readonly provider: ProviderSettings | null;
   readonly apiSecret: string | null;
   readonly apiSecretFingerprint: string | null;
   readonly webhook: WebhookSettings;
-  readonly advanced: AdvancedSettings;
   readonly backup?: BackupSettings;
   readonly display?: DisplaySettings;
-  readonly activeProviderAccountKey: string | null;
 }
 
 export interface RuntimeSettingsStatus {
@@ -201,35 +190,15 @@ export const systemNameSchema = z
   .trim()
   .min(1)
   .max(40)
-  .regex(/^[^\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]+$/u, "名称不能包含控制字符");
-
-export const checkoutHelpUrlSchema = z
-  .string()
-  .refine(
-    (value) => checkoutHelpUrl(value) !== null,
-    "请填写有效的 HTTPS 公网帮助链接（最多 2048 字节）",
-  )
-  .nullable();
+  .regex(CHECKOUT_TEXT_PATTERN, "名称不能包含控制字符");
 
 export const collectionCodePayloadSchema = z.string().superRefine((value, context) => {
   const message = collectionCodeError(value);
   if (message) context.addIssue({ code: "custom", message });
 });
 
-export const orderTtlSecondsSchema = z.number().int().min(60).max(1_800);
-export const amountReuseCooldownSecondsSchema = z
-  .number()
-  .int()
-  .min(MIN_AMOUNT_REUSE_COOLDOWN_SECONDS)
-  .max(MAX_AMOUNT_REUSE_COOLDOWN_SECONDS);
-
-export const webhookTimeoutMillisecondsSchema = z.number().int().min(1_000).max(30_000);
-export const webhookMaximumAttemptsSchema = z.number().int().min(1).max(100);
-export const webhookRetryBaseSecondsSchema = z.number().int().min(1).max(3_600);
-export const webhookRetryMaximumSecondsSchema = z.number().int().min(1).max(86_400);
-
 export const advancedSettingsInputSchema = z.object({
-  revision: z.number().int().nonnegative(),
+  revision: revisionSchema,
   checkout_key_rotation_days: z.number().int().min(1).max(3_650),
   checkout_terminal_observation_seconds: z.number().int().min(60).max(604_800),
 }).strict();
@@ -253,14 +222,14 @@ export function checkoutOptionalTextSchema(maxLength = CHECKOUT_TEXT_MAX_LENGTH)
 }
 
 export const instanceDisplayInputSchema = z.object({
-  revision: z.number().int().nonnegative(),
+  revision: revisionSchema,
   system_name: systemNameSchema.optional(),
   checkout_not_found_detail: checkoutOptionalTextSchema().optional(),
   dashboard_chart_type: z.enum(DASHBOARD_CHART_TYPES),
 }).strict();
 
 export const backupSettingsInputSchema = z.object({
-  revision: z.number().int().nonnegative(),
+  revision: revisionSchema,
   interval_seconds: z.number().int().min(3_600).max(7 * 24 * 60 * 60),
   keep_count: z.number().int().min(1).max(365),
 }).strict();
@@ -368,19 +337,6 @@ export function parsePlatformPublicKey(value: string): { publicKeyPem: string; p
       { cause: error },
     );
   }
-}
-
-export function parseWebhookOrigin(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new RangeError("notification origin must be an absolute URL");
-  }
-  if (!isWebhookOrigin(url)) {
-    throw new RangeError("notification origin must be a public HTTPS origin without a port");
-  }
-  return url.origin;
 }
 
 export function isCanonicalSecret(value: string): boolean {
