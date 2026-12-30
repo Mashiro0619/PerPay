@@ -1,8 +1,5 @@
 import { configureTestSiteNotifications } from "./site-notification-fixture.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
 
 import type { AppDatabase } from "../src/database/database.ts";
 import { createApp } from "../src/http/app.ts";
@@ -17,8 +14,8 @@ import {
 } from "../src/reconciliation/index.ts";
 import {
   adminHeaders,
-  createConfiguredHttpServices,
-  PUBLIC_ORIGIN,
+  configuredHttpScenario,
+  type createConfiguredHttpServices,
   readyPaymentRuntime,
   type SessionAuth,
 } from "./http-fixture.ts";
@@ -33,7 +30,11 @@ export {
 } from "./http-fixture.ts";
 
 export const API_SECRET = Buffer.alloc(32, 13).toString("base64url");
-const COLLECTION_CODE = "https://qr.alipay.com/fkx-http-contract-2026";
+const financialScenario = configuredHttpScenario({
+  apiSecret: API_SECRET,
+  freezeIdentityClock: true,
+  collectionCodePayload: "https://qr.alipay.com/fkx-http-contract-2026",
+});
 
 export interface SettlementFixture {
   readonly order: OrderProjection;
@@ -60,15 +61,7 @@ export interface ReconciliationHttpFixture {
 export async function withHttpFixture(
   operation: (fixture: ReconciliationHttpFixture) => Promise<void>,
 ): Promise<void> {
-  const directory = mkdtempSync(join(tmpdir(), "perpay-reconciliation-http-"));
-  const baseTime = Date.now();
-  const services = await createConfiguredHttpServices({
-    directory,
-    apiSecret: API_SECRET,
-    collectionCodePayload: COLLECTION_CODE,
-    publicUrl: PUBLIC_ORIGIN,
-    identityClock: () => baseTime,
-  });
+  const { services, directory, close, baseTime } = await financialScenario();
   const { config, database, identity, settings, orders } = services;
   try {
     const ledger = new LedgerStore(database);
@@ -154,10 +147,7 @@ export async function withHttpFixture(
     };
     await operation(fixture);
   } finally {
-    database.close();
-    assert.equal(dirname(resolve(directory)), resolve(tmpdir()));
-    assert.ok(basename(directory).startsWith("perpay-reconciliation-http-"));
-    rmSync(directory, { recursive: true, force: true });
+    close();
   }
 }
 
