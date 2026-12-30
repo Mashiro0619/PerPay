@@ -51,7 +51,10 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { HttpBindings } from "@hono/node-server";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
-import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import {
+  clearAuthenticationCookies, createAdminAccess, requireCsrf, requireCurrentSession,
+  requireJsonContentType, requireSameOrigin, setAuthenticationCookies,
+} from "./admin-access.ts";
 import { z } from "zod";
 
 import type { BackupHealth } from "../backup/runner.ts";
@@ -177,7 +180,7 @@ import { adminRefundMarks, adminRefundMarkHistory, reviewedRefundMarkRequestSche
 import type { ActivityRecorder } from "../audit/activity.ts";
 import { auditSiteContext, currentAuditContext } from "../audit/context.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
-import { AdminTokens, adminScopeFor, createAdminTokenSchema, type AdminPrincipal } from "../identity/admin-tokens.ts";
+import { createAdminTokenSchema, type AdminPrincipal } from "../identity/admin-tokens.ts";
 import { adminTools } from "../mcp/admin.ts";
 import { decodeRpc, dispatchRpc, MAX_RPC_BYTES, parseFailure } from "../mcp/protocol.ts";
 import { integrationGuide, integrationIndex } from "../mcp/integration-guide.ts";
@@ -195,11 +198,6 @@ import {
   type AdminWorkItemType,
 } from "./admin-work-items.ts";
 
-const SESSION_COOKIE = "perpay_session";
-const SECURE_SESSION_COOKIE = "__Host-perpay_session";
-const CSRF_COOKIE = "perpay_csrf";
-const SECURE_CSRF_COOKIE = "__Host-perpay_csrf";
-const SESSION_COOKIE_MAX_AGE_SECONDS = 12 * 60 * 60;
 const MAX_JSON_BODY_BYTES = 16 * 1024;
 const MAX_SITE_JSON_BODY_BYTES = 64 * 1024;
 const ORDER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -380,11 +378,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   }).createAdmissionQueue();
   const collectionCodeCache = new CollectionCodeSvgCache();
   const checkoutThemes = dependencies.checkoutThemes ?? new CheckoutThemeStore(dependencies.database);
-  const adminSession = requireAdminSession(dependencies.identity, dependencies.config.secureCookies);
-  const adminTokens = new AdminTokens(dependencies.database, dependencies.clock);
-  const tokenBudget = new PublicCheckoutRateLimiter({
-    sourceBurst: 60, sourceRequestsPerSecond: 10, globalBurst: 300, globalRequestsPerSecond: 80,
-  });
+  const { adminSession, bearerAuth, adminTokens, adminAudit, afterAdminRead, requireSessionWrite, financialWrite } =
+    createAdminAccess(dependencies, remoteAddress);
   const probeOperations = new HealthProbeCache<OperationalSummaries>();
   const updateChecker = dependencies.updateChecker ?? new OfficialUpdateChecker();
   const backupCatalog = createBackupCatalogProvider(dependencies.config.backupDir, dependencies.database.instanceId());
@@ -507,30 +502,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   };
   app.use("/api/admin/v1/*", enforceFetchMetadata);
   app.use("/mcp", enforceFetchMetadata);
-  const bearerAuth: MiddlewareHandler<AppEnvironment> = async (context, next) => {
-    const mcp = context.req.path === "/mcp";
-    const authorization = context.req.header("authorization");
-    if (!mcp && authorization === undefined) return next();
-    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "演示环境不支持管理令牌。");
-    if (context.req.header("origin") !== undefined) requireSameOrigin(context, dependencies.config.publicOrigin);
-    const ip = remoteAddress(context);
-    if (!tokenBudget.take(ip)) throw new HttpApiError(429, "api_rate_limited", "管理请求过于频繁，请稍后重试。", 1);
-    const principal = adminTokens.authenticate(authorization ?? "", dependencies.identity.sourceHash(ip));
-    if (!principal) {
-      context.header("www-authenticate", 'Bearer realm="PerPay"');
-      throw new HttpApiError(401, "admin_token_invalid", "管理令牌无效或已过期。");
-    }
-    const auditScope = currentAuditContext();
-    if (auditScope) { auditScope.actorType = "ADMIN"; auditScope.actorId = principal.actorId; }
-    if (!mcp) {
-      const required = adminScopeFor(context.req.method, context.req.path);
-      if (!required || !principal.scopes.includes(required)) {
-        throw new HttpApiError(403, "admin_token_forbidden", "管理令牌无权执行此操作。");
-      }
-    }
-    context.set("adminToken", { ...principal, active: () => adminTokens.active(principal.tokenId) });
-    return next();
-  };
   app.use("/api/admin/v1/*", bearerAuth);
   app.use("/mcp", bearerAuth);
   app.use("/api/public/v1/checkouts/*", enforceFetchMetadata);
@@ -860,12 +831,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return checkoutImage(context, context.req.param("token"), kind);
   });
 
-  function requireSessionWrite(context: Context<AppEnvironment>) {
-    requireJsonContentType(context);
-    requireSameOrigin(context, dependencies.config.publicOrigin);
-    requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
-  }
-
   function requireWritable() {
     if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
   }
@@ -919,7 +884,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   const { admin, write, writes, mountSites } = createAdminRoutes(
     app, dependencies, adminSession,
-    requireFinancialWrite(dependencies.identity, dependencies.config.publicOrigin, dependencies.config.secureCookies),
+    financialWrite,
     readJson,
   );
 
@@ -965,7 +930,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     beforeRead: () => {
       dependencies.activity?.flushPending();
     },
-    afterRead: context => { requireCurrentSession(context, dependencies.identity, false); },
+    afterRead: afterAdminRead,
     exportGuard: async (context, next) => {
       requireSessionWrite(context);
       requireCurrentSession(context, dependencies.identity);
@@ -1009,16 +974,18 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
   });
 
-  admin("GET", { path: "/system/status", token: "read" }, async (context) =>
-    context.json({ data: await adminSystemStatus(dependencies) }),
-  );
+  admin("GET", { path: "/system/status", token: "read" }, async context => {
+    const data = await adminSystemStatus(dependencies);
+    afterAdminRead(context);
+    return context.json({ data });
+  });
 
   admin("GET", "/system/backups", async (context) => {
-    try {
-      return context.json({ data: await backupCatalog() });
-    } catch {
+    const data = await backupCatalog().catch(() => {
       throw new HttpApiError(503, "backup_list_unavailable", "备份文件列表暂时无法读取，请检查备份目录及读取权限后重试。");
-    }
+    });
+    afterAdminRead(context);
+    return context.json({ data });
   });
 
   admin("GET", "/system/backups/:name/download", async (context) => {
@@ -1045,6 +1012,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       parsedQuery.data.expected_sha256,
     );
     try {
+      afterAdminRead(context);
       dependencies.database.write((connection) =>
         appendAuditEvent(connection, {
           occurredAt: dependencies.clock?.() ?? Date.now(),
@@ -1124,6 +1092,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }
     try {
       const data = await updateChecker.check(channel, { refresh: refresh === "true" });
+      afterAdminRead(context);
       return context.json({ data });
     } catch (error) {
       if (!(error instanceof UpdateCheckUnavailable)) throw error;
@@ -1139,6 +1108,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
     }
     await warmSystemAnalyticsIndexes(dependencies.database);
+    afterAdminRead(context);
     return context.json({ data: systemAnalytics(dependencies.database, rawRange === null ? 30 : Number(rawRange), dependencies.clock?.() ?? Date.now(), clientId) });
   });
 
@@ -1147,6 +1117,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     if ([...values.keys()].some(key => key !== "api_client_id")) throw new ListQueryError("网站筛选无效");
     const clientIds = siteFilter(values);
     await warmWorkItemsIndex(dependencies.database);
+    afterAdminRead(context);
     // Return only the visible total, not a misleading per-site zero for unallocated conflicts.
     return context.json({ data: { total: adminWorkItemSummary(dependencies.database, clientIds).total } });
   });
@@ -1157,6 +1128,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const page = query.query.q
       ? await adminWorkItemPage(dependencies.database, query, context.req.raw.signal)
       : adminWorkItemPage(dependencies.database, query);
+    afterAdminRead(context);
     const identities = adminOrderIdentities(
       dependencies.database,
       page.items.flatMap(item => item.order_id ? [item.order_id] : []),
@@ -1313,20 +1285,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({ data });
   });
 
-  // This check includes revocations while the body was being uploaded.
-  function adminAudit(context: Context<AppEnvironment>) {
-    const token = context.get("adminToken");
-    if (token && !token.active()) throw new HttpApiError(401, "admin_token_invalid", "管理令牌无效或已过期。");
-    return {
-      actorId: token?.actorId ?? requireCurrentSession(context, dependencies.identity).session.username,
-      expectedClientId: context.get("adminSiteId"),
-      requestId: context.get("requestId"),
-      remoteAddressHash: dependencies.identity.sourceHash(
-        remoteAddress(context),
-      ),
-    };
-  }
-
   function notifyOrderAvailable(context: Context<AppEnvironment>, orderId: string) {
     triggerScheduler(context, "order_reconciliation_trigger_failed", () => {
       dependencies.onOrderAvailable?.(orderId);
@@ -1386,6 +1344,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   if (dependencies.sites) {
     admin("GET", { path: "/sites/overview", token: "read" }, async context => {
       await warmSiteOverviewIndexes(dependencies.database);
+      afterAdminRead(context);
       return context.json(siteOverview(dependencies.database, new URL(context.req.url).searchParams, dependencies.clock?.() ?? Date.now()));
     });
     const sites = dependencies.sites;
@@ -1735,7 +1694,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   admin("GET", "/ledger/entries", async context => {
     const query = readAdminLedgerPageQuery(new URL(context.req.url).searchParams, null);
     const page = await dependencies.database.read(db => readLedgerPage(db, query, context.req.raw.signal));
-    requireCurrentSession(context, dependencies.identity, false);
+    afterAdminRead(context);
     return context.json({ data: page.items, page: { next_cursor: encodeAdminLedgerCursor(page.next_cursor, query) }, environment: query.environment });
   });
 
@@ -1823,7 +1782,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   async function reviewPage<Job extends ReviewJob>(context: AdminContext, job: Job) {
     reconciliationStore();
     const page = await dependencies.database.read(db => readReviewPage(db, job, context.req.raw.signal));
-    requireCurrentSession(context, dependencies.identity, false);
+    afterAdminRead(context);
     return page;
   }
 
@@ -1940,6 +1899,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const page = query.query.q
       ? await store.searchDeliveries(input, context.req.raw.signal)
       : store.listDeliveries(input);
+    if (query.query.q) afterAdminRead(context);
     const identities = adminOrderIdentities(dependencies.database, page.deliveries.map(item => item.orderId));
     const ignored = adminActiveIgnoredWorkItemIds(
       dependencies.database,
@@ -2149,38 +2109,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   return app;
 }
 
-function requireAdminSession(identity: IdentityService, secureCookies: boolean): MiddlewareHandler<AppEnvironment> {
-  return async (context, next) => {
-    if (context.get("adminToken")) return next();
-    const token = getCookie(context, sessionCookieName(secureCookies));
-    // The console marks reads made without recent input, such as status polling.
-    // They are served but do not postpone the idle expiry. Omitting the header
-    // only restores the default, so it grants nothing to a caller.
-    const unattended = ["GET", "HEAD"].includes(context.req.method) && context.req.header("x-perpay-unattended") === "1";
-    const authenticated = token ? identity.authenticate(token, { touch: !unattended }) : undefined;
-    if (!authenticated) throw new HttpApiError(401, "session_invalid", "会话不存在或已过期");
-    context.set("adminSession", authenticated);
-    const auditScope = currentAuditContext();
-    if (auditScope) { auditScope.actorType = "ADMIN"; auditScope.actorId = authenticated.session.username; }
-    await next();
-  };
-}
-
-function requireFinancialWrite(
-  identity: IdentityService,
-  publicOrigin: string,
-  secureCookies: boolean,
-): MiddlewareHandler<AppEnvironment> {
-  return async (context, next) => {
-    if (!context.get("adminToken")) {
-      requireSameOrigin(context, publicOrigin);
-      requireCsrf(context, identity, secureCookies);
-    }
-    requireJsonContentType(context);
-    await next();
-  };
-}
-
 function publicDisplay(dependencies: AppDependencies) {
   try {
     return dependencies.settings?.display();
@@ -2254,17 +2182,6 @@ function triggerScheduler(
   } catch (error) {
     report(error);
   }
-}
-
-function requireCurrentSession(
-  context: Context<AppEnvironment>,
-  identity: IdentityService,
-  touch = true,
-): AuthenticatedSession {
-  const current = identity.authenticate(context.get("adminSession").token, { touch });
-  if (!current) throw new HttpApiError(401, "session_invalid", "会话不存在或已过期");
-  context.set("adminSession", current);
-  return current;
 }
 
 function requireApiClient(
@@ -2468,41 +2385,6 @@ class ApiFailureAuditLimiter {
   }
 }
 
-function requireSameOrigin(context: Context<AppEnvironment>, expectedOrigin: string): void {
-  const origin = context.req.header("origin");
-  if (origin !== expectedOrigin) {
-    throw new HttpApiError(403, "origin_not_allowed", "请求来源不受信任");
-  }
-  const fetchSite = context.req.header("sec-fetch-site");
-  if (fetchSite !== undefined && fetchSite !== "same-origin" && fetchSite !== "none") {
-    throw new HttpApiError(403, "origin_not_allowed", "请求来源不受信任");
-  }
-}
-
-function requireCsrf(
-  context: Context<AppEnvironment>,
-  identity: IdentityService,
-  secureCookies: boolean,
-): void {
-  const csrf = context.req.header("x-csrf-token");
-  const csrfCookie = getCookie(context, csrfCookieName(secureCookies));
-  if (
-    csrf === undefined ||
-    csrfCookie === undefined ||
-    csrf !== csrfCookie ||
-    !identity.verifyCsrf(context.get("adminSession"), csrf)
-  ) {
-    throw new HttpApiError(403, "csrf_invalid", "CSRF 令牌无效");
-  }
-}
-
-function requireJsonContentType(context: Context<AppEnvironment>): void {
-  const contentType = context.req.header("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
-  if (contentType !== "application/json") {
-    throw new HttpApiError(415, "unsupported_media_type", "请求必须使用 application/json");
-  }
-}
-
 async function readJson<T>(
   context: Context<AppEnvironment>,
   schema: z.ZodType<T>,
@@ -2586,53 +2468,6 @@ function originalRequestTarget(context: Context<AppEnvironment>): string {
   if (typeof incomingTarget === "string") return incomingTarget;
   const url = new URL(context.req.url);
   return `${url.pathname}${url.search}`;
-}
-
-function setAuthenticationCookies(
-  context: Context<AppEnvironment>,
-  sessionToken: string,
-  csrfToken: string,
-  secure: boolean,
-  maxAgeSeconds = SESSION_COOKIE_MAX_AGE_SECONDS,
-): void {
-  setCookie(context, sessionCookieName(secure), sessionToken, {
-    path: "/",
-    httpOnly: true,
-    secure,
-    sameSite: "Strict",
-    maxAge: maxAgeSeconds,
-    priority: "High",
-  });
-  setCookie(context, csrfCookieName(secure), csrfToken, {
-    path: "/",
-    httpOnly: false,
-    secure,
-    sameSite: "Strict",
-    maxAge: maxAgeSeconds,
-    priority: "High",
-  });
-}
-
-function clearAuthenticationCookies(context: Context<AppEnvironment>, secure: boolean): void {
-  context.header("clear-site-data", '"cookies", "cache"');
-  deleteCookie(context, sessionCookieName(secure), {
-    path: "/",
-    secure,
-    sameSite: "Strict",
-  });
-  deleteCookie(context, csrfCookieName(secure), {
-    path: "/",
-    secure,
-    sameSite: "Strict",
-  });
-}
-
-function sessionCookieName(secure: boolean): string {
-  return secure ? SECURE_SESSION_COOKIE : SESSION_COOKIE;
-}
-
-function csrfCookieName(secure: boolean): string {
-  return secure ? SECURE_CSRF_COOKIE : CSRF_COOKIE;
 }
 
 function readApiAuthentication(context: Context<AppEnvironment>): ApiRequestAuthentication {

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { Worker } from "node:worker_threads";
 import { parse } from "yaml";
 import { createApp } from "../src/http/app.ts";
 import { AdminTokens, adminScopes, adminTokenRoutes, type AdminScope } from "../src/identity/admin-tokens.ts";
@@ -184,6 +185,36 @@ describe("scoped administrator credentials", () => {
         assert.equal((await f.app.request(path, { method: "POST", headers })).status, 403);
       }
     } finally { f.close(); }
+  });
+
+  it("withholds notification searches if the delegated token or browser session is revoked in flight", async t => {
+    await withHttpFixture(async f => {
+      const auth = await login(f.app);
+      const session = f.services.identity.authenticate(auth.cookie.match(/perpay_session=([^;]+)/)![1]!)!;
+      const tokens = new AdminTokens(f.database, () => f.baseTime);
+      const issued = tokens.create({
+        name: "read", scopes: ["read"], expires_at: f.baseTime + 60_000,
+      }, { actorId: "admin" });
+      assert.ok(issued);
+      const stop = f.database.retainReader();
+      try {
+        const post = Worker.prototype.postMessage;
+        let revoke = () => { tokens.revoke(issued.record.token_id, { actorId: "admin" }); };
+        t.mock.method(Worker.prototype, "postMessage", function (this: Worker, job: unknown) {
+          post.call(this, job);
+          if (job && typeof job === "object" && "kind" in job && job.kind === "sql") revoke();
+        });
+        const lookup = (headers: Record<string, string>) =>
+          f.app.request(base + "/webhooks/deliveries?q=queued", { headers });
+        const delegated = await lookup({ authorization: "Bearer " + issued.token });
+        assert.equal(delegated.status, 401);
+        assert.equal((await delegated.json() as { error: { code: string } }).error.code, "admin_token_invalid");
+        revoke = () => { f.services.identity.logout(session); };
+        const browser = await lookup({ cookie: auth.cookie });
+        assert.equal(browser.status, 401);
+        assert.equal((await browser.json() as { error: { code: string } }).error.code, "session_invalid");
+      } finally { await stop(); }
+    });
   });
 
   it("keeps the documented scope and the exact endpoint allowlist in sync", () => {
