@@ -258,23 +258,30 @@ function useSiteIntegration(site: Site) {
   });
 
   const epay = epayQuery.data;
+  const spec = PROTOCOLS[protocol];
+  const native = protocol === "native";
+  const field: "v1_enabled" | "v2_enabled" = protocol === "epay_v1" ? "v1_enabled" : "v2_enabled";
+  const enabled = native || Boolean(epay?.[field]);
+  const missingKeys = native && (!site.secrets.api_secret || !site.secrets.webhook_secret);
   const hasNotifyOrigin = Boolean(site.configuration.notification_origin?.trim());
-  const missingNativeWebhookSecret =
-    protocol === "native" && site.configuration.notifications_enabled && !site.secrets.webhook_secret;
-  const activeProtocolEnabled =
-    protocol === "native" ||
-    (protocol === "epay_v1" ? Boolean(epay?.v1_enabled) : Boolean(epay?.v2_enabled));
-  const missingNativeKeys = protocol === "native" && (!site.secrets.api_secret || !site.secrets.webhook_secret);
-  const needsCallbackSetup = !hasNotifyOrigin || !site.configuration.notifications_enabled;
-
-  const exportBlock = !activeProtocolEnabled ? "未启用该协议"
-    : missingNativeKeys ? "需先生成 API 和回调通知密钥"
+  const callbackReady = site.configuration.notifications_enabled
+    ? !native || Boolean(site.secrets.webhook_secret)
+    : null;
+  const needsSetup = !hasNotifyOrigin || callbackReady === null;
+  const exportBlock = !enabled ? "未启用该协议"
+    : missingKeys ? "需先生成 API 和回调通知密钥"
     : !hasNotifyOrigin ? "需先配置回调域名" : null;
+  const callbackHint = missingKeys ? "请生成缺少的密钥，保存到业务后端。"
+    : !native && !epay ? null
+    : !enabled ? `请启用 ${spec.label} 并配置业务后端。`
+    : needsSetup ? "如需回调，请填写通知域名并开启通知。"
+    : native ? null : "从业务网站下一笔订单，付款后在「回调通知」核对结果。";
+
   return {
-    exportBlock,
-    canTest: protocol === "native" && !needsCallbackSetup && !missingNativeWebhookSecret && !demoReadOnly,
     site, protocol, setProtocol, download, demoReadOnly, epayQuery, epay,
-    hasNotifyOrigin, missingNativeWebhookSecret, activeProtocolEnabled, missingNativeKeys, needsCallbackSetup,
+    spec, field, enabled, exportBlock, hasNotifyOrigin, callbackReady, callbackHint, needsSetup,
+    settingsPath: `${siteBasePath(site.client_id)}/settings`,
+    canTest: native && hasNotifyOrigin && callbackReady === true && !demoReadOnly,
   };
 }
 
@@ -291,10 +298,10 @@ function IntegrationFiles({ integration, children }: {
   integration: ReturnType<typeof useSiteIntegration>;
   children: ReactNode;
 }) {
-  const { site, protocol, download, demoReadOnly, epayQuery, epay, exportBlock } = integration;
+  const { site, protocol, spec, download, demoReadOnly, epayQuery, epay, exportBlock } = integration;
   const { notification_origin, return_origin } = site.configuration;
-  const [notifyUrl, setNotifyUrl] = useState(notification_origin ? `${notification_origin}/webhooks/perpay` : "");
-  const [returnUrl, setReturnUrl] = useState(return_origin ? `${return_origin}/return` : "");
+  const [notifyUrl, setNotifyUrl] = useState(() => notification_origin ? `${notification_origin}/webhooks/perpay` : "");
+  const [returnUrl, setReturnUrl] = useState(() => return_origin ? `${return_origin}/return` : "");
   const [exporting, setExporting] = useState(false);
 
   const handleExport = async () => {
@@ -346,83 +353,85 @@ function IntegrationFiles({ integration, children }: {
       {/* Authenticated export includes live credentials for the selected site. */}
       <Disclosure
         variant="bordered"
-        label={`${PROTOCOLS[protocol].label} 私有配置（含密钥）`}
+        label={`${spec.label} 私有配置（含密钥）`}
         hint={exportBlock ?? "仅供业务后端使用"}
       >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleExport();
-          }}
-        >
-          <FieldGroup>
-            <Alert variant="warning">
-              <AlertCircleIcon aria-hidden="true" />
-              <AlertTitle>请勿转发或提交到代码仓库</AlertTitle>
-              <AlertDescription className="break-all">
-                「{site.configuration.name}」的 {PROTOCOLS[protocol].label} 配置含{PROTOCOLS[protocol].contents}。
-                仅存入业务后端。若泄露，请立即轮换密钥并更新配置。
-              </AlertDescription>
-            </Alert>
-            {!integration.activeProtocolEnabled && (
-              <ExportWarning><span>请先启用 {PROTOCOLS[protocol].label}。</span></ExportWarning>
-            )}
-            {!integration.hasNotifyOrigin && (
-              <ExportWarning>
-                <span>请在</span>
-                <Link
-                  to={`${siteBasePath(site.client_id)}/settings`}
-                  className="font-medium underline underline-offset-4"
+        {() => (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleExport();
+            }}
+          >
+            <FieldGroup>
+              <Alert variant="warning">
+                <AlertCircleIcon aria-hidden="true" />
+                <AlertTitle>请勿转发或提交到代码仓库</AlertTitle>
+                <AlertDescription className="break-all">
+                  「{site.configuration.name}」的 {spec.label} 配置含{spec.contents}。
+                  仅存入业务后端。若泄露，请立即轮换密钥并更新配置。
+                </AlertDescription>
+              </Alert>
+              {!integration.enabled && (
+                <ExportWarning><span>请先启用 {spec.label}。</span></ExportWarning>
+              )}
+              {!integration.hasNotifyOrigin && (
+                <ExportWarning>
+                  <span>请在</span>
+                  <Link
+                    to={integration.settingsPath}
+                    className="font-medium underline underline-offset-4"
+                  >
+                    基本信息
+                  </Link>
+                  <span>填写并保存回调通知域名。</span>
+                </ExportWarning>
+              )}
+              {protocol !== "native" && epayQuery.error && (
+                <ErrorState error={epayQuery.error} onRetry={() => void epayQuery.refetch()} />
+              )}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="exp-notify">异步通知 URL *</FieldLabel>
+                  <Input
+                    id="exp-notify"
+                    type="url"
+                    value={notifyUrl}
+                    disabled={demoReadOnly || exporting}
+                    onChange={(e) => setNotifyUrl(e.target.value)}
+                    placeholder="https://shop.example.com/webhooks/perpay"
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="exp-return">同步回跳 URL（可选）</FieldLabel>
+                  <Input
+                    id="exp-return"
+                    type="url"
+                    value={returnUrl}
+                    disabled={demoReadOnly || exporting}
+                    onChange={(e) => setReturnUrl(e.target.value)}
+                    placeholder="https://shop.example.com/return"
+                  />
+                </Field>
+              </div>
+              <div>
+                <Button
+                  type="submit"
+                  variant="outline"
+                  size="sm"
+                  disabled={demoReadOnly || exporting || exportBlock !== null}
                 >
-                  基本信息
-                </Link>
-                <span>填写并保存回调通知域名。</span>
-              </ExportWarning>
-            )}
-            {protocol !== "native" && epayQuery.error && (
-              <ErrorState error={epayQuery.error} onRetry={() => void epayQuery.refetch()} />
-            )}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor="exp-notify">异步通知 URL *</FieldLabel>
-                <Input
-                  id="exp-notify"
-                  type="url"
-                  value={notifyUrl}
-                  disabled={demoReadOnly || exporting}
-                  onChange={(e) => setNotifyUrl(e.target.value)}
-                  placeholder="https://shop.example.com/webhooks/perpay"
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="exp-return">同步回跳 URL（可选）</FieldLabel>
-                <Input
-                  id="exp-return"
-                  type="url"
-                  value={returnUrl}
-                  disabled={demoReadOnly || exporting}
-                  onChange={(e) => setReturnUrl(e.target.value)}
-                  placeholder="https://shop.example.com/return"
-                />
-              </Field>
-            </div>
-            <div>
-              <Button
-                type="submit"
-                variant="outline"
-                size="sm"
-                disabled={demoReadOnly || exporting || exportBlock !== null}
-              >
-                {exporting ? (
-                  <Spinner data-icon="inline-start" aria-hidden="true" />
-                ) : (
-                  <DownloadIcon data-icon="inline-start" aria-hidden="true" />
-                )}
-                下载含密钥的私有配置
-              </Button>
-            </div>
-          </FieldGroup>
-        </form>
+                  {exporting ? (
+                    <Spinner data-icon="inline-start" aria-hidden="true" />
+                  ) : (
+                    <DownloadIcon data-icon="inline-start" aria-hidden="true" />
+                  )}
+                  下载含密钥的私有配置
+                </Button>
+              </div>
+            </FieldGroup>
+          </form>
+        )}
       </Disclosure>
     </>
   );
@@ -441,8 +450,8 @@ export function SiteIntegrationPanel({
 }) {
   const integration = useSiteIntegration(site);
   const {
-    protocol, setProtocol, download, demoReadOnly, epayQuery, epay,
-    hasNotifyOrigin, missingNativeWebhookSecret, activeProtocolEnabled, missingNativeKeys, needsCallbackSetup,
+    protocol, spec, setProtocol, download, demoReadOnly, epayQuery, epay,
+    hasNotifyOrigin, callbackReady, callbackHint, needsSetup,
   } = integration;
   const { openTestPayment, accounts } = useWorkspace();
   const { commandOpen, testPayment } = useWorkspaceDialogs();
@@ -471,23 +480,10 @@ export function SiteIntegrationPanel({
   }, [covered, clearDisplay]);
 
   const publicClientId = site.api_client_id ?? site.client_id;
-  const gatewayOrigin = epay?.public_origin?.replace(/\/$/, "") || window.location.origin;
   const bound = boundAccounts(site.configuration.collection, accounts);
   const collection = siteCollectionStatus(site.configuration.accepting_orders, bound);
   const configured = bound.filter(canCollect).length;
   const accountLink = bound.length === 1 ? `/accounts/${encodeURIComponent(bound[0]!.id)}` : "/accounts";
-  const callbackHint = missingNativeKeys
-    ? "请生成缺少的密钥，保存到业务后端。"
-    : protocol !== "native" && !epay
-      ? null
-      : !activeProtocolEnabled
-        ? `请启用 ${PROTOCOLS[protocol].label} 并配置业务后端。`
-        : needsCallbackSetup
-          ? "如需回调，请填写通知域名并开启通知。"
-          : protocol === "native" ? null : "从业务网站下一笔订单，付款后在「回调通知」核对结果。";
-
-  const envSnippet = integrationTemplate(protocol);
-
   async function runAction(key: string, failure: string, action: () => Promise<void>, signal?: AbortSignal) {
     setBusyKey(key);
     try {
@@ -640,9 +636,8 @@ export function SiteIntegrationPanel({
     );
   }
 
-  const v1 = protocol === "epay_v1";
+  const v1 = integration.field === "v1_enabled";
   const switchId = v1 ? "epay-v1" : "epay-v2";
-  const field = v1 ? "v1_enabled" : "v2_enabled";
 
   return (
     <div className="flex flex-col gap-5">
@@ -699,19 +694,17 @@ export function SiteIntegrationPanel({
           <Readiness ready={hasNotifyOrigin}>
             <span>{hasNotifyOrigin ? "回调域名已配置" : "未配置回调域名"}</span>
           </Readiness>
-          <Readiness ready={missingNativeWebhookSecret ? false : site.configuration.notifications_enabled || null}>
+          <Readiness ready={callbackReady}>
             <span>
-              {missingNativeWebhookSecret
-                ? "已开通知但尚未生成原生回调密钥"
-                : site.configuration.notifications_enabled
-                  ? "回调通知已开启"
-                  : "回调通知未开启"}
+              {callbackReady === null ? "回调通知未开启"
+                : callbackReady ? "回调通知已开启"
+                : "已开通知但尚未生成原生回调密钥"}
             </span>
           </Readiness>
         </div>
-        {needsCallbackSetup && (
+        {needsSetup && (
           <Link
-            to={`${siteBasePath(site.client_id)}/settings`}
+            to={integration.settingsPath}
             className="shrink-0 font-medium text-foreground underline underline-offset-4"
           >
             前往基本信息
@@ -788,7 +781,7 @@ export function SiteIntegrationPanel({
           <div className="flex items-center justify-between gap-4 border-b border-border/70 px-5 py-4">
             <div className="flex flex-col gap-0.5">
               <FieldLabel htmlFor={switchId} className="text-sm font-semibold text-foreground">
-                启用{PROTOCOLS[protocol].label}
+                启用{spec.label}
               </FieldLabel>
               <span className="text-xs text-muted-foreground">
                 {v1 ? "在业务网站填写网关地址、PID 和 V1 商户密钥。" : "在业务网站配置商户私钥和平台公钥。"}
@@ -796,9 +789,9 @@ export function SiteIntegrationPanel({
             </div>
             <Switch
               id={switchId}
-              checked={epay[field]}
+              checked={integration.enabled}
               disabled={demoReadOnly || busyKey !== null}
-              onCheckedChange={(checked) => void handleToggleEpay(field, Boolean(checked))}
+              onCheckedChange={(checked) => void handleToggleEpay(integration.field, Boolean(checked))}
             />
           </div>
           <div className="border-b border-border/70 px-5 py-3">
@@ -828,55 +821,61 @@ export function SiteIntegrationPanel({
         {/* Quick endpoint reference & placeholder snippet */}
         <Disclosure
           variant="bordered"
-          label={`${PROTOCOLS[protocol].label} 接口速查与配置模板`}
+          label={`${spec.label} 接口速查与配置模板`}
           hint="脱敏模板可分享"
         >
-          <div className="flex flex-col gap-4">
-            <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
-              {PROTOCOLS[protocol].endpoints.map((ep) => (
-                <div
-                  key={ep.method + ep.path}
-                  className="flex flex-col gap-1.5 px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:gap-2"
-                >
-                  <div className="flex items-center justify-between gap-2 sm:contents">
-                    <Badge variant="secondary" className="h-5 shrink-0 font-mono text-[10.5px]">
-                      {ep.method}
-                    </Badge>
-                    <span className="shrink-0 text-muted-foreground sm:order-3">{ep.purpose}</span>
-                  </div>
-                  <CopyText
-                    subtle
-                    wrap
-                    value={`${gatewayOrigin}${ep.path}`}
-                    display={ep.path}
-                    label="接口地址"
-                    className="max-w-full justify-start text-foreground sm:order-2 sm:min-w-0 sm:flex-1"
-                  />
+          {() => {
+            const gatewayOrigin = epay?.public_origin?.replace(/\/$/, "") || window.location.origin;
+            const envSnippet = integrationTemplate(protocol);
+            return (
+              <div className="flex flex-col gap-4">
+                <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
+                  {spec.endpoints.map((ep) => (
+                    <div
+                      key={ep.method + ep.path}
+                      className="flex flex-col gap-1.5 px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:gap-2"
+                    >
+                      <div className="flex items-center justify-between gap-2 sm:contents">
+                        <Badge variant="secondary" className="h-5 shrink-0 font-mono text-[10.5px]">
+                          {ep.method}
+                        </Badge>
+                        <span className="shrink-0 text-muted-foreground sm:order-3">{ep.purpose}</span>
+                      </div>
+                      <CopyText
+                        subtle
+                        wrap
+                        value={`${gatewayOrigin}${ep.path}`}
+                        display={ep.path}
+                        label="接口地址"
+                        className="max-w-full justify-start text-foreground sm:order-2 sm:min-w-0 sm:flex-1"
+                      />
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-            <CodeBlock title=".env 脱敏模板" value={envSnippet} />
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  triggerBlobDownload(
-                    new Blob([envSnippet], { type: "text/plain;charset=utf-8" }),
-                    `perpay-${protocol}.env.example`,
-                  )
-                }
-              >
-                <DownloadIcon data-icon="inline-start" aria-hidden="true" />
-                下载脱敏模板
-              </Button>
-              <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                AI 接入包
-                <CodeBlockCopyButton value={integrationBrief(protocol)} label="复制 AI 接入包" copiedLabel="已复制 AI 接入包" />
+                <CodeBlock title=".env 脱敏模板" value={envSnippet} />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      triggerBlobDownload(
+                        new Blob([envSnippet], { type: "text/plain;charset=utf-8" }),
+                        `perpay-${protocol}.env.example`,
+                      )
+                    }
+                  >
+                    <DownloadIcon data-icon="inline-start" aria-hidden="true" />
+                    下载脱敏模板
+                  </Button>
+                  <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                    AI 接入包
+                    <CodeBlockCopyButton value={integrationBrief(protocol)} label="复制 AI 接入包" copiedLabel="已复制 AI 接入包" />
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
+            );
+          }}
         </Disclosure>
       </IntegrationFiles>
 
