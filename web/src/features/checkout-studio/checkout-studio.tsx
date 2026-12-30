@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertCircleIcon,
@@ -397,9 +397,6 @@ export function CheckoutStudio({
   const idPrefix = useId();
   const logoInputRef = useRef<HTMLInputElement>(null);
   const inspectorScrollRef = useRef<HTMLDivElement>(null);
-  const railButtonRefs = useRef<Partial<Record<StudioRailTab, HTMLButtonElement | null>>>({});
-  const scrollTimerRef = useRef<number | null>(null);
-  const highlightTimerRef = useRef<number | null>(null);
 
   const effectiveAssetOwner = useMemo<{
     readonly ownerType: CheckoutAssetOwnerType;
@@ -426,7 +423,7 @@ export function CheckoutStudio({
   const [sampleId, setSampleId] = useState<string>(CHECKOUT_STUDIO_SAMPLE_ORDERS[0]!.id);
   const [themeLibraryOpen, setThemeLibraryOpen] = useState(false);
   const [dockAutoFocus, setDockAutoFocus] = useState(0);
-  const [highlightedSection, setHighlightedSection] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState<{ section: string } | null>(null);
   const cssDraft = drafts.checkout_custom_css ?? display.checkout_custom_css ?? "";
   const getColorDraft = (key: ColorFieldKey) => drafts[key] ?? display[key] ?? "";
   const isColorInvalid = (key: ColorFieldKey) => isHexInputInvalid(getColorDraft(key));
@@ -530,57 +527,37 @@ export function CheckoutStudio({
     [display.checkout_qr_fg_color],
   );
 
-  useEffect(
-    () => () => {
-      if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
-      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
-    },
-    [],
-  );
-
-  const revealSection = useCallback((target: CheckoutStudioTarget) => {
-    const route = studioTargets[target];
-    setTab(route.tab);
-    setHighlightedSection(route.section);
-    if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
-    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
-    scrollTimerRef.current = window.setTimeout(() => {
-      scrollTimerRef.current = null;
+  useLayoutEffect(() => {
+    if (!revealed) return;
+    const scroll = window.setTimeout(() => {
       const panel = inspectorScrollRef.current;
-      const node = panel?.querySelector(`[data-inspector-section="${route.section}"]`);
+      const node = panel?.querySelector(`[data-inspector-section="${revealed.section}"]`);
       if (!panel || !node) return;
       const top = node.getBoundingClientRect().top - panel.getBoundingClientRect().top;
       panel.scrollBy?.({ top: top - 12, behavior: "instant" });
     }, 35);
-    highlightTimerRef.current = window.setTimeout(() => {
-      highlightTimerRef.current = null;
-      setHighlightedSection((curr) => (curr === route.section ? null : curr));
-    }, 1800);
-  }, []);
+    const clear = window.setTimeout(() => setRevealed(null), 1800);
+    return () => {
+      window.clearTimeout(scroll);
+      window.clearTimeout(clear);
+    };
+  }, [revealed]);
 
-  const jumpToTargetInspector = useCallback((target: CheckoutStudioTarget) => {
-    setMobilePane("editor");
-    setDrawerOpen(true);
-    revealSection(target);
-  }, [revealSection]);
-
-  const handleSelectTarget = useCallback((target: CheckoutStudioTarget) => {
-    edit({ activeTarget: target });
-    revealSection(target);
-  }, [edit, revealSection]);
-
-  const handleEditTarget = useCallback(
-    (target: CheckoutStudioTarget) => {
-      edit({ activeTarget: target });
-      const { inputs, choices } = studioTargets[target];
-      if (inputs || choices) {
-        setDockAutoFocus((count) => count + 1);
-      } else {
-        jumpToTargetInspector(target);
-      }
-    },
-    [edit, jumpToTargetInspector],
-  );
+  function activateTarget(target: CheckoutStudioTarget, action: "select" | "edit" | "inspect") {
+    const route = studioTargets[target];
+    if (action !== "inspect") edit({ activeTarget: target });
+    if (action === "edit" && (route.inputs || route.choices)) {
+      setDockAutoFocus(count => count + 1);
+      return;
+    }
+    if (action !== "select") {
+      setMobilePane("editor");
+      setDrawerOpen(true);
+    }
+    setTab(route.tab);
+    // Selecting the same section again restarts both scroll and highlight.
+    setRevealed({ section: route.section });
+  }
 
   // Decoding can outlive an inspector tab. Merge just the logo into the latest edit.
   const applyLogo = useEffectEvent((base64: string) => {
@@ -624,7 +601,7 @@ export function CheckoutStudio({
       className: cn(
         extra,
         "flex flex-col gap-3 rounded-lg border border-border/75 bg-background/60 p-3 transition-shadow",
-        highlightedSection === name && "ring-2 ring-primary/60",
+        revealed?.section === name && "ring-2 ring-primary/60",
       ),
       "data-inspector-section": name,
     };
@@ -941,8 +918,8 @@ export function CheckoutStudio({
         preview={{ fallbackBrandName: siteId ? title : undefined, sample: sampleOrder, assetUrls }}
         interaction={{
           interactiveHotspots: !disabled,
-          onSelectTarget: handleSelectTarget,
-          onEditTarget: handleEditTarget,
+          onSelectTarget: target => activateTarget(target, "select"),
+          onEditTarget: target => activateTarget(target, "edit"),
           onShortcut: handlePreviewShortcut,
         }}
         dock={
@@ -952,7 +929,7 @@ export function CheckoutStudio({
             display={display}
             disabled={disabled}
             onPatch={patch}
-            onOpenInspector={jumpToTargetInspector}
+            onOpenInspector={target => activateTarget(target, "inspect")}
             onDismiss={() => edit({ activeTarget: null })}
           />
         }
@@ -979,9 +956,6 @@ export function CheckoutStudio({
               return (
                 <Button
                   key={item.id}
-                  ref={(node) => {
-                    railButtonRefs.current[item.id] = node;
-                  }}
                   id={`${idPrefix}-rail-tab-${item.id}`}
                   type="button"
                   variant="ghost"
@@ -1010,7 +984,7 @@ export function CheckoutStudio({
                       const nextTab = RAIL_TABS[nextIndex]!.id;
                       setTab(nextTab);
                       setDrawerOpen(true);
-                      railButtonRefs.current[nextTab]?.focus();
+                      document.getElementById(`${idPrefix}-rail-tab-${nextTab}`)?.focus();
                     }
                   }}
                   className={cn(
