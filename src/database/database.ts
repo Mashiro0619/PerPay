@@ -1745,45 +1745,24 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
     "automatic settlement historical overlap",
   );
 
-  // FILTER keeps the lookup on order_id even before SQLite has collected statistics.
-  const effectiveStateViolations = readViolationCount(
+  const entryStateViolations = readViolationCount(
     connection,
     `SELECT COUNT(*) AS violations
-       FROM (
-         SELECT ledger_entry_id
-           FROM ledger_entries AS entry
-          WHERE entry.state = 'ALLOCATED'
-            AND (SELECT COUNT(*) FROM payment_matches AS active
-                  WHERE active.ledger_entry_id = entry.ledger_entry_id AND active.status = 'SETTLED') +
-                (SELECT COUNT(*) FROM refund_records AS refund
-                  WHERE refund.ledger_entry_id = entry.ledger_entry_id) != 1
-
-         UNION ALL
-
-         SELECT ledger_entry_id
-           FROM ledger_entries
-          WHERE state IN ('UNALLOCATED', 'CONFLICT', 'ISOLATED', 'IGNORED')
-            AND ledger_entry_id IN (SELECT ledger_entry_id FROM payment_matches WHERE status = 'SETTLED')
-
-         UNION ALL
-
-         SELECT ledger_entry_id
-           FROM ledger_entries AS entry
-          WHERE entry.state = 'CANDIDATE'
-            AND NOT EXISTS (SELECT 1 FROM payment_matches AS active
-                             WHERE active.ledger_entry_id = entry.ledger_entry_id AND active.status = 'SETTLED')
-            AND (SELECT COUNT(*) FROM match_candidates AS possible
-                  WHERE possible.ledger_entry_id = entry.ledger_entry_id AND possible.status = 'ELIGIBLE') < 2
-
-         UNION ALL
-
-         SELECT orders.order_id
-           FROM payment_orders AS orders
-          WHERE orders.payment_status IN ('CONFIRMED', 'UNPAID', 'DISPUTED')
-            AND (SELECT COUNT(*) FILTER (WHERE active.status = 'SETTLED')
-                   FROM payment_matches AS active
-                  WHERE active.order_id = orders.order_id) != (orders.payment_status = 'CONFIRMED')
-       )`,
+       FROM ledger_entries AS entry
+      WHERE CASE
+        WHEN entry.state = 'ALLOCATED' THEN
+          (SELECT COUNT(*) FROM payment_matches AS active
+            WHERE active.ledger_entry_id = entry.ledger_entry_id AND active.status = 'SETTLED') +
+          (SELECT COUNT(*) FROM refund_records AS refund
+            WHERE refund.ledger_entry_id = entry.ledger_entry_id) != 1
+        WHEN entry.state = 'CANDIDATE' THEN
+          NOT EXISTS (SELECT 1 FROM payment_matches AS active
+                       WHERE active.ledger_entry_id = entry.ledger_entry_id AND active.status = 'SETTLED')
+          AND (SELECT COUNT(*) FROM match_candidates AS possible
+                WHERE possible.ledger_entry_id = entry.ledger_entry_id AND possible.status = 'ELIGIBLE') < 2
+        WHEN entry.state IN ('UNALLOCATED', 'CONFLICT', 'ISOLATED', 'IGNORED') THEN
+          entry.ledger_entry_id IN (SELECT ledger_entry_id FROM payment_matches WHERE status = 'SETTLED')
+      END`,
     "reconciliation effective state",
   );
 
@@ -2020,26 +1999,39 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
     "refund record",
   );
 
-  const refundAggregateViolations = readViolationCount(
+  // Aggregate refunds before joining orders. The two checks can fail independently.
+  // FILTER keeps the match lookup on order_id before SQLite has collected statistics.
+  const orderStateViolations = readViolationCount(
     connection,
-    `SELECT COUNT(*) AS violations
+    `WITH refunds AS (
+       SELECT order_id, SUM(amount_cents) AS amount
+         FROM refund_records
+        WHERE order_id IN (SELECT order_id FROM payment_orders)
+        GROUP BY order_id
+     )
+     SELECT COUNT(*) FILTER (
+              WHERE orders.payment_status IN ('CONFIRMED', 'UNPAID', 'DISPUTED')
+                AND (SELECT COUNT(*) FILTER (WHERE active.status = 'SETTLED')
+                       FROM payment_matches AS active
+                      WHERE active.order_id = orders.order_id) != (orders.payment_status = 'CONFIRMED')
+            ) +
+            COUNT(*) FILTER (
+              WHERE (refunded = 0 AND refund_status != 'NONE')
+                 OR (refunded > 0 AND refunded < received_amount_cents AND refund_status != 'PARTIAL')
+                 OR (refunded = received_amount_cents AND refund_status != 'FULL')
+                 OR refunded > received_amount_cents
+            ) AS violations
        FROM (
-         SELECT orders.order_id, COALESCE(SUM(refund.amount_cents), 0) AS refunded
-           FROM payment_orders AS orders
-           LEFT JOIN refund_records AS refund ON refund.order_id = orders.order_id
-          GROUP BY orders.order_id, orders.received_amount_cents, orders.refund_status
-         HAVING (refunded = 0 AND orders.refund_status != 'NONE')
-             OR (refunded > 0 AND refunded < orders.received_amount_cents AND orders.refund_status != 'PARTIAL')
-             OR (refunded = orders.received_amount_cents AND orders.refund_status != 'FULL')
-             OR refunded > orders.received_amount_cents
-       )`,
+         SELECT order_id, payment_status, received_amount_cents, refund_status, COALESCE(refunds.amount, 0) AS refunded
+           FROM payment_orders LEFT JOIN refunds USING (order_id)
+       ) AS orders`,
     "refund aggregate",
   );
 
   return candidateViolations + matchViolations + paymentMatchEventViolations +
-    automaticOverlapViolations + effectiveStateViolations +
+    automaticOverlapViolations + entryStateViolations +
     accountingViolations + operationViolations + orderEventOperationViolations +
-    exceptionAndOutboxViolations + refundViolations + refundAggregateViolations;
+    exceptionAndOutboxViolations + refundViolations + orderStateViolations;
 }
 
 function countWebhookDomainViolations(connection: DatabaseSync): number {
