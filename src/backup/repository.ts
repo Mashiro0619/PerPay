@@ -375,9 +375,17 @@ export function pruneLocalBackups(
       unlinkSync(path);
       deleted.push(entry.backup);
     }
-  } finally {
-    if (deleted.length) syncDirectory(directory);
+  } catch (error) {
+    if (deleted.length) {
+      try {
+        syncDirectory(directory);
+      } catch (syncError) {
+        throw new AggregateError([error, syncError], "backup pruning and directory sync failed");
+      }
+    }
+    throw error;
   }
+  if (deleted.length) syncDirectory(directory);
   return Object.freeze({
     kept: Object.freeze(kept),
     deleted: Object.freeze(deleted),

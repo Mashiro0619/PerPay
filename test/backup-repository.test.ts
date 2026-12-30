@@ -184,6 +184,45 @@ describe("local SQLite backup repository", () => {
     assert.equal(existsSync(join(config.backupDirectory, backups[0]!.name)), false);
   });
 
+  it("retains both failures if a partial prune and its directory sync fail", async () => {
+    const config = configuration();
+    const database = await AppDatabase.open(join(config.dataDirectory, "perpay.sqlite3"));
+    const { backupDirectory } = config;
+    const now = Date.now();
+    try {
+      const oldest = await createLocalBackup(config, { now: now - 2 });
+      const middle = await createLocalBackup(config, { now: now - 1 });
+      await createLocalBackup(config, { now });
+
+      const denied = Object.assign(new Error("unlink"), { code: "EACCES" });
+      const io = Object.assign(new Error("directory"), { code: "EIO" });
+      const { unlinkSync, openSync } = fs;
+      fs.unlinkSync = path => {
+        if (path === join(backupDirectory, oldest.name)) throw denied;
+        unlinkSync(path);
+      };
+      fs.openSync = (path, ...args) => {
+        if (path === backupDirectory) throw io;
+        return openSync(path, ...args);
+      };
+      syncBuiltinESMExports();
+      try {
+        assert.throws(() => pruneLocalBackups(backupDirectory, 1, now), error => {
+          assert.ok(error instanceof AggregateError);
+          assert.deepEqual(error.errors, [denied, io]);
+          return true;
+        });
+        assert.equal(existsSync(join(backupDirectory, oldest.name)), true);
+        assert.equal(existsSync(join(backupDirectory, middle.name)), false);
+      } finally {
+        Object.assign(fs, { unlinkSync, openSync });
+        syncBuiltinESMExports();
+      }
+    } finally {
+      database.close();
+    }
+  });
+
   it("keeps a verified backup if a SQLite sidecar appears during retention planning", async () => {
     const config = configuration();
     const database = await AppDatabase.open(join(config.dataDirectory, "perpay.sqlite3"));
