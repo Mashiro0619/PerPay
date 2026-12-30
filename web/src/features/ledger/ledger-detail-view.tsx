@@ -26,15 +26,14 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useAuth } from "@/context/auth";
-import { money, preciseDateTime, shortId } from "@/lib/format";
+import { ledgerAmount, money, preciseDateTime, shortId } from "@/lib/format";
 import {
-  CONFLICT_STATUS_META,
+  conflictState,
   CONFLICT_TYPE_LABEL,
   LEDGER_DIRECTION_LABEL,
   ledgerStateSpec,
-  MATCH_EVIDENCE_LABEL,
-  MATCH_STATUS_META,
-  type LabelSpec,
+  matchEvidenceLabel,
+  matchStatusSpec,
 } from "@/lib/labels";
 import { detailTarget } from "@/lib/scope";
 
@@ -96,17 +95,22 @@ function LedgerRecord({
   const [jsonTarget, setJsonTarget] = useState<{ title: string; value: unknown } | null>(null);
   const source = entry.sources.find((item) => item.ledger_entry_id === ledgerEntryId);
   const canManualLink = !placeholder && entry.manual_settlement_allowed && !demoReadOnly;
-  const sourcesDisagree = new Set(entry.sources.map((item) => item.semantic_fingerprint)).size > 1;
+
+  function differs(read: (record: AdminLedgerDetail["sources"][number]) => unknown) {
+    const first = entry.sources[0];
+    if (!first) return false;
+    const value = read(first);
+    return entry.sources.some((record) => read(record) !== value);
+  }
+
+  const sourcesDisagree = differs((record) => record.semantic_fingerprint);
   const pendingConflict = entry.conflicts.some((item) => item.status === "OPEN");
   // Resolved incoming variants remain in the group history. Show the retained ledger record.
   const facts = source && !sourcesDisagree && !pendingConflict ? source : entry;
   const overAmountLimit = facts.direction === "CREDIT" && facts.amount_cents !== null &&
     facts.amount_cents > MAX_RECEIVED_AMOUNT_CENTS;
 
-  const amountDisplay =
-    facts.amount_cents !== null
-      ? `${facts.direction === "DEBIT" ? "-" : ""}${money(facts.amount_cents)}`
-      : "金额不一致";
+  const amountDisplay = ledgerAmount(facts, "金额不一致");
 
   const showProviderOrderNo =
     Boolean(facts.provider_order_no) && facts.provider_order_no !== facts.external_event_id;
@@ -115,12 +119,9 @@ function LedgerRecord({
     facts.merchant_order_no !== facts.external_event_id &&
     facts.merchant_order_no !== facts.provider_order_no;
 
-  const amountValues = new Set(entry.sources.map((s) => s.amount_cents ?? null));
-  const timeValues = new Set(entry.sources.map((s) => s.occurred_at ?? null));
-  const stateValues = new Set(entry.sources.map((s) => s.state));
-  const amountDiffersAcrossSources = amountValues.size > 1;
-  const timeDiffersAcrossSources = timeValues.size > 1;
-  const stateDiffersAcrossSources = stateValues.size > 1;
+  const amountDiffersAcrossSources = differs((record) => record.amount_cents ?? null);
+  const timeDiffersAcrossSources = differs((record) => record.occurred_at ?? null);
+  const stateDiffersAcrossSources = differs((record) => record.state);
 
   const firstSettledMatch = entry.matches.find((m) => m.status === "SETTLED") ?? entry.matches[0];
 
@@ -231,13 +232,9 @@ function LedgerRecord({
             >
               <div className="flex min-w-[12rem] flex-1 flex-col gap-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <StatusPill
-                    label={MATCH_STATUS_META[m.status]?.label ?? m.status}
-                    tone={MATCH_STATUS_META[m.status]?.tone ?? "muted"}
-                    size="xs"
-                  />
+                  <StatusPill spec={matchStatusSpec(m.status)} size="xs" />
                   <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-                    {MATCH_EVIDENCE_LABEL[m.evidence_type] ?? m.evidence_type}
+                    {matchEvidenceLabel(m.evidence_type)}
                   </span>
                   <span className="min-w-0 truncate font-mono text-xs font-medium text-foreground">
                     {m.merchant_order_no}
@@ -282,20 +279,14 @@ function LedgerRecord({
     <SectionBlock title="相关账本冲突">
       <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
         {entry.conflicts.map((c) => {
-          const isWaitingRescan = c.conflict_type === "RAW_PAGE_VARIANT" && c.status === "OPEN";
-          const cMeta: LabelSpec = isWaitingRescan
-            ? { label: "等待补查", tone: "neutral" }
-            : (CONFLICT_STATUS_META[c.status] ?? {
-                label: c.status,
-                tone: "muted",
-              });
+          const { spec, needsReview } = conflictState(c);
           return (
             <div
               key={c.conflict_id}
               className="flex items-center justify-between gap-2 px-4 py-3 text-sm"
             >
               <div className="flex min-w-0 items-center gap-2">
-                <StatusPill spec={cMeta} size="xs" />
+                <StatusPill spec={spec} size="xs" />
                 <span className="truncate text-sm">
                   {CONFLICT_TYPE_LABEL[c.conflict_type] ?? c.conflict_type}
                 </span>
@@ -306,7 +297,7 @@ function LedgerRecord({
                 render={<DetailLink {...detailTarget("conflict", c.conflict_id)} />}
                 nativeButton={false}
               >
-                {c.status === "OPEN" && !isWaitingRescan ? "去核对" : "查看详情"}
+                {needsReview ? "去核对" : "查看详情"}
               </Button>
             </div>
           );

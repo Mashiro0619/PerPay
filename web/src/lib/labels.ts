@@ -116,9 +116,11 @@ export const LEDGER_STATE_META: Record<AdminLedgerEntryState, LabelSpec> = label
   IGNORED: { label: "已忽略", tone: "muted" },
 });
 
-export function ledgerStateSpec(state: string): LabelSpec {
-  return LEDGER_STATE_META[state as AdminLedgerEntryState] ?? { label: state, tone: "muted" };
+function statusLookup(labels: Record<string, LabelSpec>) {
+  return (value: string): LabelSpec => labels[value] ?? { label: value, tone: "muted" };
 }
+
+export const ledgerStateSpec = statusLookup(LEDGER_STATE_META);
 
 export const LEDGER_DIRECTION_LABEL: Record<string, string> = labelTable({
   CREDIT: "收入",
@@ -316,6 +318,22 @@ export const MATCH_EVIDENCE_LABEL: Record<string, string> = labelTable({
   AMOUNT_INFERRED: "金额自动匹配",
   MANUAL: "人工确认",
 });
+
+export const matchStatusSpec = statusLookup(MATCH_STATUS_META);
+export const candidateStatusSpec = statusLookup(CANDIDATE_STATUS_LABEL);
+const conflictStatusSpec = statusLookup(CONFLICT_STATUS_META);
+
+export function matchEvidenceLabel(type: string) {
+  return MATCH_EVIDENCE_LABEL[type] ?? type;
+}
+
+export function conflictState({ status, conflict_type }: { status: string; conflict_type: string }) {
+  const waiting = status === "OPEN" && conflict_type === "RAW_PAGE_VARIANT";
+  const spec: LabelSpec = waiting
+    ? { label: "等待补查", tone: "neutral" }
+    : conflictStatusSpec(status);
+  return { spec, needsReview: status === "OPEN" && !waiting };
+}
 
 export const WORK_ITEM_TYPE_LABEL: Record<string, string> = labelTable({
   ALL: "全部类型",

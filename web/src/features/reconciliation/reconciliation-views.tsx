@@ -42,6 +42,7 @@ import {
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import {
+  ledgerAmount,
   money,
   preciseDateTime,
   signedMoneyDelta,
@@ -52,11 +53,11 @@ import { useDetailActions, useReminderAction } from "@/lib/detail-actions";
 import { useOperationKey } from "@/lib/idempotency";
 import { auditFieldLabel } from "@/lib/audit-fields";
 import {
-  CANDIDATE_STATUS_LABEL,
+  candidateStatusSpec,
   CHECKOUT_STATUS_META,
   CONFLICT_ACTION_LABEL,
   conflictReasonLabel,
-  CONFLICT_STATUS_META,
+  conflictState,
   CONFLICT_TYPE_HINT,
   CONFLICT_TYPE_LABEL,
   EXCEPTION_REASON_LABEL,
@@ -65,8 +66,8 @@ import {
   LEDGER_DIRECTION_LABEL,
   ledgerStateSpec,
   RESOLVED_EXCEPTION_FACT_LABEL,
-  MATCH_EVIDENCE_LABEL,
-  MATCH_STATUS_META,
+  matchEvidenceLabel,
+  matchStatusSpec,
   orderPrimaryStatus,
   REFUND_STATUS_META,
   type LabelSpec,
@@ -108,14 +109,6 @@ function formatTimeDelta(fromIso: string, toIso: string): string | null {
   const rem = mins % 60;
   if (hrs < 24) return rem > 0 ? `${sign} ${hrs} 小时 ${rem} 分` : `${sign} ${hrs} 小时`;
   return `${sign} ${Math.floor(hrs / 24)} 天`;
-}
-
-function ledgerAmount(entry: { amount_cents: number; direction: string }) {
-  return `${entry.direction === "DEBIT" ? "-" : ""}${money(entry.amount_cents)}`;
-}
-
-function statusSpec(labels: Record<string, LabelSpec>, value: string): LabelSpec {
-  return labels[value] ?? { label: value, tone: "muted" };
 }
 
 function describeConflictReason(
@@ -260,9 +253,7 @@ function IssueHeader({
     ? EXCEPTION_TYPE_LABEL[issue.exception_type] ?? issue.exception_type
     : CONFLICT_TYPE_LABEL[issue.conflict_type] ?? issue.conflict_type;
   const status: LabelSpec = conflict
-    ? conflict.conflict_type === "RAW_PAGE_VARIANT" && conflict.status === "OPEN"
-      ? { label: "等待补查", tone: "neutral" }
-      : statusSpec(CONFLICT_STATUS_META, conflict.status)
+    ? conflictState(conflict).spec
     : issue.status === "OPEN" ? { label: "待处理", tone: "warning" } : { label: "已解决", tone: "success" };
   const [busyId, changeReminder] = reminder;
   const canToggle = !hideReminderAction && issue.status === "OPEN" && !demoReadOnly &&
@@ -1087,7 +1078,7 @@ export function MatchDetailView({
 
   const m = query.data.data;
   const staleMatch = query.isPlaceholderData || m.payment_match_id !== paymentMatchId;
-  const meta = statusSpec(MATCH_STATUS_META, m.status);
+  const meta = matchStatusSpec(m.status);
   const orderStatus = orderPrimaryStatus(m.order.payment_status, m.order.checkout_status);
   const ledger = detailTarget("ledger", m.ledger_entry_id, siteId, m.order_id || undefined);
 
@@ -1126,7 +1117,7 @@ export function MatchDetailView({
               )}
               <StatusPill spec={meta} size={mode === "sheet" ? "xs" : "sm"} />
               <span className="text-xs text-muted-foreground">
-                {MATCH_EVIDENCE_LABEL[m.evidence_type] ?? m.evidence_type}
+                {matchEvidenceLabel(m.evidence_type)}
               </span>
             </div>
           <p className="flex flex-wrap gap-x-3 gap-y-1 text-sm tabular-nums">
@@ -1240,7 +1231,7 @@ export function CandidateDetailView({
     return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
   }
   const c = query.data.data;
-  const spec = statusSpec(CANDIDATE_STATUS_LABEL, c.status);
+  const spec = candidateStatusSpec(c.status);
   const evidenceEntries = Object.entries(c.evidence ?? {});
   const amount = readDetailNumber(c.evidence, "amount_cents");
   const occurredAt = readDetailNumber(c.evidence, "occurred_at");
@@ -1415,7 +1406,7 @@ export function ReconciliationLedgerView({
         ) : (
           <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
             {candidates.map((c) => {
-              const spec = statusSpec(CANDIDATE_STATUS_LABEL, c.status);
+              const spec = candidateStatusSpec(c.status);
               return (
                 <div
                   key={c.candidate_id}

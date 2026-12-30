@@ -57,15 +57,15 @@ import { LedgerDetailView } from "@/features/ledger/ledger-detail-view";
 import { MatchDetailView } from "@/features/reconciliation/reconciliation-views";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
-import { compactDateTime, money, preciseDateTime, shortId } from "@/lib/format";
+import { compactDateTime, ledgerAmount, money, preciseDateTime, shortId } from "@/lib/format";
 import {
   ALIPAY_ENV_LABEL,
   formatRelativeAge,
   HEALTH_STATE_META,
   LEDGER_DIRECTION_LABEL,
   ledgerStateSpec,
-  MATCH_EVIDENCE_LABEL,
-  MATCH_STATUS_META,
+  matchEvidenceLabel,
+  matchStatusSpec,
   SCAN_KIND_LABEL,
 } from "@/lib/labels";
 
@@ -420,219 +420,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   // A bookmarked account still filters the results when there is no choice to display.
   const extraFilterCount = extraFilters.filter((field) => field.value !== "ALL").length;
 
-  const entryCols = useMemo<ColumnDef<AdminLedgerSummary>[]>(
-    () => [
-      {
-        id: "summary",
-        header: "对方 / 外部流水号",
-        cell: (row) => {
-          const primary = row.other_account ?? row.memo ?? "未提供对方信息";
-          const account = row.alipay_account_name ?? row.alipay_account_id;
-          return (
-            <div className="flex w-0 min-w-full flex-col gap-0.5">
-              <span className="inline-flex min-w-0 items-center gap-1.5">
-                {!row.content_consistent && (
-                  <AlertTriangleIcon
-                    className="size-3.5 shrink-0 text-danger-foreground"
-                    aria-label="副本不一致"
-                  />
-                )}
-                <span
-                  title={primary}
-                  className="truncate text-sm font-medium text-foreground"
-                >
-                  {primary}
-                </span>
-                {account && (
-                  <span title={account} className="max-w-[48%] shrink-0 truncate text-xs text-muted-foreground">
-                    {account}
-                  </span>
-                )}
-              </span>
-              <CopyText
-                subtle
-                truncate="middle"
-                value={row.external_event_id}
-                label="外部流水号"
-                className="w-fit max-w-full text-xs text-muted-foreground"
-              />
-            </div>
-          );
-        },
-      },
-      {
-        id: "state",
-        header: "状态",
-        className: "w-[100px]",
-        cell: (row) => {
-          const st = row.states[0] ?? "UNALLOCATED";
-          const extra = row.states.length > 1 ? row.states.length - 1 : 0;
-          return (
-            <span className="inline-flex items-center gap-1">
-              <StatusPill spec={ledgerStateSpec(st)} size="xs" />
-              {extra > 0 && (
-                <Badge
-                  variant="outline"
-                  title={row.states.map((s) => ledgerStateSpec(s).label).join(" / ")}
-                  className="h-4.5 px-1 text-[10.5px] tabular-nums"
-                >
-                  +{extra}
-                </Badge>
-              )}
-            </span>
-          );
-        },
-      },
-      {
-        id: "order",
-        header: "关联订单",
-        className: "w-[196px]",
-        cell: (row) =>
-          row.active_match ? (
-            <CopyText
-              subtle
-              value={row.active_match.merchant_order_no}
-              truncate="middle"
-              label="商户单号"
-              className="max-w-[184px] text-xs text-foreground"
-            />
-          ) : row.reversed_match_count > 0 ? (
-            <Badge variant="outline" className="text-xs">
-              关联曾撤销
-            </Badge>
-          ) : (
-            <span className="text-xs text-muted-foreground">—</span>
-          ),
-      },
-      {
-        id: "amount",
-        header: "金额",
-        align: "right",
-        sortKey: "amount_cents",
-        className: "w-[122px]",
-        cell: (row) => (
-          <div className="flex flex-col items-end">
-            <span
-              className={cn(
-                "text-sm font-semibold tabular-nums",
-                row.amount_cents === null && "text-danger-foreground",
-              )}
-            >
-              {row.amount_cents === null
-                ? "不一致"
-                : `${row.direction === "DEBIT" ? "-" : ""}${money(row.amount_cents)}`}
-            </span>
-            {row.direction && (
-              <span className="text-[11px] text-muted-foreground">
-                {LEDGER_DIRECTION_LABEL[row.direction] ?? row.direction}
-              </span>
-            )}
-          </div>
-        ),
-      },
-      {
-        id: "occurred_at",
-        header: "入账时间",
-        align: "right",
-        sortKey: "occurred_at",
-        className: "w-[120px]",
-        cell: (row) => (
-          <span
-            title={preciseDateTime(row.occurred_at)}
-            className="text-xs text-muted-foreground tabular-nums"
-          >
-            {compactDateTime(row.occurred_at)}
-          </span>
-        ),
-      },
-    ],
-    [],
-  );
-
-  const matchCols = useMemo<ColumnDef<PaymentMatchDetail>[]>(
-    () => [
-      {
-        id: "order",
-        header: "商户单号",
-        cell: (r) => {
-          const name = r.order.site_name ?? siteName(r.order.api_client_id);
-          return (
-            <div className="flex w-0 min-w-full flex-col gap-0.5">
-              <CopyText
-                subtle
-                value={r.order.merchant_order_no}
-                truncate="middle"
-                label="商户单号"
-                className="w-fit max-w-full font-medium text-foreground"
-              />
-              <span className="truncate text-xs text-muted-foreground">
-                {name} · {r.order.product_name}
-              </span>
-              <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground @min-[56rem]/main:hidden">
-                流水
-                <CopyText subtle truncate="middle" value={r.ledger_entry.external_event_id} label="外部流水号" />
-              </span>
-            </div>
-          );
-        },
-      },
-      {
-        id: "external_event_id",
-        header: "外部流水号",
-        className: "hidden w-[24%] @min-[56rem]/main:table-cell",
-        cell: (r) => (
-          <div className="w-0 min-w-full">
-            <CopyText subtle truncate="middle" value={r.ledger_entry.external_event_id} label="外部流水号" />
-          </div>
-        ),
-      },
-      {
-        id: "status",
-        header: "状态",
-        className: "w-[100px]",
-        cell: (r) => {
-          const m = MATCH_STATUS_META[r.status] ?? { label: r.status, tone: "muted" as const };
-          return <StatusPill spec={m} size="xs" />;
-        },
-      },
-      {
-        id: "evidence",
-        header: "匹配方式",
-        className: "w-[120px]",
-        cell: (r) => (
-          <span className="text-xs text-muted-foreground">
-            {MATCH_EVIDENCE_LABEL[r.evidence_type] ?? r.evidence_type}
-          </span>
-        ),
-      },
-      {
-        id: "amount",
-        header: "入账金额",
-        align: "right",
-        className: "w-[116px]",
-        cell: (r) => (
-          <span className="text-sm font-semibold tabular-nums">
-            {money(r.ledger_entry.amount_cents)}
-          </span>
-        ),
-      },
-      {
-        id: "created_at",
-        header: "关联时间",
-        align: "right",
-        className: "w-[120px]",
-        cell: (r) => (
-          <span
-            title={preciseDateTime(r.created_at)}
-            className="text-xs text-muted-foreground tabular-nums"
-          >
-            {compactDateTime(r.created_at)}
-          </span>
-        ),
-      },
-    ],
-    [siteName],
-  );
+  const matchLayout = useMemo(() => matchCells(siteName), [siteName]);
 
   const entryRows = entriesQuery.data?.data ?? [];
   const matchRows = matchesQuery.data?.data ?? [];
@@ -647,7 +435,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     ? "order" in row ? row.order.merchant_order_no : row.other_account ?? row.memo ?? "流水详情"
     : tab === "entries" ? "流水详情" : "收款关联";
   const description = row && "order" in row
-    ? `${money(row.ledger_entry.amount_cents)} · ${MATCH_EVIDENCE_LABEL[row.evidence_type] ?? row.evidence_type}`
+    ? `${money(row.ledger_entry.amount_cents)} · ${matchEvidenceLabel(row.evidence_type)}`
     : row?.external_event_id;
   const activeFullPage = detail.active
     ? detailTarget(tab === "entries" ? "ledger" : "match", detail.active).to
@@ -913,50 +701,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
           emptyTitle={dirty ? "没有匹配的流水记录" : "暂无流水记录"}
           emptyDescription={dirty ? "" : "可到「收款账号」检查查账状态。"}
           onResetFilters={dirty ? resetFilters : undefined}
-          renderMobileCard={(row) => {
-            const st = row.states[0] ?? "UNALLOCATED";
-            const m = ledgerStateSpec(st);
-            const account = row.alipay_account_name ?? row.alipay_account_id;
-            return (
-              <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground tabular-nums">
-                <div className="flex items-baseline justify-between gap-2 text-sm font-medium text-foreground">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    {!row.content_consistent && (
-                      <AlertTriangleIcon className="size-3.5 shrink-0 text-danger-foreground" aria-label="同一流水的记录不一致" />
-                    )}
-                    <span className="truncate">{row.other_account ?? row.memo ?? "未提供对方信息"}</span>
-                  </span>
-                  <span className={cn("shrink-0 font-semibold", row.amount_cents === null && "text-danger-foreground")}>
-                    {row.amount_cents === null ? "不一致" : `${row.direction === "DEBIT" ? "-" : ""}${money(row.amount_cents)}`}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1">
-                  <span className="shrink-0">流水</span>
-                  <CompactId value={row.external_event_id} />
-                </div>
-                {row.active_match && (
-                  <div className="flex items-center gap-1">
-                    <span className="shrink-0">订单</span>
-                    <CompactId value={row.active_match.merchant_order_no} />
-                  </div>
-                )}
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <StatusDot
-                    label={`${row.direction ? `${LEDGER_DIRECTION_LABEL[row.direction]} · ` : ""}${m.label}`}
-                    tone={m.tone}
-                    className="text-xs"
-                  />
-                  {!row.active_match && row.reversed_match_count > 0 && <span>关联曾撤销</span>}
-                  <span className="flex flex-auto items-center gap-2">
-                    {account && <span title={account} className="w-12 grow truncate">{account}</span>}
-                    <span title={preciseDateTime(row.occurred_at)} className="ml-auto shrink-0">
-                      {compactDateTime(row.occurred_at)}
-                    </span>
-                  </span>
-                </div>
-              </div>
-            );
-          }}
+          renderMobileCard={entryCard}
         />
       )}
 
@@ -965,33 +710,10 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
           tableLabel="收款关联列表"
           {...variableHeightRows}
           {...recordTable(matchesQuery, paging, detail, cancelPendingSearch)}
-          columns={matchCols}
+          {...matchLayout}
           emptyTitle={dirty ? "没有匹配的收款关联" : "暂无收款关联"}
           emptyDescription={dirty ? "" : "订单自动匹配或人工确认后会生成收款关联。"}
           onResetFilters={dirty ? resetFilters : undefined}
-          renderMobileCard={(r) => (
-            <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground tabular-nums">
-              <div className="flex items-baseline justify-between gap-2 text-foreground">
-                <CompactId value={r.order.merchant_order_no} className="font-medium" />
-                <span className="shrink-0 text-sm font-semibold">{money(r.ledger_entry.amount_cents)}</span>
-              </div>
-              <div className="flex min-w-0 items-center gap-1.5">
-                <span className="max-w-[45%] shrink-0 truncate">{r.order.site_name ?? siteName(r.order.api_client_id)}</span>
-                <span className="truncate border-l pl-1.5">{r.order.product_name}</span>
-              </div>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <StatusDot
-                  label={MATCH_STATUS_META[r.status]?.label ?? r.status}
-                  tone={MATCH_STATUS_META[r.status]?.tone ?? "muted"}
-                  className="text-xs"
-                />
-                <span>{MATCH_EVIDENCE_LABEL[r.evidence_type] ?? r.evidence_type}</span>
-                <span title={preciseDateTime(r.created_at)} className="ml-auto shrink-0">
-                  {compactDateTime(r.created_at)}
-                </span>
-              </div>
-            </div>
-          )}
         />
       )}
 
@@ -1012,4 +734,279 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
       </DetailSheet>
     </PageShell>
   );
+}
+
+function tableTime(iso: string | null) {
+  return (
+    <span title={preciseDateTime(iso)} className="text-xs text-muted-foreground tabular-nums">
+      {compactDateTime(iso)}
+    </span>
+  );
+}
+
+function entryNames(row: AdminLedgerSummary) {
+  return {
+    primary: row.other_account ?? row.memo ?? "未提供对方信息",
+    account: row.alipay_account_name ?? row.alipay_account_id,
+  };
+}
+
+const entryCols: ColumnDef<AdminLedgerSummary>[] = [
+  {
+    id: "summary",
+    header: "对方 / 外部流水号",
+    cell: (row) => {
+      const { primary, account } = entryNames(row);
+      return (
+        <div className="flex w-0 min-w-full flex-col gap-0.5">
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            {!row.content_consistent && (
+              <AlertTriangleIcon
+                className="size-3.5 shrink-0 text-danger-foreground"
+                aria-label="副本不一致"
+              />
+            )}
+            <span
+              title={primary}
+              className="truncate text-sm font-medium text-foreground"
+            >
+              {primary}
+            </span>
+            {account && (
+              <span title={account} className="max-w-[48%] shrink-0 truncate text-xs text-muted-foreground">
+                {account}
+              </span>
+            )}
+          </span>
+          <CopyText
+            subtle
+            truncate="middle"
+            value={row.external_event_id}
+            label="外部流水号"
+            className="w-fit max-w-full text-xs text-muted-foreground"
+          />
+        </div>
+      );
+    },
+  },
+  {
+    id: "state",
+    header: "状态",
+    className: "w-[100px]",
+    cell: (row) => {
+      const st = row.states[0] ?? "UNALLOCATED";
+      const extra = row.states.length > 1 ? row.states.length - 1 : 0;
+      return (
+        <span className="inline-flex items-center gap-1">
+          <StatusPill spec={ledgerStateSpec(st)} size="xs" />
+          {extra > 0 && (
+            <Badge
+              variant="outline"
+              title={row.states.map((s) => ledgerStateSpec(s).label).join(" / ")}
+              className="h-4.5 px-1 text-[10.5px] tabular-nums"
+            >
+              +{extra}
+            </Badge>
+          )}
+        </span>
+      );
+    },
+  },
+  {
+    id: "order",
+    header: "关联订单",
+    className: "w-[196px]",
+    cell: (row) =>
+      row.active_match ? (
+        <CopyText
+          subtle
+          value={row.active_match.merchant_order_no}
+          truncate="middle"
+          label="商户单号"
+          className="max-w-[184px] text-xs text-foreground"
+        />
+      ) : row.reversed_match_count > 0 ? (
+        <Badge variant="outline" className="text-xs">
+          关联曾撤销
+        </Badge>
+      ) : (
+        <span className="text-xs text-muted-foreground">—</span>
+      ),
+  },
+  {
+    id: "amount",
+    header: "金额",
+    align: "right",
+    sortKey: "amount_cents",
+    className: "w-[122px]",
+    cell: (row) => (
+      <div className="flex flex-col items-end">
+        <span
+          className={cn(
+            "text-sm font-semibold tabular-nums",
+            row.amount_cents === null && "text-danger-foreground",
+          )}
+        >
+          {ledgerAmount(row, "不一致")}
+        </span>
+        {row.direction && (
+          <span className="text-[11px] text-muted-foreground">
+            {LEDGER_DIRECTION_LABEL[row.direction] ?? row.direction}
+          </span>
+        )}
+      </div>
+    ),
+  },
+  {
+    id: "occurred_at",
+    header: "入账时间",
+    align: "right",
+    sortKey: "occurred_at",
+    className: "w-[120px]",
+    cell: (row) => tableTime(row.occurred_at),
+  },
+];
+
+function entryCard(row: AdminLedgerSummary) {
+  const st = row.states[0] ?? "UNALLOCATED";
+  const m = ledgerStateSpec(st);
+  const { primary, account } = entryNames(row);
+  return (
+    <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground tabular-nums">
+      <div className="flex items-baseline justify-between gap-2 text-sm font-medium text-foreground">
+        <span className="flex min-w-0 items-center gap-1.5">
+          {!row.content_consistent && (
+            <AlertTriangleIcon className="size-3.5 shrink-0 text-danger-foreground" aria-label="同一流水的记录不一致" />
+          )}
+          <span className="truncate">{primary}</span>
+        </span>
+        <span className={cn("shrink-0 font-semibold", row.amount_cents === null && "text-danger-foreground")}>
+          {ledgerAmount(row, "不一致")}
+        </span>
+      </div>
+      <div className="flex items-center gap-1">
+        <span className="shrink-0">流水</span>
+        <CompactId value={row.external_event_id} />
+      </div>
+      {row.active_match && (
+        <div className="flex items-center gap-1">
+          <span className="shrink-0">订单</span>
+          <CompactId value={row.active_match.merchant_order_no} />
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <StatusDot
+          label={`${row.direction ? `${LEDGER_DIRECTION_LABEL[row.direction]} · ` : ""}${m.label}`}
+          tone={m.tone}
+          className="text-xs"
+        />
+        {!row.active_match && row.reversed_match_count > 0 && <span>关联曾撤销</span>}
+        <span className="flex flex-auto items-center gap-2">
+          {account && <span title={account} className="w-12 grow truncate">{account}</span>}
+          <span title={preciseDateTime(row.occurred_at)} className="ml-auto shrink-0">
+            {compactDateTime(row.occurred_at)}
+          </span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function matchCells(siteName: ReturnType<typeof useWorkspace>["siteName"]) {
+  function businessName(row: PaymentMatchDetail) {
+    return row.order.site_name ?? siteName(row.order.api_client_id);
+  }
+
+  const columns: ColumnDef<PaymentMatchDetail>[] = [
+    {
+      id: "order",
+      header: "商户单号",
+      cell: (r) => (
+        <div className="flex w-0 min-w-full flex-col gap-0.5">
+          <CopyText
+            subtle
+            value={r.order.merchant_order_no}
+            truncate="middle"
+            label="商户单号"
+            className="w-fit max-w-full font-medium text-foreground"
+          />
+          <span className="truncate text-xs text-muted-foreground">
+            {businessName(r)} · {r.order.product_name}
+          </span>
+          <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground @min-[56rem]/main:hidden">
+            流水
+            <CopyText subtle truncate="middle" value={r.ledger_entry.external_event_id} label="外部流水号" />
+          </span>
+        </div>
+      ),
+    },
+    {
+      id: "external_event_id",
+      header: "外部流水号",
+      className: "hidden w-[24%] @min-[56rem]/main:table-cell",
+      cell: (r) => (
+        <div className="w-0 min-w-full">
+          <CopyText subtle truncate="middle" value={r.ledger_entry.external_event_id} label="外部流水号" />
+        </div>
+      ),
+    },
+    {
+      id: "status",
+      header: "状态",
+      className: "w-[100px]",
+      cell: (r) => <StatusPill spec={matchStatusSpec(r.status)} size="xs" />,
+    },
+    {
+      id: "evidence",
+      header: "匹配方式",
+      className: "w-[120px]",
+      cell: (r) => (
+        <span className="text-xs text-muted-foreground">
+          {matchEvidenceLabel(r.evidence_type)}
+        </span>
+      ),
+    },
+    {
+      id: "amount",
+      header: "入账金额",
+      align: "right",
+      className: "w-[116px]",
+      cell: (r) => (
+        <span className="text-sm font-semibold tabular-nums">
+          {money(r.ledger_entry.amount_cents)}
+        </span>
+      ),
+    },
+    {
+      id: "created_at",
+      header: "关联时间",
+      align: "right",
+      className: "w-[120px]",
+      cell: (r) => tableTime(r.created_at),
+    },
+  ];
+
+  function renderMobileCard(r: PaymentMatchDetail) {
+    return (
+      <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground tabular-nums">
+        <div className="flex items-baseline justify-between gap-2 text-foreground">
+          <CompactId value={r.order.merchant_order_no} className="font-medium" />
+          <span className="shrink-0 text-sm font-semibold">{money(r.ledger_entry.amount_cents)}</span>
+        </div>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="max-w-[45%] shrink-0 truncate">{businessName(r)}</span>
+          <span className="truncate border-l pl-1.5">{r.order.product_name}</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <StatusDot {...matchStatusSpec(r.status)} className="text-xs" />
+          <span>{matchEvidenceLabel(r.evidence_type)}</span>
+          <span title={preciseDateTime(r.created_at)} className="ml-auto shrink-0">
+            {compactDateTime(r.created_at)}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  return { columns, renderMobileCard };
 }

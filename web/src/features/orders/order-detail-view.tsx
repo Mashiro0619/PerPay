@@ -76,8 +76,8 @@ import { useOperationKey } from "@/lib/idempotency";
 import {
   CHECKOUT_STATUS_META,
   EXCEPTION_TYPE_LABEL,
-  MATCH_EVIDENCE_LABEL,
-  MATCH_STATUS_META,
+  matchEvidenceLabel,
+  matchStatusSpec,
   ORDER_EVENT_LABEL,
   ORDER_NOTIFICATION_META,
   orderPrimaryStatus,
@@ -575,13 +575,9 @@ function OrderPane({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <StatusPill
-              label={MATCH_STATUS_META[match.status]?.label ?? match.status}
-              tone={MATCH_STATUS_META[match.status]?.tone ?? "muted"}
-              size="xs"
-            />
+            <StatusPill spec={matchStatusSpec(match.status)} size="xs" />
             <span className="text-xs text-muted-foreground">
-              {MATCH_EVIDENCE_LABEL[match.evidence_type] ?? match.evidence_type}
+              {matchEvidenceLabel(match.evidence_type)}
             </span>
           </div>
           {showAmount && (
