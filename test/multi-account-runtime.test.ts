@@ -214,6 +214,8 @@ describe("multi-account collection", () => {
       assert.equal(runtime.accountHealth(f.second.id).collectionReady, true);
       assert.ok(runtime.status().maximumSuccessAgeMilliseconds);
       await runtime.beginAccountTransition(f.first.id);
+      assert.equal(runtime.ledgerManualScan(f.first.id).unavailable_reason, "transitioning");
+      assert.equal(runtime.ledgerManualScan().available, false, "a paused account must not redirect an unscoped request");
       assert.equal(runtime.accountHealth(f.second.id).collectionReady, true);
       await f.accounts.update(f.first.id, edit(f.first, { enabled: false }), keyAudit());
       await runtime.applyAccounts(f.first.id);

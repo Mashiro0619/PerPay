@@ -5,12 +5,8 @@ import {
 import type { AlipayAccountSnapshot } from "../alipay-accounts/model.ts";
 import type { SiteStore } from "../sites/store.ts";
 import { CheckoutVerifier } from "./checkout-verification.ts";
-import {
-  LedgerManualScanner,
-  type LedgerManualScanRequest,
-  type LedgerManualScanStatus,
-  type LedgerManualScanUnavailableReason,
-} from "./ledger-manual-scan.ts";
+import { AccountWorkers, type AccountWorker } from "./account-workers.ts";
+import type { LedgerManualScanRequest, LedgerManualScanStatus } from "./ledger-manual-scan.ts";
 import { ledgerScanGate } from "../ledger/scan-gate.ts";
 import type { AppDatabase } from "../database/database.ts";
 import { CHECKOUT_DEADLINE_SQL } from "../database/order-clock.ts";
@@ -72,12 +68,6 @@ interface RuntimeControllerOptions {
   readonly accountById?: ((accountId: string) => AlipayAccountSnapshot | null) | undefined;
 }
 
-interface AccountWorker {
-  readonly account: AlipayAccountSnapshot;
-  readonly scheduler: LedgerIngestScheduler;
-  readonly manualScanner: LedgerManualScanner;
-}
-
 interface ReconciliationWorker {
   readonly scheduler: ReconciliationScheduler;
   readonly paymentRevision: number;
@@ -121,10 +111,7 @@ export class RuntimeController {
   readonly #services: RuntimeControllerOptions;
   readonly #clock: () => number;
   readonly #checkoutVerifier: CheckoutVerifier;
-  #ledgerManualScanner: LedgerManualScanner;
-  readonly #accountWorkers = new Map<string, AccountWorker>();
-  readonly #accountTransitions = new Set<string>();
-  readonly #pausedAccountHealth = new Map<string, RevisionedLedgerHealth>();
+  readonly #accountWorkers = new AccountWorkers();
   #reconciliationWorker: ReconciliationWorker | null = null;
   #webhook: WebhookWorker | null = null;
   #snapshot: InstanceRuntimeSettingsSnapshot | null = null;
@@ -139,7 +126,6 @@ export class RuntimeController {
     this.#services = { ...options };
     this.#clock = options.clock ?? (() => Date.now());
     this.#checkoutVerifier = new CheckoutVerifier(this.#clock);
-    this.#ledgerManualScanner = new LedgerManualScanner(this.#clock);
   }
 
   start(snapshot: InstanceRuntimeSettingsSnapshot): Promise<void> {
@@ -164,29 +150,20 @@ export class RuntimeController {
     if (this.#shutdown) return Promise.reject(new Error("runtime controller is stopped"));
     this.#pauseVersion++;
     this.#transitioning = true;
-    this.#invalidateScans();
+    this.#accountWorkers.invalidate();
     return this.#enqueue(() => this.#pause());
   }
 
   beginAccountTransition(accountId: string): Promise<void> {
-    this.#accountTransitions.add(accountId);
-    return this.#enqueue(() => this.#pauseAccount(accountId));
-  }
-
-  async #pauseAccount(id: string): Promise<void> {
-    const worker = this.#accountWorkers.get(id);
-    if (!worker) return;
-    worker.manualScanner.invalidate();
-    await worker.scheduler.stop();
-    this.#pausedAccountHealth.set(id, { enabled: true, paymentRevision: worker.account.revision, ...worker.scheduler.health() });
-    this.#accountWorkers.delete(id);
+    if (this.#shutdown) return Promise.reject(new Error("runtime controller is stopped"));
+    this.#accountWorkers.begin(accountId);
+    return this.#enqueue(() => this.#accountWorkers.pause(accountId));
   }
 
   applyAccounts(accountId: string): Promise<void> {
+    const resume = this.#accountWorkers.resume(accountId);
     return this.#enqueue(async () => {
-      this.#accountTransitions.delete(accountId);
-      this.#pausedAccountHealth.delete(accountId);
-      if (!this.#snapshot || this.#transitioning || this.#shutdown) return;
+      if (!resume() || !this.#snapshot || this.#transitioning || this.#shutdown) return;
       await this.#applySnapshot(this.#snapshot, this.#pauseVersion, true);
     });
   }
@@ -217,7 +194,7 @@ export class RuntimeController {
     const worker = this.#accountWorkers.get(accountId);
     const health = worker?.scheduler.health();
     const lastSuccessAt = health?.lastSuccessAt ?? null;
-    const changing = this.#accountTransitions.has(accountId);
+    const changing = this.#accountWorkers.changing(accountId);
     const ready = Boolean(account?.enabled && account.configured && health &&
       !changing && !this.#transitioning && !this.#shutdown && health.state !== "stopped" &&
       // Compensation progress preserves the last completed normal coverage.
@@ -226,20 +203,6 @@ export class RuntimeController {
       isFresh(lastSuccessAt, this.#clock(), account.provider!.maximumSuccessAgeMilliseconds));
     return { state: changing ? "transitioning" : health?.state ?? "unconfigured",
       lastSuccessAt, lastErrorCode: health?.lastErrorCode ?? null, collectionReady: ready };
-  }
-
-  #invalidateScans(failures?: unknown[]): void {
-    function invalidate(scanner: LedgerManualScanner) {
-      try { scanner.invalidate(); }
-      catch (error) {
-        if (!failures) throw error;
-        failures.push(error);
-      }
-    }
-    for (const worker of this.#accountWorkers.values()) invalidate(worker.manualScanner);
-    const single = this.#accountWorker();
-    if (single) this.#ledgerManualScanner = single.manualScanner;
-    else invalidate(this.#ledgerManualScanner);
   }
 
   stop(): Promise<void> {
@@ -253,7 +216,7 @@ export class RuntimeController {
       if (failures.length === 1) throw failures[0];
       if (failures.length > 1) throw new AggregateError(failures, "runtime workers could not be stopped");
     });
-    this.#invalidateScans(failures);
+    this.#accountWorkers.invalidate(failures);
     return this.#shutdown;
   }
 
@@ -266,13 +229,14 @@ export class RuntimeController {
   }
 
   ledgerHealth(): RevisionedLedgerHealth {
-    if (!this.#accountWorkers.size) return disabledLedgerHealth;
+    let enabled = false;
     let degraded = false, inFlight = false, healthy = false;
     let lastAttemptAt: number | null = null;
     let lastSuccessAt: number | null = null;
     let lastErrorCode: string | null = null;
     let consecutiveFailures = 0;
-    for (const { scheduler } of this.#accountWorkers.values()) {
+    for (const { scheduler } of this.#accountWorkers.active()) {
+      enabled = true;
       const health = scheduler.health();
       degraded ||= health.state === "degraded";
       inFlight ||= health.inFlight;
@@ -284,6 +248,7 @@ export class RuntimeController {
       }
       consecutiveFailures = Math.max(consecutiveFailures, health.consecutiveFailures);
     }
+    if (!enabled) return disabledLedgerHealth;
     return {
       enabled: true,
       paymentRevision: this.#snapshot?.paymentRevision ?? 0,
@@ -294,7 +259,7 @@ export class RuntimeController {
 
   ledgerNextRunAt(): number | null {
     let earliest: number | null = null;
-    for (const { scheduler } of this.#accountWorkers.values()) {
+    for (const { scheduler } of this.#accountWorkers.active()) {
       const next = scheduler.nextScanAt();
       if (next !== null && (earliest === null || next < earliest)) earliest = next;
     }
@@ -302,32 +267,21 @@ export class RuntimeController {
   }
 
   ledgerManualScan(accountId?: string): LedgerManualScanStatus {
-    const worker = this.#accountWorker(accountId);
-    const health = worker?.scheduler.health();
-    let reason: LedgerManualScanUnavailableReason | null = null;
-    if (this.#shutdown || !this.#started) reason = "stopped";
-    else if (this.#transitioning || (worker && this.#accountTransitions.has(worker.account.id))) reason = "transitioning";
-    else if (!health || !this.#snapshot) reason = "not_configured";
-    else if (health.state === "stopped") reason = "stopped";
-    else if (health.lastErrorCode === "scan_schedule_unavailable") reason = "storage_unavailable";
-    return { available: reason === null, unavailable_reason: reason, request: (worker?.manualScanner ?? this.#ledgerManualScanner).get() };
+    const blocked = this.#shutdown || !this.#started ? "stopped" : this.#transitioning ? "transitioning" : null;
+    return this.#accountWorkers.manualStatus(accountId, blocked);
   }
 
   requestLedgerScan(accountId?: string): LedgerManualScanRequest {
-    const worker = this.#accountWorker(accountId);
-    if (!worker || !this.ledgerManualScan(accountId).available) throw new Error("ledger scan unavailable");
+    const selected = this.#accountWorkers.selectedId(accountId);
+    const worker = selected && this.#accountWorkers.get(selected);
+    if (!worker || !this.ledgerManualScan(selected).available) throw new Error("ledger scan unavailable");
     return worker.manualScanner.request(worker.scheduler, () => this.#isCurrentWorker(worker));
   }
 
   #isCurrentWorker(worker: AccountWorker) {
     const id = worker.account.id;
-    return !this.#shutdown && !this.#transitioning && !this.#accountTransitions.has(id) &&
+    return !this.#shutdown && !this.#transitioning && !this.#accountWorkers.changing(id) &&
       this.#accountWorkers.get(id) === worker;
-  }
-
-  #accountWorker(accountId?: string): AccountWorker | null {
-    if (accountId) return this.#accountWorkers.get(accountId) ?? null;
-    return this.#accountWorkers.size === 1 ? this.#accountWorkers.values().next().value! : null;
   }
 
   reconciliationHealth(): RevisionedReconciliationHealth {
@@ -502,10 +456,7 @@ export class RuntimeController {
     if (history.has_open) {
       throw providerSwitchBlocked("当前查账账户仍有未支付订单");
     }
-    const worker = alipayAccountId ? this.#accountWorkers.get(alipayAccountId) : null;
-    const ledger = alipayAccountId ? this.#pausedAccountHealth.get(alipayAccountId) ?? (worker
-      ? { enabled: true, paymentRevision: worker.account.revision, ...worker.scheduler.health() }
-      : disabledLedgerHealth) : this.ledgerHealth();
+    const ledger = alipayAccountId ? this.#accountWorkers.switchHealth(alipayAccountId) : this.ledgerHealth();
     const reconciliation = this.#pausedReconciliationHealth ?? this.reconciliationHealth();
     if (history.scanning || ledger.inFlight || (!alipayAccountId && reconciliation.inFlight)) {
       throw providerSwitchBlocked("当前查账或自动确认收款任务尚未结束");
@@ -554,24 +505,13 @@ export class RuntimeController {
   async #applySnapshot(snapshot: InstanceRuntimeSettingsSnapshot, pauseVersion: number, forceInitializeOrders = false) {
     const previous = this.#snapshot;
     const paymentChanged = previous?.paymentRevision !== snapshot.paymentRevision;
-    const workersToStop = new Map(this.#accountWorkers);
-    const accountsToStart: AlipayAccountSnapshot[] = [];
-    const canStart = (id: string) => !this.#accountTransitions.has(id) && !this.#shutdown;
-    for (const account of this.#services.accounts()) {
-      // Paused accounts still scan for payments on orders issued before the pause.
-      if (account.environment !== "PRODUCTION" || !isProductionProvider(account.provider) || !account.providerAccountKey) continue;
-      if (!paymentChanged && workersToStop.get(account.id)?.account.revision === account.revision) {
-        workersToStop.delete(account.id);
-      } else if (canStart(account.id)) accountsToStart.push(account);
-    }
+    const { stop: workersToStop, start: accountsToStart } = this.#accountWorkers.replacements(
+      this.#services.accounts(), paymentChanged,
+    );
     if (paymentChanged || workersToStop.size || accountsToStart.length) this.#transitioning = true;
     try {
       if (paymentChanged || forceInitializeOrders) this.#services.orders.initialize();
-      for (const [id, worker] of workersToStop) {
-        worker.manualScanner.invalidate();
-        await worker.scheduler.stop();
-        this.#accountWorkers.delete(id);
-      }
+      for (const id of workersToStop) await this.#accountWorkers.pause(id);
       if (!this.#reconciliationWorker && this.#started && !this.#shutdown) {
         const scheduler = this.#createReconciliationScheduler(snapshot.paymentRevision);
         this.#reconciliationWorker = { scheduler, paymentRevision: snapshot.paymentRevision };
@@ -580,19 +520,15 @@ export class RuntimeController {
       this.#snapshot = snapshot;
       for (const account of accountsToStart) {
         // Another change may have been requested while a previous worker was stopping.
-        if (!canStart(account.id) || this.#accountWorkers.has(account.id)) continue;
-        const scheduler = this.#createLedgerScheduler(account);
-        this.#accountWorkers.set(account.id, { account, scheduler, manualScanner: new LedgerManualScanner(this.#clock) });
-        scheduler.start();
+        if (this.#shutdown || this.#pauseVersion !== pauseVersion || this.#accountWorkers.changing(account.id)) continue;
+        await this.#accountWorkers.install(account, this.#createLedgerScheduler(account), this.#clock);
       }
       if (!previous) await this.#stopWebhookScheduler();
       if (!this.#webhook) await this.#installWebhookScheduler();
       // Paused snapshots belong to the stopped workers; resumed guards must read
       // the new workers' actual scan and reconciliation progress.
       this.#pausedReconciliationHealth = null;
-      for (const id of this.#pausedAccountHealth.keys()) {
-        if (this.#accountWorkers.has(id)) this.#pausedAccountHealth.delete(id);
-      }
+      this.#accountWorkers.discardPaused();
       // A later pause closes admission immediately, before its queued stop runs.
       if (this.#pauseVersion === pauseVersion) {
         this.#transitioning = false;
@@ -600,9 +536,7 @@ export class RuntimeController {
       }
     } catch (error) {
       this.#transitioning = true;
-      for (const worker of workersToStop.values()) {
-        try { await worker.scheduler.stop(); } catch { /* retry once on rollback */ }
-      }
+      await this.#accountWorkers.retryStops();
       if (workersToStop.size > 0) {
         throw new Error(`runtime replacement failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
       }
@@ -623,11 +557,7 @@ export class RuntimeController {
 
   async #stopPaymentSchedulers(): Promise<void> {
     const failures: unknown[] = [];
-    for (const id of this.#accountWorkers.keys()) {
-      try { await this.#pauseAccount(id); }
-      catch (error) { failures.push(error); }
-    }
-    this.#ledgerManualScanner.invalidate();
+    await this.#accountWorkers.pauseAll(failures);
     const reconciliation = this.#reconciliationWorker;
     this.#reconciliationWorker = null;
     try {
@@ -762,7 +692,7 @@ export class RuntimeController {
           continuation_pending: result.continuationPending,
           consecutive_failures: health.consecutiveFailures,
         }));
-        for (const worker of this.#accountWorkers.values()) worker.scheduler.refreshSchedule();
+        for (const worker of this.#accountWorkers.active()) worker.scheduler.refreshSchedule();
       },
       onAutoSettled: () => {
         void this.triggerWebhook("auto_settlement").catch((error: unknown) => {

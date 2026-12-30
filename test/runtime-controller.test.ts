@@ -360,6 +360,39 @@ it("does not replace a ledger worker that still cannot flush its stopped schedul
   } finally { blocked = false; await runtime.stop(); }
 });
 
+it("retries a failed stop before restoring an unchanged account revision", async t => {
+  const provider = parseProviderKeys({
+    environment: "PRODUCTION", appId: "retry-stop", privateKey: privatePem, publicKey: platformPem,
+    timeoutMilliseconds: 8000, scanIntervalMilliseconds: 60000, activeScanIntervalMilliseconds: 8000,
+    safetyLagMilliseconds: 10000, maximumSuccessAgeMilliseconds: 120000,
+  });
+  const accounts = [makeAccount(provider)];
+  const workers: LedgerIngestScheduler[] = [];
+  t.mock.method(LedgerIngestScheduler.prototype, "start", function (this: LedgerIngestScheduler) { workers.push(this); });
+  let attempts = 0;
+  const stop = LedgerIngestScheduler.prototype.stop;
+  t.mock.method(LedgerIngestScheduler.prototype, "stop", async function (this: LedgerIngestScheduler) {
+    await stop.call(this);
+    if (this === workers[0] && ++attempts === 1) throw new Error("deadline write failed");
+  });
+  t.mock.method(ReconciliationScheduler.prototype, "start", async () => {});
+  t.mock.method(WebhookScheduler.prototype, "start", async () => {});
+  const runtime = new RuntimeController({
+    database: {} as never, orders: { initialize() {} } as never, accounts: () => accounts,
+    sites: {} as never, reconciliation: {} as never, webhooks: {} as never,
+    ledger: { providerIdentity: () => ({ providerAccountKey: "primary", boundAt: 1 }) } as never,
+  });
+  try {
+    await runtime.start(unconfiguredSettings);
+    await assert.rejects(runtime.beginPaymentTransition(), /deadline write failed/);
+    assert.equal(runtime.status().transitioning, true);
+    await runtime.apply(unconfiguredSettings);
+    assert.equal(attempts, 2);
+    assert.equal(workers.length, 2);
+    assert.equal(runtime.ledgerManualScan("default").available, true);
+  } finally { await runtime.stop(); }
+});
+
 it("gates manual scans on the active runtime and invalidates requests on transitions and shutdown", async t => {
   const application = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const platform = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -427,6 +460,7 @@ it("gates manual scans on the active runtime and invalidates requests on transit
     assert.throws(() => runtime.requestLedgerScan());
     await transition; finish(completed); await new Promise(resolve => setImmediate(resolve));
     assert.equal(runtime.ledgerManualScan().request?.state, "FAILED");
+    assert.equal(runtime.ledgerManualScan("unrelated").request, null);
     await runtime.apply({ ...snapshot, revision: 2, paymentRevision: 2 });
     const newer = runtime.requestLedgerScan(); assert.notEqual(newer.id, accepted.id);
     finish(completed); await new Promise(resolve => setImmediate(resolve));

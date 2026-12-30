@@ -32,8 +32,12 @@ export class AlipayAccountService {
   get(id:string){return this.#store.view(id);}
   async create(input:CreateAlipayAccountInput,audit:SettingsAuditContext):Promise<AlipayAccountView>{
     const account=this.#store.create(createAlipayAccountInputSchema.parse(input),audit);
-    await this.#options.onApplied?.(account.id);
-    return account;
+    // Replaying a creation can overlap an edit of the already-existing
+    // account. Its runtime refresh must wait for the edit's pause to end.
+    return this.#exclusive(account.id, async () => {
+      await this.#options.onApplied?.(account.id);
+      return account;
+    });
   }
   update(id:string,input:UpdateAlipayAccountInput,audit:SettingsAuditContext):Promise<AlipayAccountView>{
     return this.#exclusive(id,async()=>{
