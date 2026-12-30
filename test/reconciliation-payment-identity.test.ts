@@ -107,7 +107,7 @@ it("excludes settled source copies from manual discovery, sweeps and automatic c
         const page = f.reconciliation.manualLedgerPage({ ...query, contextId: f.secondOrder.orderId,
           ...(siteClientId === undefined ? {} : { siteClientId }) });
         assert.ok(page);
-        assert.ok(!page.items.some(item => item.record.ledgerEntryId === f.secondEntry));
+        assert.ok(!page.items.some(item => item.record.ledger_entry_id === f.secondEntry));
       }
       const orders = f.reconciliation.manualOrderPage({ ...query, contextId: f.secondEntry });
       assert.deepEqual(orders?.items, []);
@@ -130,7 +130,7 @@ it("excludes settled source copies from manual discovery, sweeps and automatic c
     assert.deepEqual(f.reconciliation.manualLedgerPage({ ...query, view: "recommended" })!.items, []);
     const copies = f.reconciliation.manualLedgerPage({ ...query, view: "all" })!.items;
     assert.equal(copies.length, 1);
-    assert.equal(copies[0]!.record.externalEventId, "one-real-payment");
+    assert.equal(copies[0]!.record.external_event_id, "one-real-payment");
     assert.equal(copies[0]!.recommendation!.timeWindowOverlap, false);
     const settled = f.reconciliation.settleManually(input);
     assert.equal(settled.replayed, false);

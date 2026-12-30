@@ -1809,7 +1809,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const { entry } = reviewEntry.read(context);
     return context.json({ data: {
       ...serializeReconciliationLedger(entry),
-      ...adminLedgerEntryAccount(dependencies.database, entry.ledgerEntryId),
+      ...adminLedgerEntryAccount(dependencies.database, entry.ledger_entry_id),
     } });
   });
   admin("GET", reviewEntry.path + "/candidates", context => {
@@ -3447,26 +3447,11 @@ function serializePaymentMatchDetail(review: PaymentMatchDetail, identity: Order
 
 function serializeReconciliationLedger(entry: ReconciliationLedgerProjection) {
   return {
-    ledger_entry_id: entry.ledgerEntryId,
-    alipay_account_id: entry.alipayAccountId,
-    alipay_account_name: entry.alipayAccountName,
-    external_event_id: entry.externalEventId,
-    semantic_fingerprint: entry.semanticFingerprint,
-    occurred_at: new Date(entry.occurredAt).toISOString(),
-    occurred_at_precision_milliseconds: entry.occurredAtPrecisionMilliseconds,
-    occurred_at_interval_end_exclusive: new Date(
-      entry.occurredAtIntervalEndExclusive,
-    ).toISOString(),
-    amount_cents: entry.amountCents,
-    direction: entry.direction,
-    currency: entry.currency,
-    provider_order_no: entry.alipayOrderNo,
-    merchant_order_no: entry.merchantOrderNo,
-    memo: entry.transMemo,
-    other_account: entry.otherAccount,
-    state: entry.state,
-    created_at: new Date(entry.createdAt).toISOString(),
-    updated_at: new Date(entry.updatedAt).toISOString(),
+    ...entry,
+    occurred_at: new Date(entry.occurred_at).toISOString(),
+    occurred_at_interval_end_exclusive: new Date(entry.occurred_at_interval_end_exclusive).toISOString(),
+    created_at: new Date(entry.created_at).toISOString(),
+    updated_at: new Date(entry.updated_at).toISOString(),
   };
 }
 

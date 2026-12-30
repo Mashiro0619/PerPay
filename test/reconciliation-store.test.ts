@@ -932,7 +932,7 @@ describe("automatic reconciliation settlement", () => {
       assert.equal(page.matches[0]?.paymentMatch.paymentMatchId, result.paymentMatchId);
       assert.deepEqual(page.matches[0], detail);
       assert.deepEqual(detail?.ledgerEntry, reconciliation.ledgerEntry(entry.ledgerEntryId));
-      assert.equal(detail?.ledgerEntry.occurredAtIntervalEndExclusive, EVENT_TIME + 1_000);
+      assert.equal(detail?.ledgerEntry.occurred_at_interval_end_exclusive, EVENT_TIME + 1_000);
       assert.equal(detail?.order.merchantOrderNo, order.order.merchantOrderNo);
       assert.equal(detail?.order.receivedAmountCents, order.order.payableAmountCents);
       assert.throws(

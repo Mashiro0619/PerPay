@@ -118,10 +118,7 @@ export interface FinancialExceptionSummary {
   readonly total: number;
 }
 
-export type ReconciliationLedgerProjection = ReturnType<typeof mapReviewLedger> & {
-  readonly alipayAccountId?: string | null;
-  readonly alipayAccountName?: string | null;
-};
+export type ReconciliationLedgerProjection = ReturnType<typeof mapReviewLedger>;
 
 export type ReconciliationOrderProjection = ReturnType<typeof mapReviewOrder>;
 
@@ -206,7 +203,10 @@ const reviewLedgerFields = [
   "trans_memo", "other_account", "created_at", "updated_at",
 ] as const;
 type LedgerEntryRow = Pick<StoredEntry, typeof decisionLedgerFields[number]>;
-type ReviewLedgerRow = Pick<StoredEntry, typeof reviewLedgerFields[number]>;
+type ReviewLedgerRow = Pick<StoredEntry, typeof reviewLedgerFields[number]> & {
+  account_id?: string | null;
+  account_name?: string | null;
+};
 
 interface CandidateFactRow {
   readonly order_id: string;
@@ -1102,11 +1102,7 @@ const readAccountLedgerEntries = byIds(`
     FROM ledger_entries entry
     LEFT JOIN alipay_account_generations generation USING (provider_account_key)
     LEFT JOIN alipay_accounts account ON account.account_id = generation.account_id
-`, "ledger_entry_id", (row: ReviewLedgerRow & { account_id: string | null; account_name: string | null }) => ({
-  ...mapReviewLedger(row),
-  alipayAccountId: row.account_id,
-  alipayAccountName: row.account_name,
-})).many;
+`, "ledger_entry_id", mapReviewLedger).many;
 
 const matchesForOrder = statementFor(`
   ${PAYMENT_MATCH_COLUMNS} WHERE order_id = ? ORDER BY created_at DESC, payment_match_id DESC
@@ -1125,22 +1121,24 @@ function mapReviewLedger(row: ReviewLedgerRow) {
     "ledger occurrence precision",
   );
   return Object.freeze({
-    ledgerEntryId: row.ledger_entry_id,
-    externalEventId: row.external_event_id,
-    semanticFingerprint: row.semantic_fingerprint,
-    occurredAt,
-    occurredAtPrecisionMilliseconds,
-    occurredAtIntervalEndExclusive: occurredAt + occurredAtPrecisionMilliseconds,
-    amountCents: toSafeInteger(row.amount_cents, "ledger amount"),
+    ledger_entry_id: row.ledger_entry_id,
+    alipay_account_id: row.account_id,
+    alipay_account_name: row.account_name,
+    external_event_id: row.external_event_id,
+    semantic_fingerprint: row.semantic_fingerprint,
+    occurred_at: occurredAt,
+    occurred_at_precision_milliseconds: occurredAtPrecisionMilliseconds,
+    occurred_at_interval_end_exclusive: occurredAt + occurredAtPrecisionMilliseconds,
+    amount_cents: toSafeInteger(row.amount_cents, "ledger amount"),
     direction: row.direction,
     currency: row.currency,
-    alipayOrderNo: row.alipay_order_no,
-    merchantOrderNo: row.merchant_order_no,
-    transMemo: row.trans_memo,
-    otherAccount: row.other_account,
+    provider_order_no: row.alipay_order_no,
+    merchant_order_no: row.merchant_order_no,
+    memo: row.trans_memo,
+    other_account: row.other_account,
     state: row.state,
-    createdAt: toSafeInteger(row.created_at, "ledger creation time"),
-    updatedAt: toSafeInteger(row.updated_at, "ledger update time"),
+    created_at: toSafeInteger(row.created_at, "ledger creation time"),
+    updated_at: toSafeInteger(row.updated_at, "ledger update time"),
   });
 }
 

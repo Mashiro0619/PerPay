@@ -165,7 +165,7 @@ it('filters site-conflicting manual ledger candidates before pagination', async 
             f.snapshot.activeProviderAccountKey!,
         );
         const reverse = (orderId: string, ledgerEntryId: string) => {
-            const settledAt = Math.max(Date.now(), f.reconciliation.ledgerEntry(ledgerEntryId)!.updatedAt) + 1;
+            const settledAt = Math.max(Date.now(), f.reconciliation.ledgerEntry(ledgerEntryId)!.updated_at) + 1;
             const settled = f.reconciliation.settleManually({
                 financialOperationId: randomUUID(), orderId, ledgerEntryId,
                 actorId: 'admin', reason: 'site scope pagination setup', now: settledAt,
