@@ -2,10 +2,11 @@ import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
 import { lastStatement } from "../database/statement.ts";
-import { ALIPAY_ACCOUNT_GENERATION_PREFIX } from "../alipay-accounts/model.ts";
 import { paymentGrouping, siblingProviderAccountKeysSql } from "../reconciliation/payment-identity.ts";
 import { listCreatedDates, listKeyset, listSearch } from "../database/list-query.ts";
-import { providerEndpoint, type ProviderEnvironment } from "../settings/model.ts";
+import {
+  ALIPAY_ACCOUNT_GENERATION_PREFIX, providerEndpoint, type ProviderEnvironment,
+} from "../infrastructure/alipay/identity.ts";
 import { CreatedDateError } from "../shared/created-dates.ts";
 import { ListQueryError, normalizeKeyword } from "../shared/list-query.ts";
 import {

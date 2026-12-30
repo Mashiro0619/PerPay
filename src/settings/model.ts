@@ -18,10 +18,10 @@ import { z } from "zod";
 import { collectionCodeError } from "../shared/collection-code.ts";
 import { SettingsFieldError } from "./validation.ts";
 
+import { PRODUCTION_PROVIDER_ENDPOINT, SANDBOX_PROVIDER_ENDPOINT, providerEndpoint, type ProviderEnvironment } from "../infrastructure/alipay/identity.ts";
+
+export { PRODUCTION_PROVIDER_ENDPOINT, SANDBOX_PROVIDER_ENDPOINT, providerEndpoint, type ProviderEnvironment };
 export const API_CLIENT_ID = "default" as const;
-export const PRODUCTION_PROVIDER_ENDPOINT = "https://openapi.alipay.com" as const;
-export const SANDBOX_PROVIDER_ENDPOINT =
-  "https://openapi-sandbox.dl.alipaydev.com" as const;
 export const RUNTIME_SECRET_NAMES = [
   "api_secret",
   "provider_private_key",
@@ -30,7 +30,6 @@ export const RUNTIME_SECRET_NAMES = [
 ] as const;
 
 export type RuntimeSecretName = (typeof RUNTIME_SECRET_NAMES)[number];
-export type ProviderEnvironment = "PRODUCTION" | "SANDBOX";
 export const PRODUCTION_PROVIDER_REQUIRED_MESSAGE =
   "PerPay 仅支持已上线的支付宝应用，请添加正式账号。历史沙箱记录仅供查看。";
 export const productionProviderEnvironmentSchema = z.literal("PRODUCTION", {
@@ -237,12 +236,6 @@ export const backupSettingsInputSchema = z.object({
 export type AdvancedSettingsInput = z.infer<typeof advancedSettingsInputSchema>;
 export type BackupSettingsInput = z.infer<typeof backupSettingsInputSchema>;
 export type InstanceDisplayInput = z.infer<typeof instanceDisplayInputSchema>;
-
-export function providerEndpoint(environment: ProviderEnvironment): ProviderSettings["endpoint"] {
-  return environment === "PRODUCTION"
-    ? PRODUCTION_PROVIDER_ENDPOINT
-    : SANDBOX_PROVIDER_ENDPOINT;
-}
 
 type ProviderConfig = ProviderTiming & Pick<ProviderSettings, "environment" | "appId">;
 

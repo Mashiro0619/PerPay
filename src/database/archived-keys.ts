@@ -1,11 +1,9 @@
-import { createHash } from "node:crypto";
+import { archiveIdentityDigest } from "../infrastructure/evidence.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { digestIdempotencyKey } from "../orders/model.ts";
 import { statementFor } from "./statement.ts";
 
-export function archiveIdentityDigest(value: string): Buffer {
-  return createHash("sha256").update(value).digest();
-}
+export { archiveIdentityDigest };
 
 // Only the original installation can have orders written under a pre-v14 client ID.
 // Read these namespaces in the order transaction, once for both live and archived keys.

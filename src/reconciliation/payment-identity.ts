@@ -1,5 +1,5 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { archiveIdentityDigest } from "../database/archived-keys.ts";
+import { archiveIdentityDigest } from "../infrastructure/evidence.ts";
 import { statementFor } from "../database/statement.ts";
 import { collectionCodeId } from "../shared/collection-code.ts";
 
