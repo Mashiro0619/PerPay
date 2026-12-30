@@ -341,6 +341,32 @@ describe("Native v2 admin UI", () => {
     expect(await screen.findByRole("button", { name: label })).toBeInTheDocument();
   });
 
+  it("sends only one Client ID change when the form is submitted twice before rendering", async () => {
+    const user = userEvent.setup();
+    const pending = Promise.withResolvers<never>();
+    const rename = vi.spyOn(api, "changeSiteClientId")
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(apiOk(makeSite({ revision: 6, api_client_id: "shop-v2" })));
+    renderIntegration();
+    await user.click(screen.getByRole("button", { name: "修改 Client ID" }));
+    const input = await screen.findByLabelText<HTMLTextAreaElement>(/新的公开 Client ID/);
+    await user.clear(input);
+    await user.type(input, "shop-v2");
+    act(() => {
+      input.form!.requestSubmit();
+      input.form!.requestSubmit();
+    });
+    expect(rename).toHaveBeenCalledOnce();
+    expect(input).toBeDisabled();
+    await act(async () => pending.reject(new Error("请重试")));
+    expect(input).toHaveValue("shop-v2");
+    expect(input).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "保存修改" }));
+    await waitFor(() => expect(input).not.toBeInTheDocument());
+    expect(rename).toHaveBeenCalledTimes(2);
+    expect(rename.mock.calls[1]![0].body).toEqual(rename.mock.calls[0]![0].body);
+  });
+
   it("invalidates a pending secret view when the administrator edits the public ID", async () => {
     const user = userEvent.setup();
     const pending = Promise.withResolvers<ReturnType<typeof apiOk<{ secret: string; key_id: string }>>>();

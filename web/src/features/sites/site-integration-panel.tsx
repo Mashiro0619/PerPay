@@ -49,6 +49,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useWorkspace, useWorkspaceDialogs } from "@/context/workspace";
+import { useDraftSave } from "@/hooks/use-revision-draft";
 import { boundAccounts, canCollect, siteCollectionStatus } from "@/lib/site-collection";
 import { triggerBlobDownload } from "@/lib/download";
 import { GraceChoice, PreviousKey, WebhookTest } from "./native-integration-tools";
@@ -452,11 +453,8 @@ export function SiteIntegrationPanel({
   const [rotateTarget, setRotateTarget] = useState<(RotationTarget & { graceSeconds: number }) | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const [rename, setRename] = useState<{
-    revision: number;
-    initial: string;
-    pending: boolean;
-  } | null>(null);
+  const [rename, setRename] = useState<{ revision: number; initial: string } | null>(null);
+  const { saving: renaming, save: saveRename } = useDraftSave();
   // Leave feedback visible through the exit animation. Clear it on the next opening.
   const [renameError, setRenameError] = useState<string | null>(null);
   // Initialize on entry, including a reopen during the exit animation.
@@ -464,7 +462,6 @@ export function SiteIntegrationPanel({
   const initRename = useCallback((field: HTMLTextAreaElement | null) => {
     if (field && initialClientId !== undefined) field.value = initialClientId;
   }, [initialClientId]);
-  const renaming = rename?.pending ?? false;
 
   // Starting another task retires a pending reveal, even if its dialog closes
   // before the reply arrives. An independently requested download can finish.
@@ -564,16 +561,15 @@ export function SiteIntegrationPanel({
     });
   }
 
-  const handleRenameClientId = async (form: HTMLFormElement) => {
-    if (!rename || rename.pending) return;
+  function handleRenameClientId(form: HTMLFormElement) {
+    if (!rename || renaming) return;
     const trimmed = String(new FormData(form).get("clientId") ?? "").trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/.test(trimmed)) {
       setRenameError("须为 3–64 位字母、数字、点、下划线或连字符，且以字母或数字开头。");
       return;
     }
     setRenameError(null);
-    setRename({ ...rename, pending: true });
-    try {
+    void saveRename(async () => {
       const previousRevision = rename.revision;
       const opId = getOpKey({ clientId: site.client_id, revision: previousRevision, trimmed });
       const res = await result(
@@ -585,11 +581,8 @@ export function SiteIntegrationPanel({
       await onSiteUpdated(res.data, previousRevision);
       toast.add({ title: "公开 API Client ID 已更新", type: "success" });
       setRename(null);
-    } catch (err) {
-      setRename(rename);
-      setRenameError(err instanceof Error ? err.message : "修改失败。");
-    }
-  };
+    }, (err) => setRenameError(err instanceof Error ? err.message : "修改失败。"));
+  }
 
   function secretActions(target: RotationTarget, generated = !target.isInitial) {
     if (demoReadOnly) return null;
@@ -742,7 +735,7 @@ export function SiteIntegrationPanel({
                   size="xs"
                   onClick={() => {
                     setRenameError(null);
-                    setRename({ revision: site.revision, initial: publicClientId, pending: false });
+                    setRename({ revision: site.revision, initial: publicClientId });
                   }}
                 >
                   <PencilIcon data-icon="inline-start" aria-hidden="true" />
@@ -938,7 +931,7 @@ export function SiteIntegrationPanel({
           <form
             onSubmit={(event) => {
               event.preventDefault();
-              void handleRenameClientId(event.currentTarget);
+              handleRenameClientId(event.currentTarget);
             }}
             className="flex flex-col gap-4"
           >
