@@ -20,7 +20,7 @@ import {
 } from "../shared/list-query.ts";
 import { searchRows } from "../database/search.ts";
 import { deliverySearch, listKeyset, listSearch } from "../database/list-query.ts";
-import { deliveryColumns, deliveryPriority, deliveryTime, issueColumns, issueSources, type IssueSource } from "../database/work-item-source.ts";
+import { deliveryColumns, deliveryPriority, deliveryTime, issueColumns, issueSources } from "../database/work-item-source.ts";
 import type { AppDatabase } from "../database/database.ts";
 import {
   ACTIVE_WORK_ITEMS_RUNTIME_CTES,
@@ -46,12 +46,16 @@ import {
   type AdminOperationContext,
 } from "../database/admin-operation-store.ts";
 
-export const ADMIN_WORK_ITEM_TYPES = [
-  "ALL",
-  "FINANCIAL_EXCEPTION",
-  "LEDGER_CONFLICT",
-  "NOTIFICATION_FAILURE",
-] as const;
+const workSources = {
+  FINANCIAL_EXCEPTION: issueSources.fe,
+  LEDGER_CONFLICT: issueSources.lc,
+  NOTIFICATION_FAILURE: {
+    kind: "NOTIFICATION_FAILURE", table: "webhook_deliveries", alias: "delivery", id: "delivery_id",
+  },
+} as const;
+const allSources = Object.values(workSources);
+const kindSchema = z.enum(allSources.map(source => source.kind));
+export const ADMIN_WORK_ITEM_TYPES = ["ALL", ...kindSchema.options] as const;
 export const ADMIN_WORK_ITEM_VISIBILITIES = ["ACTIVE", "IGNORED"] as const;
 export type AdminWorkItemType = (typeof ADMIN_WORK_ITEM_TYPES)[number];
 export type AdminWorkItemKind = Exclude<AdminWorkItemType, "ALL">;
@@ -75,11 +79,6 @@ export const ignoreAllWorkItemsSchema = z
 export const restoreWorkItemSchema = z
   .object({ operation_id: adminOperationIdSchema })
   .strict();
-const kindSchema = z.enum([
-  "FINANCIAL_EXCEPTION",
-  "LEDGER_CONFLICT",
-  "NOTIFICATION_FAILURE",
-]);
 export const workItemTargetSchema = z
   .object({
     type: kindSchema,
@@ -163,79 +162,85 @@ const deliveryJoins = `
     JOIN collection_profiles AS profile ON profile.profile_id = orders.collection_profile_id
     LEFT JOIN collection_profile_provider_accounts AS account ON account.profile_id = profile.profile_id`;
 
-// One projection drives tabs, reminders, bulk selection and restore. Ended records retain ignored history.
+// Direct reads share one projection. For ignored history the driving row is
+// already the state, including the time and operation that hid the reminder.
 export function workItemsCte(
   includeInactiveOrigin = false,
   activeOnly = false,
   ignoredOnly = false,
   deliveryKeyword = "",
   prefix?: ReturnType<typeof listKeyset>,
+  type: AdminWorkItemType = "ALL",
 ): string {
-  // Take one globally ordered prefix. Per-kind limits can skip a match that
-  // precedes another kind's results when many early rows are ineligible.
-  const leading = prefix ? `leading AS MATERIALIZED (
-    SELECT kind, item_id FROM (
-      SELECT 'FINANCIAL_EXCEPTION' AS kind, exception_id AS item_id, created_at,
-             created_at AS actionable_at, 1 AS priority FROM financial_exceptions
-      UNION ALL
-      SELECT 'LEDGER_CONFLICT', conflict_id, created_at, created_at, 1 FROM ledger_conflicts
-      UNION ALL
-      SELECT 'NOTIFICATION_FAILURE', delivery_id, created_at, ${deliveryTime},
-             ${deliveryPriority} FROM webhook_deliveries AS delivery
-    ) ${prefix.where ? "WHERE " + prefix.where : ""} ORDER BY ${prefix.orderBy} LIMIT ?
-  ),` : "";
-  function source(
-    table: string, alias: string, kind: AdminWorkItemKind, id: string,
-    condition: string, joins = "",
-  ) {
-    if (ignoredOnly) {
-      return `admin_work_item_states AS ig CROSS JOIN ${table} AS ${alias} ON ${alias}.${id} = ig.item_id
-        ${joins} WHERE ig.kind = '${kind}' AND ig.ignored = 1`;
+  const sources = type === "ALL" ? allSources : [workSources[type]];
+  const ignoredBy = "(SELECT actor_id FROM admin_operation_log WHERE operation_id = state.operation_id)";
+  // A single source can use the driving state directly. Across a union,
+  // project the actor only after search has narrowed the candidate rows.
+  const directHistory = ignoredOnly && sources.length === 1;
+  const leading: string[] = [];
+  const rows = sources.map(source => {
+    const { table, alias, kind, id } = source;
+    const delivery = kind === "NOTIFICATION_FAILURE";
+    const priority = delivery ? deliveryPriority : "1";
+    const active = delivery ? actionableNotificationFailureSql(includeInactiveOrigin) : source.active;
+    const ended = delivery ? endedNotificationFailureSql(includeInactiveOrigin) : `(${active}) IS NOT TRUE`;
+    const flags = activeOnly
+      ? "1 AS actionable, 0 AS ended"
+      : `CASE WHEN ${active} THEN 1 ELSE 0 END AS actionable,
+         CASE WHEN ${ended} THEN 1 ELSE 0 END AS ended`;
+
+    if (prefix) {
+      leading.push(`SELECT '${kind}' AS kind, ${id} AS item_id, created_at,
+          ${delivery ? deliveryTime : "created_at"} AS actionable_at, ${priority} AS priority
+        FROM ${table} AS ${alias}`);
     }
-    const rows = prefix
+    const data = prefix
       ? `(SELECT * FROM ${table} WHERE ${id} IN (SELECT item_id FROM leading WHERE kind = '${kind}'))`
       : table;
-    return `${rows} AS ${alias} ${joins} ${activeOnly ? "WHERE " + condition : ""}`;
-  }
-  function flags(actionable: string, ended?: string) {
-    if (activeOnly) return "1 AS actionable, 0 AS ended";
-    const end = ended ? `CASE WHEN ${ended} THEN 1 ELSE 0 END` : `CASE WHEN ${actionable} THEN 0 ELSE 1 END`;
-    return `CASE WHEN ${actionable} THEN 1 ELSE 0 END AS actionable, ${end} AS ended`;
-  }
-  function issues(issue: IssueSource) {
-    const { table, alias, kind, id, active } = issue;
-    return `SELECT ${issueColumns(issue)}, ${flags(active)}
-      FROM ${source(table, alias, kind, id, active)}`;
-  }
-  const notificationActionable = actionableNotificationFailureSql(includeInactiveOrigin);
-  const matching = deliverySearch(deliveryKeyword, true);
-  const notificationWhere = [matching.where, notificationActionable].filter(Boolean).join(" AND ");
-  return `
-  WITH ${leading} resources AS (
-    ${issues(issueSources.fe)}
-    UNION ALL
-    ${issues(issueSources.lc)}
-    UNION ALL
-    SELECT ${deliveryColumns},
-      ${flags(notificationActionable, endedNotificationFailureSql(includeInactiveOrigin))}
-    FROM ${source("webhook_deliveries", "delivery", "NOTIFICATION_FAILURE", "delivery_id", notificationWhere, deliveryJoins)}
-  ), work_items AS (
+    const from = ignoredOnly
+      ? `admin_work_item_states AS state CROSS JOIN ${table} AS ${alias} ON ${alias}.${id} = state.item_id`
+      : `${data} AS ${alias}`;
+    const keyword = delivery && deliveryKeyword ? deliverySearch(deliveryKeyword, true).where : "";
+    const where = ignoredOnly ? `state.kind = '${kind}' AND state.ignored = 1`
+      : activeOnly ? [keyword, active].filter(Boolean).join(" AND ") : "";
+    const history = directHistory ? `,
+        1 AS ignored, ${priority} AS priority, state.updated_at AS ignored_at,
+        ${ignoredBy} AS ignored_by` : "";
+    return `SELECT ${delivery ? deliveryColumns : issueColumns(source)}, ${flags}${history}
+      FROM ${from} ${delivery ? deliveryJoins : ""}
+      ${where ? "WHERE " + where : ""}`;
+  });
+
+  // The prefix must be ordered across all requested kinds before applying a limit.
+  const leadingCte = prefix ? `leading AS MATERIALIZED (
+    SELECT kind, item_id FROM (${leading.join(" UNION ALL ")})
+    ${prefix.where ? "WHERE " + prefix.where : ""} ORDER BY ${prefix.orderBy} LIMIT ?
+  ),` : "";
+  const resources = rows.join(" UNION ALL ");
+  if (directHistory) return `WITH ${leadingCte} work_items AS (${resources})`;
+  return `WITH ${leadingCte} resources AS (${resources}), work_items AS (
     SELECT resources.*, COALESCE(state.ignored, 0) AS ignored,
       CASE WHEN resources.kind != 'NOTIFICATION_FAILURE' OR resources.status = 'DEAD_LETTER' THEN 1 ELSE 0 END AS priority,
-      CASE WHEN state.ignored = 1 THEN state.updated_at ELSE NULL END AS ignored_at,
-      CASE WHEN state.ignored = 1 THEN operation.actor_id ELSE NULL END AS ignored_by
+      CASE WHEN state.ignored = 1 THEN state.updated_at END AS ignored_at,
+      CASE WHEN state.ignored = 1 THEN ${ignoredBy} END AS ignored_by
     FROM resources
     LEFT JOIN admin_work_item_states AS state ON state.kind = resources.kind AND state.item_id = resources.item_id
-    LEFT JOIN admin_operation_log AS operation ON operation.operation_id = state.operation_id
   )`;
 }
 
 function workItemsCteFor(
   connection: DatabaseSync,
-  activeOnly = false,
-  ignoredOnly = false,
+  { type, visibility, keyword, prefix }: {
+    type?: AdminWorkItemType;
+    visibility?: AdminWorkItemVisibility;
+    keyword?: string;
+    prefix?: ReturnType<typeof listKeyset>;
+  } = {},
 ): string {
-  return workItemsCte(targetOriginRequirement.supports(connection), activeOnly, ignoredOnly);
+  return workItemsCte(
+    targetOriginRequirement.supports(connection), visibility === "ACTIVE", visibility === "IGNORED",
+    keyword, prefix, type,
+  );
 }
 
 const ACTIVE_WORK_ITEMS = "ignored = 0 AND actionable = 1";
@@ -277,7 +282,7 @@ export function adminWorkItemSummary(
     const indexed = ensureWorkItemsIndex(connection);
     const filter = buildSiteInClause(indexed ? "site_id" : "api_client_id", clientIds);
     const counts = indexed ? indexedWorkItemCounts(filter?.where) : `
-      ${workItemsCteFor(connection, true)}
+      ${workItemsCteFor(connection, { visibility: "ACTIVE" })}
       SELECT kind, 1 AS n FROM work_items WHERE ${ACTIVE_WORK_ITEMS}
         ${filter ? `AND order_id IN (SELECT order_id FROM payment_orders WHERE ${filter.where})` : ""}`;
     const row = connection.prepare(`
@@ -439,16 +444,14 @@ export function adminWorkItemPage(
     const remainingSearch = keyword ? `(kind = 'NOTIFICATION_FAILURE' OR ${search.where})` : search.where;
     const listing = (filter: string) => `
       SELECT *, ${sort} AS sort_at FROM work_items
-      WHERE (? = 'ALL' OR kind = ?) AND ${active ? ACTIVE_WORK_ITEMS : "ignored = 1"}
+      WHERE ${active ? ACTIVE_WORK_ITEMS : "ignored = 1"}
         ${seek.where ? "AND " + seek.where : ""}
         ${filter ? "AND " + filter : ""}
         ${siteFilter ? `AND order_id IN (SELECT order_id FROM payment_orders WHERE ${siteFilter.where})` : ""}
       ORDER BY ${seek.orderBy} LIMIT ?`;
-    const scope = targetOriginRequirement.supports(connection);
-    const sql = workItemsCte(scope, active, !active, keyword) + listing(remainingSearch);
+    const scope = { type: input.type, visibility };
+    const sql = workItemsCteFor(connection, { ...scope, keyword }) + listing(remainingSearch);
     const filters = [
-      input.type,
-      input.type,
       ...seek.parameters,
       ...search.parameters,
       ...(siteFilter ? siteFilter.parameters : []),
@@ -456,7 +459,7 @@ export function adminWorkItemPage(
     ];
     const parameters = [...deliverySearch(keyword, true).parameters, ...filters];
     const prefix = signal && active && query.q ? {
-      sql: workItemsCte(scope, true, false, "", seek) + listing(search.where),
+      sql: workItemsCteFor(connection, { ...scope, prefix: seek }) + listing(search.where),
       parameters: [...seek.parameters, Math.max(64, input.limit + 1), ...filters],
       limit: input.limit,
     } : undefined;
@@ -486,18 +489,14 @@ function priorityKeyset(position: ListPosition | null, order: "asc" | "desc") {
 
 /** Only ignored reminders on this page need the live resource check. */
 function liveReminder(connection: DatabaseSync, kind: AdminWorkItemKind) {
-  switch (kind) {
-    case "FINANCIAL_EXCEPTION":
-      return `SELECT 1 FROM financial_exceptions AS exception
-               WHERE exception.exception_id = state.item_id AND ${issueSources.fe.active}`;
-    case "LEDGER_CONFLICT":
-      return `SELECT 1 FROM ledger_conflicts AS conflict
-               WHERE conflict.conflict_id = state.item_id AND ${issueSources.lc.active}`;
-    case "NOTIFICATION_FAILURE":
-      return `SELECT 1 FROM webhook_deliveries AS delivery ${deliveryJoins}
-               WHERE delivery.delivery_id = state.item_id
-                 AND ${endedNotificationFailureSql(targetOriginRequirement.supports(connection))} IS NOT TRUE`;
-  }
+  const source = workSources[kind];
+  const { table, alias, id } = source;
+  const delivery = source.kind === "NOTIFICATION_FAILURE";
+  const live = delivery
+    ? `${endedNotificationFailureSql(targetOriginRequirement.supports(connection))} IS NOT TRUE`
+    : source.active;
+  return `SELECT 1 FROM ${table} AS ${alias} ${delivery ? deliveryJoins : ""}
+           WHERE ${alias}.${id} = state.item_id AND ${live}`;
 }
 
 export function adminIgnoredWorkItemIds(
@@ -681,14 +680,14 @@ export function ignoreAllAdminWorkItems(
       const search = workItemSearch(q);
       const siteFilter = buildSiteInClause("api_client_id", siteIds);
       members = connection.prepare(
-        workItemsCteFor(connection, true) +
-        "SELECT kind, item_id FROM work_items WHERE ignored = 0 AND actionable = 1 AND (? = 'ALL' OR kind = ?)" +
+        workItemsCteFor(connection, { visibility: "ACTIVE", type: parsed.type }) +
+        "SELECT kind, item_id FROM work_items WHERE " + ACTIVE_WORK_ITEMS +
         (search.where ? " AND " + search.where : "") +
         (siteFilter ? ` AND order_id IN (SELECT order_id FROM payment_orders WHERE ${siteFilter.where})` : "") +
         (parsed.resource_id ? " AND item_id = ?" : "") +
         " ORDER BY kind, item_id",
       ).all(
-        parsed.type, parsed.type, ...search.parameters, ...(siteFilter?.parameters ?? []),
+        ...search.parameters, ...(siteFilter?.parameters ?? []),
         ...(parsed.resource_id ? [parsed.resource_id] : []),
       ) as WorkItemMember[];
     }
