@@ -44,6 +44,45 @@ describe("database startup lease heartbeat", () => {
     }
   });
 
+  it("marks cleanup immediately and keeps a concurrent handoff failure with its caller", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "perpay-startup-cleanup-"));
+    const databasePath = join(directory, "lease.sqlite3");
+    const connection = new DatabaseSync(databasePath);
+    const start = () => StartupLeaseHeartbeat.start({
+      databasePath,
+      leaseKey: 1,
+      leaseToken: "startup",
+      leaseTtlMilliseconds: 30_000,
+      intervalMilliseconds: 10_000,
+      sqliteTimeoutMilliseconds: 50,
+    });
+    try {
+      connection.exec(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE app_lease (lease_key INTEGER PRIMARY KEY, owner_token TEXT, expires_at INTEGER) STRICT;
+        INSERT INTO app_lease VALUES (1, 'startup', 0);
+      `);
+      const first = await start();
+      const cleanup = first.stop(false);
+      try {
+        assert.throws(() => first.assertHealthy(), /already stopped/);
+      } finally {
+        await cleanup;
+      }
+
+      const second = await start();
+      connection.exec("UPDATE app_lease SET owner_token = 'replacement', expires_at = 0");
+      await Promise.all([
+        assert.rejects(second.stop(true), /ownership changed/),
+        second.stop(false),
+      ]);
+      assert.equal(connection.prepare("SELECT expires_at FROM app_lease").get()?.expires_at, 0);
+    } finally {
+      connection.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("renews from a worker while the main thread is blocked", async () => {
     const directory = mkdtempSync(join(tmpdir(), "perpay-startup-lease-"));
     const databasePath = join(directory, "database.sqlite3");

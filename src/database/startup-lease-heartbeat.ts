@@ -1,6 +1,7 @@
 import { Worker } from "node:worker_threads";
 
 const HANDOFF_TIMEOUT = 10_000;
+const CLEANUP_TIMEOUT = 1_000;
 
 export type HeartbeatMessage =
   | { readonly kind: "ready" | "stopped" }
@@ -69,7 +70,7 @@ export class StartupLeaseHeartbeat {
     this.#waiting = { kind, resolve: pending.resolve, reject: pending.reject };
     const timeout = setTimeout(() => {
       pending.reject(new Error(`startup lease heartbeat timed out waiting for ${kind}`));
-    }, renewBeforeStopping ? HANDOFF_TIMEOUT : 1_000);
+    }, renewBeforeStopping ? HANDOFF_TIMEOUT : CLEANUP_TIMEOUT);
     timeout.unref();
     try {
       if (kind === "stopped") this.#worker.postMessage({ kind: "stop", renewBeforeStopping });
@@ -82,6 +83,18 @@ export class StartupLeaseHeartbeat {
 
   async stop(renewBeforeStopping: boolean): Promise<void> {
     if (this.#stopped) return;
+    if (!renewBeforeStopping) {
+      this.#stopped = true;
+      if (this.#stopping) {
+        // Share the pending reply, but give cleanup its shorter deadline.
+        // Only the handoff caller needs its renewal error.
+        const timeout = setTimeout(() => {
+          this.#waiting?.reject(new Error("startup lease heartbeat timed out waiting for stopped"));
+        }, CLEANUP_TIMEOUT);
+        timeout.unref();
+        return this.#stopping.catch(() => undefined).finally(() => clearTimeout(timeout));
+      }
+    }
     return this.#stopping ??= this.#shutdown(renewBeforeStopping);
   }
 
