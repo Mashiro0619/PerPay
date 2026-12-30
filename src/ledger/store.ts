@@ -8,7 +8,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
 import { archivedLedgerMatch } from "../database/archived-keys.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
-import { readByKey, statementFor } from "../database/statement.ts";
+import { readByKey, statementFor, type StoredColumns } from "../database/statement.ts";
 import type { AccountLogDetail } from "../infrastructure/alipay/types.ts";
 import { ledgerPageSources } from "../reconciliation/payment-identity.ts";
 import {
@@ -44,8 +44,6 @@ import {
   type IngestScanKind,
   type IngestSegment,
   type LedgerConflict,
-  type LedgerConflictAction,
-  type LedgerConflictActorType,
   type LedgerConflictCursor,
   type LedgerConflictDetail,
   LedgerConflictError,
@@ -88,37 +86,8 @@ const PAGINATION_VARIANT_RETRY_MAXIMUM_MILLISECONDS = 5 * 1_000;
 const NON_RETRYABLE_COOLDOWN_MILLISECONDS = 15 * 60 * 1_000;
 const MAXIMUM_RETRY_DELAY_MILLISECONDS = 24 * 60 * 60 * 1_000;
 
-interface IngestRunRow {
-  readonly ingest_run_id: string;
-  readonly provider_account_key: string;
-  readonly window_start: string;
-  readonly window_end: string;
-  readonly page_size: bigint | number;
-  readonly status: IngestRun["status"];
-  readonly started_at: bigint | number;
-  readonly completed_at: bigint | number | null;
-  readonly pages_received: bigint | number;
-  readonly details_received: bigint | number;
-  readonly failure_code: string | null;
-  readonly scan_kind: IngestScanKind;
-}
-
-interface CursorRow {
-  readonly provider_account_key: string;
-  readonly scan_lane: IngestScanLane;
-  readonly window_start: string;
-  readonly window_end: string;
-  readonly next_page_no: bigint | number | null;
-  readonly page_size: bigint | number;
-  readonly scan_kind: IngestScanKind;
-  readonly expected_total_size: bigint | number | null;
-  readonly overlap_milliseconds: bigint | number;
-  readonly complete: bigint | number;
-  readonly last_event_occurred_at: bigint | number | null;
-  readonly last_completed_at: bigint | number | null;
-  readonly updated_at: bigint | number;
-  readonly version: bigint | number;
-}
+type IngestRunRow = StoredColumns<IngestRun>;
+type CursorRow = StoredColumns<LedgerCursor>;
 
 interface CompensationStateRow {
   readonly provider_account_key: string;
@@ -128,24 +97,11 @@ interface CompensationStateRow {
   readonly updated_at: bigint | number;
 }
 
-interface IngestScheduleStateRow {
-  readonly provider_account_key: string;
-  readonly consecutive_failures: bigint | number;
-  readonly cooldown_until: bigint | number;
-  readonly last_error_code: string;
-  readonly retryable: bigint | number;
-  readonly updated_at: bigint | number;
-}
+type IngestScheduleStateRow = StoredColumns<LedgerIngestScheduleState>;
 
-interface ProviderIdentityRow {
-  readonly provider_account_key: string;
-  readonly provider_kind: "alipay";
+type ProviderIdentityRow = StoredColumns<Omit<ProviderIdentityBinding, "endpoint">> & {
   readonly provider_endpoint: string;
-  readonly external_account_id: string;
-  readonly identity_fingerprint_version: bigint | number;
-  readonly identity_fingerprint: string;
-  readonly bound_at: bigint | number;
-}
+};
 
 interface ProviderIdentityActivationRow extends ProviderIdentityRow {
   readonly activation_id: string;
@@ -155,37 +111,8 @@ interface ProviderIdentityActivationRow extends ProviderIdentityRow {
   readonly reason: ProviderIdentityActivation["reason"];
 }
 
-interface IngestSegmentRow {
-  readonly ingest_segment_id: string;
-  readonly ingest_run_id: string;
-  readonly parent_segment_id: string | null;
-  readonly window_start: string;
-  readonly window_end: string;
-  readonly depth: bigint | number;
-  readonly state: IngestSegment["state"];
-  readonly split_at: string | null;
-  readonly accepted_raw_page_id: string | null;
-  readonly created_at: bigint | number;
-  readonly completed_at: bigint | number | null;
-}
-
-interface RawPageRow {
-  readonly raw_page_id: string;
-  readonly ingest_run_id: string;
-  readonly provider_account_key: string;
-  readonly window_start: string;
-  readonly window_end: string;
-  readonly page_no: bigint | number;
-  readonly page_size: bigint | number;
-  readonly total_size: bigint | number;
-  readonly has_more: bigint | number;
-  readonly request_fingerprint: string;
-  readonly response_fingerprint: string;
-  readonly http_status: bigint | number;
-  readonly signature_verified: bigint | number;
-  readonly trace_id: string | null;
-  readonly received_at: bigint | number;
-}
+type IngestSegmentRow = StoredColumns<IngestSegment>;
+type RawPageRow = StoredColumns<RawPageRecord>;
 
 interface LatestPageObservationRow extends RawPageRow {
   readonly disposition: PageObservationDisposition;
@@ -193,76 +120,21 @@ interface LatestPageObservationRow extends RawPageRow {
   readonly ingest_segment_id: string;
 }
 
-export interface LedgerEntryRow {
-  readonly ledger_entry_id: string;
-  readonly provider_account_key: string;
-  readonly raw_event_id: string;
-  readonly external_event_id: string;
-  readonly semantic_fingerprint: string;
-  readonly occurred_at: bigint | number;
+// Explicit aliases are the exceptions to the ordinary column mapping.
+export interface LedgerEntryRow extends StoredColumns<Omit<LedgerEntry, "occurredAtPrecisionMilliseconds">> {
   readonly occurred_at_precision_ms: bigint | number;
-  readonly amount_cents: bigint | number;
-  readonly direction: LedgerEntry["direction"];
-  readonly currency: "CNY";
-  readonly alipay_order_no: string | null;
-  readonly merchant_order_no: string | null;
-  readonly trans_memo: string | null;
-  readonly other_account: string | null;
-  readonly state: LedgerEntry["state"];
-  readonly created_at: bigint | number;
-  readonly updated_at: bigint | number;
 }
 
-interface ConflictRow {
-  readonly conflict_id: string;
-  readonly provider_account_key: string;
-  readonly conflict_type: LedgerConflict["conflictType"];
-  readonly raw_page_id: string | null;
-  readonly raw_event_id: string | null;
-  readonly existing_ledger_entry_id: string | null;
-  readonly external_event_id: string | null;
-  readonly existing_semantic_fingerprint: string | null;
-  readonly incoming_semantic_fingerprint: string | null;
+type ConflictRow = StoredColumns<Omit<LedgerConflict, "details" | "resolution">> & {
   readonly details_json: string;
-  readonly status: LedgerConflict["status"];
   readonly resolution_json: string | null;
-  readonly resolution_action: LedgerConflictAction | null;
-  readonly resolution_operation_id: string | null;
-  readonly resolution_fingerprint: string | null;
-  readonly created_at: bigint | number;
-  readonly resolved_at: bigint | number | null;
-  readonly conflict_fingerprint: string;
-}
+};
 
-interface ConflictOperationRow {
-  readonly conflict_operation_id: string;
-  readonly operation_key: string;
-  readonly conflict_id: string;
-  readonly request_fingerprint: string;
+type ConflictOperationRow = StoredColumns<Omit<LedgerConflictOperation, "request">> & {
   readonly request_json: string;
-  readonly action: LedgerConflictAction;
-  readonly actor_type: LedgerConflictActorType;
-  readonly actor_id: string | null;
-  readonly reason: string;
-  readonly created_at: bigint | number;
-}
+};
 
-interface ConflictIncomingEventRow {
-  readonly raw_event_id: string;
-  readonly raw_page_id: string;
-  readonly provider_account_key: string;
-  readonly ordinal: bigint | number;
-  readonly external_event_id: string | null;
-  readonly occurred_at_text: string | null;
-  readonly amount_text: string | null;
-  readonly direction_text: string | null;
-  readonly alipay_order_no: string | null;
-  readonly merchant_order_no: string | null;
-  readonly trans_memo: string | null;
-  readonly other_account: string | null;
-  readonly payload_fingerprint: string;
-  readonly observed_at: bigint | number;
-}
+type ConflictIncomingEventRow = StoredColumns<LedgerConflictIncomingEvent>;
 
 interface ConflictSummaryRow {
   readonly conflict_type: LedgerConflictType;
