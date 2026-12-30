@@ -28,9 +28,8 @@ export function useNumberInput<T extends number | null>(
     onBlur() {
       focused.current = false;
       const next = parse(text, true);
-      if (next === undefined) return;
       setText(String(next ?? ""));
-      if (next !== value) commit(next);
+      if (next !== undefined && next !== value) commit(next);
     },
   };
 }

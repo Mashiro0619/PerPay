@@ -455,7 +455,7 @@ export function CollectionRoutingCard({
                   disabled={disabled}
                   aria-label={`${acc.name} 权重`}
                   className="h-7 w-20 text-xs tabular-nums"
-                  onCommit={(n) => setWeight(acc.id, n)}
+                  onCommit={(n) => setWeight(acc.id, Number.isFinite(n) ? n : 1)}
                 />
                 {share !== null && (
                   <span className="min-w-10 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
