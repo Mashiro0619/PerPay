@@ -78,6 +78,26 @@ it("switches from cards at the table breakpoint without matchMedia", () => {
   expect(screen.getByRole("cell", { name: "商店" })).toBeInTheDocument();
 });
 
+it("uses the browser default font for the first table layout without matchMedia", () => {
+  const viewport = mobileMedia(1280);
+  vi.stubGlobal("matchMedia", undefined);
+  const { container } = render(<span id="admin-rem" />);
+  vi.spyOn(container.firstElementChild!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 24, 16));
+  render(
+    <DataTable
+      tableLabel="流水"
+      rows={["收入"]}
+      getRowId={row => row}
+      columns={[{ id: "name", header: "方向", cell: row => row }]}
+      renderMobileCard={row => <span>{row}</span>}
+    />,
+  );
+  expect(screen.queryByRole("table")).toBeNull();
+  expect(screen.getByText("收入")).toBeInTheDocument();
+  viewport.resize(1536);
+  expect(screen.getByRole("cell", { name: "收入" })).toBeInTheDocument();
+});
+
 it("uses Shift from the checkbox activation even after a cancelled pointer gesture", () => {
   const rows = ["a", "b", "c", "d"];
   const change = vi.fn();

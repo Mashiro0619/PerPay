@@ -9,19 +9,17 @@ export function useMediaQuery(query: string, fallback: boolean | (() => boolean)
     }
   }, [query]);
   const subscribe = useCallback((notify: () => void) => {
-    if (!media) {
-      window.addEventListener("resize", notify);
-      return () => window.removeEventListener("resize", notify);
-    }
-    media.addEventListener("change", notify);
+    const source = media ?? window;
+    const event = media ? "change" : "resize";
+    source.addEventListener(event, notify);
     // Chromium can update a rem query without firing "change" when only the
-    // browser font size changes. Watch one rem independently of page content.
+    // browser font size changes. Watch the independent font probe as well.
     const unit = query.includes("rem") && document.getElementById("admin-rem");
     const observer = unit && typeof ResizeObserver !== "undefined" ? new ResizeObserver(notify) : null;
     if (unit) observer?.observe(unit);
     return () => {
       observer?.disconnect();
-      media.removeEventListener("change", notify);
+      source.removeEventListener(event, notify);
     };
   }, [media, query]);
 
@@ -29,9 +27,12 @@ export function useMediaQuery(query: string, fallback: boolean | (() => boolean)
   return useSyncExternalStore(subscribe, matches, () => false);
 }
 
-// Tailwind uses rem breakpoints. Pixel widths are only a fallback without matchMedia.
 function useBelow(width: number) {
-  return useMediaQuery(`(width < ${width / 16}rem)`, () => window.innerWidth < width);
+  const rem = width / 16;
+  return useMediaQuery(`(width < ${rem}rem)`, () => {
+    const initial = document.getElementById("admin-rem")?.getBoundingClientRect().width || 16;
+    return window.innerWidth < rem * initial;
+  });
 }
 
 export function useIsMobile() {
