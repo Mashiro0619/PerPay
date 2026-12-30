@@ -48,6 +48,11 @@ export function useListSearchParams(defaultValues?: Readonly<Record<string, stri
     });
   };
 
+  function flushSearch() {
+    searchRef.current?.flush();
+    return latest.current.toString();
+  }
+
   const cancelPendingSearch = () => {
     searchRef.current?.cancel();
   };
@@ -63,6 +68,7 @@ export function useListSearchParams(defaultValues?: Readonly<Record<string, stri
     searchRef,
     patchParams,
     updateParams,
+    flushSearch,
     cancelPendingSearch,
   };
 }

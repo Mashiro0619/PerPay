@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { shortcutBlocked, useWindowShortcut } from "@/hooks/use-window-shortcut";
-import { itemKey, RestoreButton, useWorkRows, WorkItemQueue } from "@/features/work-items/work-item-queue";
+import { RestoreButton, useWorkRows, WorkItemQueue } from "@/features/work-items/work-item-queue";
 import { Link, useNavigate } from "react-router";
 import {
   ArrowUpRightIcon,
@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import { cn } from "cn";
 import {
-  refreshOperationalData,
   type AdminWorkItem,
   type AdminWorkItemTypeFilter,
 } from "@/api/client";
@@ -55,7 +54,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { toast } from "@/components/ui/toast";
+import { useReminderActions } from "@/features/work-items/use-reminder-actions";
 import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
 import { NotificationDetailView } from "@/features/notifications/notification-detail-view";
@@ -68,17 +67,10 @@ import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { useWideLayout } from "@/hooks/use-mobile";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { count, preciseDateTime } from "@/lib/format";
-import { settleBatch } from "@/lib/admin-batch";
-import { useOperationKey } from "@/lib/idempotency";
 import { WORK_ITEM_TYPE_LABEL } from "@/lib/labels";
 import { workItemDetailPath } from "@/lib/scope";
-import {
-  fetchWorkItems,
-  ignoreAllWorkItems,
-  ignoreSelectedWorkItems,
-  restoreWorkItem,
-} from "@/lib/site-api";
-import { apiSiteBodyScope, serializeMultiSiteParam } from "@/lib/site-filter";
+import { fetchWorkItems } from "@/lib/site-api";
+import { serializeMultiSiteParam } from "@/lib/site-filter";
 
 type WorkItemSortKey = "priority" | "actionable_at" | "created_at";
 
@@ -89,7 +81,6 @@ const TYPE_TABS = [
   { value: "NOTIFICATION_FAILURE", label: "需关注的通知", countKey: "notification_failures" },
 ] as const satisfies ReadonlyArray<{ value: AdminWorkItemTypeFilter; label: string; countKey: string }>;
 const SITE_TYPE_TABS = TYPE_TABS.filter((tab) => tab.value !== "LEDGER_CONFLICT");
-const NO_KEYS: ReadonlySet<string> = new Set();
 const NO_ROWS: readonly AdminWorkItem[] = [];
 
 const SORT_ITEMS: ReadonlyArray<{ value: WorkItemSortKey; label: string }> = [
@@ -122,12 +113,12 @@ export function WorkItemsPage() {
   const {
     searchParams,
     searchRef,
+    flushSearch,
     patchParams: patchSearchParams,
     cancelPendingSearch,
   } = useListSearchParams(WORK_ITEM_PARAM_DEFAULTS);
   const { demoReadOnly } = useAuth();
   const { siteId, siteName, workItemsSummary, status } = useWorkspace();
-  const getOpKey = useOperationKey();
 
   const visibility = searchParams.get("visibility") === "IGNORED" ? "IGNORED" : "ACTIVE";
   const ignoring = visibility === "ACTIVE";
@@ -152,12 +143,6 @@ export function WorkItemsPage() {
   }, fetchWorkItems);
   const tabScrollRef = useScrollFade<HTMLDivElement>(typeFilter);
   const { owner } = paging;
-  const emptyBatch = { owner, selected: NO_KEYS, ignoreAllOpen: false };
-  const [batch, setBatch] = useState(emptyBatch);
-  const { selected, ignoreAllOpen } = batch;
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const busy = busyKey !== null;
-
   const [splitKey, setSplitKey] = useState<string | null>(null);
   const [mobileSheetKey, setMobileSheetKey] = useDetailSelection();
   const relatedOpen = useRelatedDetails().length > 0;
@@ -179,7 +164,7 @@ export function WorkItemsPage() {
     patchSearchParams(updates);
     paging.reset();
     position.current = { owner, split: 0, sheet: 0 };
-    setBatch(emptyBatch);
+    clearSelection();
   };
 
   const changeSites = (sites: string[]) =>
@@ -203,25 +188,15 @@ export function WorkItemsPage() {
   const isPlaceholder = query.isPlaceholderData;
   const queue = useWorkRows(rows, ignoring, demoReadOnly, siteId, siteName);
 
-  const locked = busy || isPlaceholder;
-  const selectableRows = queue.filter((entry) => entry.enabled);
-  const selectedRows = selected.size
-    ? selectableRows.filter((entry) => selected.has(entry.key)).map((entry) => entry.row)
-    : NO_ROWS;
-  const canSelect = selectableRows.length > 0;
-  const allSelected = canSelect && selectedRows.length === selectableRows.length;
-  const someSelected = selectedRows.length > 0 && !allSelected;
-
-  // Reset before a different filter can reuse the previous scope's confirmation.
-  // A refresh can remove rows, but a temporarily disabled row still belongs here.
-  if (batch.owner !== owner) {
-    setBatch(emptyBatch);
-  } else if (!isPlaceholder && selected.size > selectedRows.length) {
-    const present = queue.filter((entry) => selected.has(entry.key));
-    if (present.length < selected.size) {
-      setBatch({ ...batch, selected: new Set(present.map((entry) => entry.key)) });
-    }
-  }
+  const {
+    busyKey, locked, selected, selectedRows, selectableRows, canSelect, allSelected, someSelected,
+    ignoreAllOpen, clearSelection, toggleAll, toggleOne, handleIgnore, handleRestore, handleRestoreSelected,
+    confirmFilter, dismissConfirmation,
+  } = useReminderActions({
+    queue, page: JSON.stringify(paging.queryKey), siteId, siteFilters, typeFilter, keyword, ignoring,
+    demoReadOnly, isPlaceholder, search: searchParams.toString(),
+  });
+  const busy = busyKey !== null;
 
   // The sheet owns the current item until its history entry is closed. Resolve
   // it once so a newly mounted inspector cannot replace it with the first row.
@@ -296,125 +271,6 @@ export function WorkItemsPage() {
   const detailItem = mobile?.row ?? split?.row;
   const detailPath = detailItem && !isPlaceholder ? workItemDetailPath(detailItem, siteId) : undefined;
 
-  function setIgnoreAllOpen(open: boolean) {
-    setBatch((current) => current.owner === owner ? { ...current, ignoreAllOpen: open } : current);
-  }
-
-  function select(keys: ReadonlySet<string>) {
-    setBatch((current) => current.owner === owner ? { ...current, selected: keys } : current);
-  }
-
-  function toggleAll() {
-    if (locked || !canSelect) return;
-    select(allSelected ? NO_KEYS : new Set(selectableRows.map((entry) => entry.key)));
-  }
-
-  function toggleOne(key: string) {
-    if (locked || !canSelect) return;
-    setBatch((current) => {
-      const next = new Set(current.selected);
-      if (!next.delete(key)) next.add(key);
-      return { ...current, selected: next };
-    });
-  }
-
-  const runAction = async (key: string, failure: string, perform: () => Promise<void>) => {
-    if (demoReadOnly || locked) return;
-    setBusyKey(key);
-    try {
-      await perform();
-    } catch (error) {
-      toast.add({
-        title: failure,
-        description: error instanceof Error ? error.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  function handleIgnore(target: AdminWorkItem | "selected" | "all") {
-    const item = typeof target === "string" ? null : target;
-    const all = target === "all";
-    if (target === "selected" && !selectedRows.length) return;
-    const key = item ? itemKey(item) : all ? "batch-all" : "batch-selected";
-    return runAction(key, target === "selected" ? "批量忽略失败" : "忽略失败", async () => {
-      const scope = siteId ? {} : apiSiteBodyScope(siteFilters);
-      const request = all
-        ? { type: typeFilter, ...scope, ...(keyword ? { q: keyword } : {}) }
-        : {
-            ...scope,
-            items: (item ? [item] : selectedRows)
-              .map(({ type, resource_id }) => ({ type, resource_id }))
-              .sort((a, b) => itemKey(a).localeCompare(itemKey(b))),
-          };
-      const operation_id = getOpKey({ kind: "ignore", siteId, key, request });
-      const { data } = "items" in request
-        ? await ignoreSelectedWorkItems(siteId, { operation_id, ...request })
-        : await ignoreAllWorkItems(siteId, { operation_id, ...request });
-      toast.add({
-        title: item ? "已忽略并切到下一条" : `已忽略 ${data.ignored_count} 条${all ? "提醒" : "事项"}`,
-        type: "success",
-      });
-      getOpKey.reset();
-      if (!item) setBatch((current) => current.owner === owner ? emptyBatch : current);
-      await refreshOperationalData();
-    });
-  }
-
-  // Keep each failed batch member retryable independently until its reminder changes.
-  async function restore(item: AdminWorkItem, batch: boolean) {
-    const key = itemKey(item);
-    const operationId = batch
-      ? getOpKey(item.ignored_at, key)
-      : getOpKey({ kind: "restore", siteId, key });
-    const { data } = await restoreWorkItem(siteId, item.type, item.resource_id, operationId);
-    getOpKey.reset(key);
-    return data.restored;
-  }
-
-  const handleRestoreSelected = () => {
-    if (!selectedRows.length) return;
-    return runAction("batch-restore", "批量恢复失败", async () => {
-      const settled = await settleBatch(selectedRows, (item) => restore(item, true));
-      if (!settled) return;
-      const completed = new Set<string>();
-      let restored = 0;
-      for (const [index, entry] of settled.entries()) {
-        if (entry.status !== "fulfilled") continue;
-        completed.add(itemKey(selectedRows[index]!));
-        if (entry.value) restored++;
-      }
-      const failed = selectedRows.length - completed.size;
-      const unchanged = completed.size - restored;
-      const firstError = settled.find((entry) => entry.status === "rejected");
-      const summary = [
-        restored && `已恢复 ${restored} 条提醒`,
-        unchanged && `${unchanged} 条已在待处理中`,
-        failed && `${failed} 条恢复失败`,
-      ].filter(Boolean).join("，");
-      toast.add({
-        title: summary,
-        description: firstError?.reason instanceof Error ? firstError.reason.message : undefined,
-        type: failed ? (completed.size ? "warning" : "error") : restored ? "success" : "info",
-      });
-      setBatch((current) => current.owner !== owner ? current : {
-        ...current,
-        selected: new Set([...current.selected].filter((key) => !completed.has(key))),
-      });
-      await refreshOperationalData();
-    });
-  };
-
-  const handleRestore = (item: AdminWorkItem) =>
-    runAction(itemKey(item), "恢复失败", async () => {
-      const restored = await restore(item, false);
-      toast.add(restored ? { title: "已恢复提醒", type: "success" } : { title: "提醒已在待处理中", type: "info" });
-      getOpKey.reset();
-      await refreshOperationalData();
-    });
-
   const toggleReminder = ignoring ? handleIgnore : handleRestore;
 
   useWindowShortcut(!isPlaceholder && !relatedOpen, (event) => {
@@ -469,8 +325,8 @@ export function WorkItemsPage() {
   const dirty = (!siteId && siteFilters.length > 0) || q !== "";
   const showSiteFilter = !siteId && (siteOptions.length > 1 || siteFilters.length > 0);
   const mobileMenuCount = (!siteId ? siteFilters.length : 0) + (sortBy !== "priority" ? 1 : 0);
-  const pagination = cursorPagination(paging, nextCursor, query.isFetching, () => {
-    select(NO_KEYS);
+  const pagination = cursorPagination(paging, isPlaceholder ? null : nextCursor, query.isFetching, () => {
+    clearSelection();
     if (isDesktopSplit || !rows.length) setSplitKey(null);
   });
   const { hasPrev, hasNext } = pagination;
@@ -619,10 +475,7 @@ export function WorkItemsPage() {
                 <DropdownMenuGroup>
                   <DropdownMenuItem
                     variant="destructive"
-                    onClick={() => {
-                      searchRef.current?.flush();
-                      setIgnoreAllOpen(true);
-                    }}
+                    onClick={() => confirmFilter(flushSearch())}
                   >
                     <EyeOffIcon aria-hidden="true" />
                     忽略当前筛选的全部提醒
@@ -999,7 +852,7 @@ export function WorkItemsPage() {
 
       <SelectionBar
         count={canSelect && !isPlaceholder ? selectedRows.length : 0}
-        onClear={() => select(NO_KEYS)}
+        onClear={clearSelection}
         disabled={locked}
       >
         <Button
@@ -1014,8 +867,8 @@ export function WorkItemsPage() {
       </SelectionBar>
 
       <ConfirmDialog
-        open={ignoreAllOpen && !isPlaceholder}
-        onOpenChange={setIgnoreAllOpen}
+        open={ignoreAllOpen}
+        onOpenChange={open => { if (!open) dismissConfirmation(); }}
         title="忽略当前筛选的全部提醒"
         description={`${ignoreAllScopeParts.join(" · ")}${ignoreAllEstimate !== null ? `（共约 ${count(ignoreAllEstimate)} 条）` : `（本页 ${rows.length} 条${hasNext ? "，其他页也会忽略" : ""}）`}。只隐藏提醒，不改变订单、流水或异常状态，也不会停止重试。未结束的提醒可在「已忽略」中恢复。`}
         confirmLabel="确认全部忽略"
