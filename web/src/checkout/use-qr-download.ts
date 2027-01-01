@@ -136,9 +136,9 @@ export function useQrDownload(
   // download can still finish, but must not replace newer text feedback.
   function beforeTextCopy() {
     const work = session.current?.active;
-    if (work?.pending && work.copying) return cancel();
-    if (work?.pending) work.silent = true;
-    clearMessage();
+    if (!work?.pending) return;
+    if (work.copying) return cancel();
+    work.silent = true;
   }
   useLayoutEffect(() => {
     if (!available) return;
